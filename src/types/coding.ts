@@ -1,0 +1,132 @@
+export type CodingPlatform = "LeetCode" | "HackerRank" | "GitHub";
+
+export type CodingSyncStatus =
+  | "Not Connected"
+  | "Connected"
+  | "Syncing"
+  | "Synced"
+  | "Sync Failed"
+  | "Data Unavailable";
+
+export type CodingClaimStatus =
+  | "Student Submitted"
+  | "Mentor Verified"
+  | "Rejected";
+
+export interface LeetCodeHighlight {
+  title: string;
+  difficulty?: string;
+  acceptanceStatus?: string;
+}
+
+export interface LeetCodeProfileSnapshot {
+  username: string;
+  profileUrl: string;
+  totalSolved: number | null;
+  easySolved: number | null;
+  mediumSolved: number | null;
+  hardSolved: number | null;
+  contestRating: number | null;
+  activeStreakDays: number | null;
+  recentHighlights: LeetCodeHighlight[];
+  availabilityNote?: string;
+}
+
+export interface HackerRankBadgeItem {
+  name: string;
+  level?: string;
+  stars?: number;
+}
+
+export interface HackerRankProfileSnapshot {
+  username: string;
+  profileUrl: string;
+  totalBadges: number | null;
+  badges: HackerRankBadgeItem[];
+  problemSolvingStars: number | null;
+  skillBadges: string[];
+  challengeHighlights: string[];
+  availabilityNote?: string;
+}
+
+export interface GitHubRepoHighlight {
+  name: string;
+  description: string | null;
+  language: string | null;
+  stars: number;
+  forks: number;
+  updatedAt: string;
+  htmlUrl: string;
+}
+
+export interface GitHubProfileSnapshot {
+  username: string;
+  profileUrl: string;
+  publicRepoCount: number | null;
+  annualContributions: number | null;
+  totalStars: number | null;
+  topLanguages: string[];
+  recentActivity: string[];
+  repositories: GitHubRepoHighlight[];
+  availabilityNote?: string;
+}
+
+export interface ConnectedCodingPlatformRecord {
+  studentRollNo: string;
+  platform: CodingPlatform;
+  profileUrl: string | null;
+  username: string | null;
+  syncStatus: CodingSyncStatus;
+  lastAttemptedSyncAt: string | null;
+  lastSuccessfulSyncAt: string | null;
+  nextScheduledSyncAt: string | null;
+  lastError: string | null;
+  snapshotSource: "live_public_api" | "none";
+  leetcode: LeetCodeProfileSnapshot | null;
+  hackerrank: HackerRankProfileSnapshot | null;
+  github: GitHubProfileSnapshot | null;
+}
+
+export interface CodingManualClaim {
+  id: string;
+  studentRollNo: string;
+  studentName: string;
+  assignedMentorId: string;
+  platform: CodingPlatform;
+  profileUrl: string;
+  statisticLabel: string;
+  claimedValue: string;
+  evidenceUrl: string;
+  evidenceName: string;
+  explanation: string;
+  status: CodingClaimStatus;
+  submittedAt: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  mentorRemarks?: string;
+}
+
+export interface CodingSyncJobLog {
+  id: string;
+  triggeredAt: string;
+  mode: "FIRST_CONNECT" | "MANUAL" | "SCHEDULED_24H";
+  processedCount: number;
+  succeededCount: number;
+  unavailableCount: number;
+  failedCount: number;
+  summary: string;
+}
+
+export interface CodingProfilesStoreState {
+  records: ConnectedCodingPlatformRecord[];
+  claims: CodingManualClaim[];
+  syncLogs: CodingSyncJobLog[];
+  lastScheduledRunAt: string | null;
+  nextScheduledRunAt: string | null;
+}
+
+export interface ParsedCodingProfileUrl {
+  platform: CodingPlatform;
+  username: string;
+  canonicalUrl: string;
+}

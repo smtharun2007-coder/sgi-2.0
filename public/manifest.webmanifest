@@ -1,0 +1,26 @@
+{
+  "id": "/",
+  "name": "SGI — Student Growth Index",
+  "short_name": "SGI 2.0",
+  "description": "TH GROUPS Student Growth Index portal for academics, attendance, LEAP, SAP, and real-time notifications.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#2563eb",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/assets/branding/sgi_icon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/branding/th-logo-2.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

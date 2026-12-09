@@ -1,0 +1,51 @@
+{
+  "version": "5",
+  "redirects": {
+    "https://esm.sh/@supabase/supabase-js@2": "https://esm.sh/@supabase/supabase-js@2.120.0"
+  },
+  "remote": {
+    "https://esm.sh/@supabase/supabase-js@2.120.0": "484d542d0bfa5fdc7cd2051ba452646d88c9d420128faf83d6a19f78d53c5e24"
+  },
+  "workspace": {
+    "packageJson": {
+      "dependencies": [
+        "npm:@radix-ui/react-label@^2.1.7",
+        "npm:@radix-ui/react-separator@^1.1.7",
+        "npm:@radix-ui/react-slot@^1.2.3",
+        "npm:@radix-ui/react-tabs@^1.1.12",
+        "npm:@supabase/supabase-js@^2.120.0",
+        "npm:@tailwindcss/vite@^4.1.7",
+        "npm:@tiptap/extension-color@^3.35.1",
+        "npm:@tiptap/extension-highlight@^3.35.1",
+        "npm:@tiptap/extension-image@^3.35.1",
+        "npm:@tiptap/extension-link@^3.35.1",
+        "npm:@tiptap/extension-subscript@^3.35.1",
+        "npm:@tiptap/extension-superscript@^3.35.1",
+        "npm:@tiptap/extension-text-align@^3.35.1",
+        "npm:@tiptap/extension-text-style@^3.35.1",
+        "npm:@tiptap/extension-underline@^3.35.1",
+        "npm:@tiptap/pm@^3.35.1",
+        "npm:@tiptap/react@^3.35.1",
+        "npm:@tiptap/starter-kit@^3.35.1",
+        "npm:@types/dompurify@^3.0.5",
+        "npm:@types/node@^26.6.11",
+        "npm:@types/react-dom@^19.1.5",
+        "npm:@types/react@^19.1.4",
+        "npm:@vitejs/plugin-react@^4.4.1",
+        "npm:class-variance-authority@~0.7.1",
+        "npm:clsx@^2.1.1",
+        "npm:dompurify@^3.5.1",
+        "npm:lucide-react@0.511",
+        "npm:react-dom@^19.1.0",
+        "npm:react-router-dom@^7.6.0",
+        "npm:react@^19.1.0",
+        "npm:recharts@^2.15.3",
+        "npm:tailwind-merge@^3.3.0",
+        "npm:tailwindcss@^4.1.7",
+        "npm:typescript@~5.8.3",
+        "npm:vite@^6.3.5",
+        "npm:vitest@^5.1.2"
+      ]
+    }
+  }
+}

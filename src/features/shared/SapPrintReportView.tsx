@@ -1,0 +1,520 @@
+import * as React from "react";
+import { Printer } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  BE_BTECH_MSC_CONVERSION_TABLE,
+  BSC_CONVERSION_TABLE,
+  SAP_CATEGORIES,
+} from "@/domain/sapRules";
+import type {
+  SapScoringRuleOption,
+  SapSubmission,
+  StudentSapSemesterSummary,
+} from "@/types/sap";
+
+export interface SapPrintStudentInfo {
+  name: string;
+  rollNo: string;
+  regNo?: string;
+  yearLabel: string; // e.g., "III Year"
+  classSection: string;
+  department: string;
+  academicYears: string;
+  mentorName: string;
+  photoUrl?: string | null;
+}
+
+interface SapPrintReportViewProps {
+  student: SapPrintStudentInfo;
+  summary: StudentSapSemesterSummary;
+  submissions: SapSubmission[];
+  scoringRules: readonly SapScoringRuleOption[];
+}
+
+function formatDateRange(s: SapSubmission): string {
+  return s.isMultiDay && s.endDate !== s.startDate
+    ? `${s.startDate} to ${s.endDate} (${s.durationDays}d)`
+    : s.startDate;
+}
+
+/**
+ * Official 2026-27 KEC A4 Print-Ready Student Activity Points (SAP) Report.
+ * Reproduces the complete 9-category summary, detailed criteria breakdown, PaCC section,
+ * and both BE/BTech/MSc & BSc conversion tables without signature fields.
+ */
+export function SapPrintReportView({
+  student,
+  summary,
+  submissions,
+  scoringRules,
+}: SapPrintReportViewProps) {
+  const semesterSubs = React.useMemo(
+    () =>
+      submissions.filter(
+        (s) =>
+          s.studentRoll === student.rollNo &&
+          s.academicYear === summary.academicYear &&
+          s.semesterNumber === summary.semesterNumber
+      ),
+    [submissions, student.rollNo, summary.academicYear, summary.semesterNumber]
+  );
+
+  const paccSubs = semesterSubs.filter((s) => s.categoryNumber === 9);
+
+  return (
+    <div className="space-y-4">
+      {/* Screen-only Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3 print:hidden">
+        <div className="text-xs text-muted-foreground">
+          A4 Print Report Preview —{" "}
+          <strong className="text-foreground">
+            {student.name} ({student.rollNo})
+          </strong>{" "}
+          · Semester {summary.semesterNumber} ({summary.academicYear}) · Status:{" "}
+          <strong className="text-foreground">{summary.semesterStatus}</strong>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => window.print()}
+          className="gap-1.5 text-xs"
+        >
+          <Printer className="h-3.5 w-3.5" />
+          Print / Save as PDF
+        </Button>
+      </div>
+
+      {/* Print Sheet (A4 Canvas) */}
+      <div className="sgi-print-sheet mx-auto max-w-[900px] border border-[#d4d4d8] bg-white p-4 text-[12px] leading-snug text-[#222] shadow-sm sm:p-[26px] print:border-0 print:p-0 print:shadow-none">
+        {/* PAGE 1 PRIORITY: Official Header with SGI Logo & Student Profile */}
+        <div className="sgi-print-avoid-break mb-4 flex flex-wrap items-start justify-between gap-4 border-b-[2.5px] border-[#1a1a2e] pb-3.5">
+          <div className="flex items-start gap-4">
+            <div className="flex h-[156px] w-[108px] shrink-0 items-center justify-center overflow-hidden rounded-[6px] border-2 border-[#1a1a2e] bg-[#f8f9fa]">
+              {student.photoUrl ? (
+                <img
+                  src={student.photoUrl}
+                  alt={`${student.name} Photo`}
+                  className="h-full w-full object-cover object-top"
+                />
+              ) : (
+                <div className="text-center text-[10px] font-semibold text-[#666]">
+                  <div>PHOTO</div>
+                  <div className="mt-0.5 font-mono text-[9px]">{student.rollNo}</div>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="text-[19px] font-bold text-[#1a1a2e]">{student.name}</div>
+              <div className="font-mono text-[14px] font-semibold text-[#e94560]">
+                {student.rollNo}
+              </div>
+              <div className="mt-1 grid grid-cols-2 gap-x-5 gap-y-0.5 text-[11.5px] text-[#444]">
+                <div>
+                  <span className="font-semibold text-[#1a1a2e]">Year:</span> {student.yearLabel}
+                </div>
+                <div>
+                  <span className="font-semibold text-[#1a1a2e]">Section:</span> {student.classSection}
+                </div>
+                <div>
+                  <span className="font-semibold text-[#1a1a2e]">Semester:</span> Semester{" "}
+                  {summary.semesterNumber}
+                </div>
+                <div>
+                  <span className="font-semibold text-[#1a1a2e]">Academic Year:</span>{" "}
+                  {summary.academicYear}
+                </div>
+                <div className="col-span-2">
+                  <span className="font-semibold text-[#1a1a2e]">Mentor:</span>{" "}
+                  {student.mentorName}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="ml-auto text-right">
+            <img
+              src="/assets/branding/th-logo-2.png"
+              alt="Student Growth Index Logo"
+              className="mb-1.5 ml-auto block h-[52px] w-auto object-contain"
+            />
+            <h1 className="text-[18px] font-bold text-[#1a1a2e]">Student Growth Index</h1>
+            <h2 className="text-[13px] font-semibold text-[#e94560]">
+              Student Activity Points (SAP)
+            </h2>
+            <p className="mt-0.5 text-[11px] text-[#555]">
+              Programme: <strong className="text-[#1a1a2e]">{summary.degreeProgram}</strong> ·
+              Status: <strong className="text-[#1a1a2e]">{summary.semesterStatus}</strong>
+            </p>
+          </div>
+        </div>
+
+        {/* PAGE 1 PRIORITY: Official 9-Category SAP Summary Table */}
+        <div className="mb-4 print:mb-3.5">
+          <h3 className="sgi-print-keep-next mb-2 border-l-4 border-[#e94560] pl-2.5 text-[13px] font-bold uppercase tracking-wide text-[#1a1a2e]">
+            Summary of Student Activity Points — Semester {summary.semesterNumber} (
+            {summary.academicYear})
+          </h3>
+          <div className="overflow-x-auto print:overflow-visible">
+            <table className="w-full border-collapse border border-[#1a1a2e] text-[11.5px]">
+              <thead className="table-header-group bg-[#1a1a2e] text-white">
+              <tr>
+                <th className="border border-[#334155] px-2.5 py-1.5 text-center w-10">SI</th>
+                <th className="border border-[#334155] px-2.5 py-1.5 text-left">Activity</th>
+                <th className="border border-[#334155] px-2.5 py-1.5 text-center w-24">
+                  Max Marks
+                </th>
+                <th className="border border-[#334155] px-2.5 py-1.5 text-center w-28">
+                  Marks Claimed
+                </th>
+                <th className="border border-[#334155] px-2.5 py-1.5 text-center w-28">
+                  Marks Awarded
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {summary.categories.map((cat, idx) => {
+                const activeClaimed = cat.rawClaimedPoints - cat.rejectedClaimedPoints;
+                return (
+                  <tr
+                    key={cat.categoryNumber}
+                    className={idx % 2 === 1 ? "bg-[#f8fafc]" : "bg-white"}
+                  >
+                    <td className="border border-[#cbd5e1] px-2.5 py-1.5 text-center font-mono">
+                      {cat.categoryNumber}
+                    </td>
+                    <td className="border border-[#cbd5e1] px-2.5 py-1.5 font-medium text-[#1a1a2e]">
+                      {cat.categoryNumber === 9 ? "PaCC" : cat.title}
+                    </td>
+                    <td className="border border-[#cbd5e1] px-2.5 py-1.5 text-center font-mono">
+                      {cat.maxMarks !== null ? cat.maxMarks : "Manual"}
+                    </td>
+                    <td className="border border-[#cbd5e1] px-2.5 py-1.5 text-center font-mono">
+                      {activeClaimed}
+                      {cat.pendingClaimedPoints > 0 && (
+                        <span className="ml-1 text-[10px] text-[#b45309]">
+                          ({cat.pendingClaimedPoints} pending)
+                        </span>
+                      )}
+                    </td>
+                    <td className="border border-[#cbd5e1] px-2.5 py-1.5 text-center font-mono font-semibold text-[#1a1a2e]">
+                      {cat.cappedApprovedPoints}
+                    </td>
+                  </tr>
+                );
+              })}
+              <tr className="bg-[#eef2f7] font-bold text-[#1a1a2e]">
+                <td className="border border-[#1a1a2e] px-2.5 py-1.5 text-center" colSpan={2}>
+                  Total
+                </td>
+                <td className="border border-[#1a1a2e] px-2.5 py-1.5 text-center font-mono">
+                  750 + PaCC
+                </td>
+                <td className="border border-[#1a1a2e] px-2.5 py-1.5 text-center font-mono">
+                  {summary.totalClaimedPoints}
+                  {summary.totalPendingPoints > 0 && (
+                    <span className="ml-1 text-[10px] font-normal text-[#b45309]">
+                      ({summary.totalPendingPoints} pending)
+                    </span>
+                  )}
+                </td>
+                <td className="border border-[#1a1a2e] px-2.5 py-1.5 text-center font-mono">
+                  {summary.totalApprovedPoints}
+                </td>
+              </tr>
+              <tr className="bg-[#1a1a2e] font-bold text-white">
+                <td className="border border-[#1a1a2e] px-2.5 py-2 text-center" colSpan={2}>
+                  Marks earned out of 5
+                </td>
+                <td className="border border-[#1a1a2e] px-2.5 py-2 text-center font-mono" colSpan={3}>
+                  {summary.finalizedSapOutOf5 !== null
+                    ? `${summary.finalizedSapOutOf5} / 5 (Finalized)`
+                    : "Pending Finalization"}
+                </td>
+              </tr>
+            </tbody>
+            </table>
+          </div>
+          <p className="mt-1.5 text-[10.5px] text-[#555]">
+            Note: Categories 1–8 total maximum is 750. Category 9 (PaCC) is manually awarded (
+            {summary.paccApprovedPoints} approved pts) and added to the semester total (
+            {summary.totalApprovedPoints} pts across all 9 categories). Only Mentor-approved points
+            count toward Marks Awarded.
+          </p>
+        </div>
+
+        {/* Reference: Marks Conversion Tables (Both BE/BTech/MSc & BSc) */}
+        <div className="mb-4 space-y-2.5 print:mb-3.5">
+          <h3 className="sgi-print-keep-next border-l-4 border-[#e94560] pl-2.5 text-[13px] font-bold uppercase tracking-wide text-[#1a1a2e]">
+            Reference: Marks Conversion Table
+          </h3>
+
+          <div className="sgi-print-avoid-break">
+            <div className="mb-1 text-[11px] font-bold text-[#1a1a2e]">BE/BTech and MSc</div>
+            <div className="overflow-x-auto print:overflow-visible">
+              <table className="w-full border-collapse border border-[#cbd5e1] text-[10.5px]">
+              <tbody>
+                <tr className="bg-[#f1f5f9]">
+                  <th className="border border-[#cbd5e1] px-2 py-1 text-left font-semibold text-[#1a1a2e]">
+                    Activity points earned in a semester
+                  </th>
+                  {BE_BTECH_MSC_CONVERSION_TABLE.map((b) => (
+                    <td
+                      key={b.label}
+                      className="border border-[#cbd5e1] px-2 py-1 text-center font-medium"
+                    >
+                      {b.label}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <th className="border border-[#cbd5e1] px-2 py-1 text-left font-semibold text-[#1a1a2e]">
+                    Marks earned per course in the semester
+                  </th>
+                  {BE_BTECH_MSC_CONVERSION_TABLE.map((b) => (
+                    <td
+                      key={b.label}
+                      className="border border-[#cbd5e1] px-2 py-1 text-center font-mono font-bold text-[#1a1a2e]"
+                    >
+                      {b.sapMarks}
+                    </td>
+                  ))}
+                </tr>
+              </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="sgi-print-avoid-break">
+            <div className="mb-1 text-[11px] font-bold text-[#1a1a2e]">BSc</div>
+            <div className="overflow-x-auto print:overflow-visible">
+              <table className="w-full border-collapse border border-[#cbd5e1] text-[10.5px]">
+              <tbody>
+                <tr className="bg-[#f1f5f9]">
+                  <th className="border border-[#cbd5e1] px-2 py-1 text-left font-semibold text-[#1a1a2e]">
+                    Activity points earned in a semester
+                  </th>
+                  {BSC_CONVERSION_TABLE.map((b) => (
+                    <td
+                      key={b.label}
+                      className="border border-[#cbd5e1] px-2 py-1 text-center font-medium"
+                    >
+                      {b.label}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <th className="border border-[#cbd5e1] px-2 py-1 text-left font-semibold text-[#1a1a2e]">
+                    Marks earned per course in the semester
+                  </th>
+                  {BSC_CONVERSION_TABLE.map((b) => (
+                    <td
+                      key={b.label}
+                      className="border border-[#cbd5e1] px-2 py-1 text-center font-mono font-bold text-[#1a1a2e]"
+                    >
+                      {b.sapMarks}
+                    </td>
+                  ))}
+                </tr>
+              </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        {/* Detailed Breakdown for Categories 1-8 (All Criteria + Student Submissions) */}
+        <div className="space-y-4">
+          <h3 className="sgi-print-keep-next border-l-4 border-[#e94560] pl-2.5 text-[13px] font-bold uppercase tracking-wide text-[#1a1a2e]">
+            Detailed SAP Points Breakdown &amp; Submitted Activities
+          </h3>
+
+          {SAP_CATEGORIES.filter((c) => c.categoryNumber !== 9).map((cat) => {
+            const catRules = scoringRules.filter(
+              (r) => r.categoryNumber === cat.categoryNumber
+            );
+            const catSubs = semesterSubs.filter(
+              (s) => s.categoryNumber === cat.categoryNumber
+            );
+
+            return (
+              <div
+                key={cat.categoryNumber}
+                className="rounded border border-[#cbd5e1] p-2.5 print:break-inside-auto"
+              >
+                <div className="sgi-print-keep-next">
+                  <div className="mb-1.5 flex items-center justify-between border-b border-[#e2e8f0] pb-1">
+                    <span className="font-bold text-[#1a1a2e]">
+                      {cat.categoryNumber}. {cat.title}
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold text-[#475569]">
+                      Maximum Marks: {cat.maxMarks}
+                    </span>
+                  </div>
+
+                  {/* Official Scoring Criteria Reference */}
+                  <div className="mb-2 flex flex-wrap gap-1.5 text-[10px]">
+                    {catRules.map((r) => (
+                      <span
+                        key={r.id}
+                        className="rounded border border-[#cbd5e1] bg-[#f8fafc] px-1.5 py-0.5 text-[#334155]"
+                      >
+                        <strong>{r.groupLabel}:</strong> {r.optionLabel} —{" "}
+                        <span className="font-mono font-bold">{r.points}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Student Actual Submitted Records under this Category */}
+                <div className="overflow-x-auto print:overflow-visible">
+                  <table className="w-full border-collapse text-[11px]">
+                  <thead className="table-header-group bg-[#f1f5f9] text-[#1a1a2e]">
+                    <tr>
+                      <th className="border border-[#cbd5e1] px-2 py-1 text-left">
+                        Event Title
+                      </th>
+                      <th className="border border-[#cbd5e1] px-2 py-1 text-left w-32">
+                        Date(s)
+                      </th>
+                      <th className="border border-[#cbd5e1] px-2 py-1 text-left w-40">
+                        Level / Criterion
+                      </th>
+                      <th className="border border-[#cbd5e1] px-2 py-1 text-center w-16">
+                        Claimed
+                      </th>
+                      <th className="border border-[#cbd5e1] px-2 py-1 text-center w-16">
+                        Awarded
+                      </th>
+                      <th className="border border-[#cbd5e1] px-2 py-1 text-center w-24">
+                        Status
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {catSubs.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={6}
+                          className="border border-[#cbd5e1] px-2 py-1.5 text-center text-[#64748b]"
+                        >
+                          No submissions in this category for Semester {summary.semesterNumber}.
+                        </td>
+                      </tr>
+                    ) : (
+                      catSubs.map((sub) => (
+                        <tr key={sub.id}>
+                          <td className="border border-[#cbd5e1] px-2 py-1 font-medium text-[#1a1a2e]">
+                            {sub.eventTitle}
+                          </td>
+                          <td className="border border-[#cbd5e1] px-2 py-1 font-mono text-[10px]">
+                            {formatDateRange(sub)}
+                          </td>
+                          <td className="border border-[#cbd5e1] px-2 py-1 text-[10.5px]">
+                            {sub.ruleGroupLabel} — {sub.ruleOptionLabel}
+                          </td>
+                          <td className="border border-[#cbd5e1] px-2 py-1 text-center font-mono">
+                            {sub.claimedPoints}
+                          </td>
+                          <td className="border border-[#cbd5e1] px-2 py-1 text-center font-mono font-bold">
+                            {sub.status === "APPROVED"
+                              ? sub.mentorReview?.awardedPoints ?? 0
+                              : 0}
+                          </td>
+                          <td className="border border-[#cbd5e1] px-2 py-1 text-center text-[10px] font-semibold">
+                            {sub.status}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Separate 9. PaCC Section */}
+          <div className="rounded border border-[#1a1a2e] p-2.5 print:break-inside-auto">
+            <div className="sgi-print-keep-next mb-1.5 flex flex-wrap items-center justify-between gap-1 border-b border-[#cbd5e1] pb-1">
+              <span className="font-bold text-[#1a1a2e]">
+                9. PaCC – Placement and Career Centre
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-[#475569]">
+                Manual Mentor Scoring (No Predefined Cap)
+              </span>
+            </div>
+
+            <div className="overflow-x-auto print:overflow-visible">
+              <table className="w-full border-collapse text-[11px]">
+              <thead className="table-header-group bg-[#1a1a2e] text-white">
+                <tr>
+                  <th className="border border-[#334155] px-2 py-1 text-left">
+                    Activity Title
+                  </th>
+                  <th className="border border-[#334155] px-2 py-1 text-left w-36">
+                    Activity Type
+                  </th>
+                  <th className="border border-[#334155] px-2 py-1 text-left w-32">
+                    Date(s)
+                  </th>
+                  <th className="border border-[#334155] px-2 py-1 text-center w-16">
+                    Claimed
+                  </th>
+                  <th className="border border-[#334155] px-2 py-1 text-center w-16">
+                    Awarded
+                  </th>
+                  <th className="border border-[#334155] px-2 py-1 text-center w-24">
+                    Status
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {paccSubs.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="border border-[#cbd5e1] px-2 py-1.5 text-center text-[#64748b]"
+                    >
+                      No PaCC submissions for Semester {summary.semesterNumber}.
+                    </td>
+                  </tr>
+                ) : (
+                  paccSubs.map((sub) => (
+                    <tr key={sub.id}>
+                      <td className="border border-[#cbd5e1] px-2 py-1 font-medium text-[#1a1a2e]">
+                        {sub.eventTitle}
+                        {sub.mentorReview?.remarks && (
+                          <div className="text-[10px] font-normal text-[#475569]">
+                            Remarks: {sub.mentorReview.remarks}
+                          </div>
+                        )}
+                      </td>
+                      <td className="border border-[#cbd5e1] px-2 py-1 text-[10.5px]">
+                        {sub.paccActivityType ?? "PaCC Activity"}
+                      </td>
+                      <td className="border border-[#cbd5e1] px-2 py-1 font-mono text-[10px]">
+                        {formatDateRange(sub)}
+                      </td>
+                      <td className="border border-[#cbd5e1] px-2 py-1 text-center font-mono">
+                        {sub.claimedPoints}
+                      </td>
+                      <td className="border border-[#cbd5e1] px-2 py-1 text-center font-mono font-bold">
+                        {sub.status === "APPROVED"
+                          ? sub.mentorReview?.awardedPoints ?? 0
+                          : 0}
+                      </td>
+                      <td className="border border-[#cbd5e1] px-2 py-1 text-center text-[10px] font-semibold">
+                        {sub.status}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

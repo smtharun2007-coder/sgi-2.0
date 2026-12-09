@@ -1,0 +1,53 @@
+# SGI 2.0 — Supabase Edge Function Gateway Configuration
+#
+# Interactive browser/user endpoints require Supabase Gateway JWT verification (`verify_jwt = true`)
+# plus database role and Active account checks inside each handler.
+#
+# Dedicated scheduled endpoints disable gateway user-JWT parsing (`verify_jwt = false`) so
+# pg_cron / external schedulers can pass modern `apikey: sb_secret_...` + `x-sgi-cron-secret`
+# without `Invalid JWT` rejections, while handlers strictly validate `SGI_CRON_SECRET`.
+
+[functions.admin-manage-users]
+verify_jwt = true
+
+[functions.admin-institution-ops]
+verify_jwt = true
+
+[functions.sync-coding-profiles]
+verify_jwt = true
+
+[functions.send-support-email]
+verify_jwt = true
+
+[functions.scheduled-attendance-monitor]
+verify_jwt = false
+
+[functions.od-proof-retention-cleanup]
+verify_jwt = false
+
+[functions.scheduled-leap-deadline-close]
+verify_jwt = false
+
+[functions.scheduled-coding-profile-sync]
+verify_jwt = false
+
+[functions.auth-login]
+verify_jwt = false
+
+[functions.student-register]
+verify_jwt = false
+
+[functions.student-registration-status]
+verify_jwt = false
+
+[functions.review-student-registration]
+verify_jwt = true
+
+[functions.push-subscriptions]
+verify_jwt = true
+
+[functions.scheduled-web-push-dispatch]
+verify_jwt = false
+
+[functions.upload-academic-document]
+verify_jwt = true

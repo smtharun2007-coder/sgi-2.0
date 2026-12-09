@@ -1,0 +1,2573 @@
+import * as React from "react";
+import {
+  AlertTriangle,
+  Award,
+  Bell,
+  CalendarClock,
+  CalendarPlus,
+  CheckCircle2,
+  ClipboardCheck,
+  ExternalLink,
+  Eye,
+  FileSpreadsheet,
+  History,
+  Lock,
+  PlusCircle,
+  RotateCcw,
+  ShieldCheck,
+  Users,
+  XCircle,
+} from "lucide-react";
+import { AppShell } from "@/components/layout/AppShell";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { EmptyState, ErrorState } from "@/components/ui/empty-state";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { computeRegistrationWindowStatus } from "@/domain/leapRules";
+import { useMockAuth } from "@/context/MockAuthContext";
+import { isPreviewAuthEnabled } from "@/lib/supabase";
+import {
+  closeLiveLeapWindowRpc,
+  createLiveLeapWindowRpc,
+  decideLiveLeapEnrollmentRpc,
+  decideLiveLeapModificationRpc,
+  fetchLiveRoleLeapBundle,
+  reopenLiveLeapWindowRpc,
+} from "@/services/liveRolePortalService";
+import {
+  canMutatePreviewModule,
+  ReadOnlyPreviewBanner,
+} from "@/features/shared/PreviewReadOnlyGuard";
+import {
+  LeapApplicationHistoryList,
+  LeapLifecycleBadge,
+  LeapModificationRequestCard,
+  LeapWindowAuditList,
+  LeapWindowStatusBadge,
+  LeapWindowTimingSummary,
+} from "@/features/shared/LeapRuleWidgets";
+import { KpiCard } from "@/features/student/dashboard/components/KpiCard";
+import { usePortalQuery } from "@/hooks/usePortalQuery";
+import {
+  getAuthoritativeNowMs,
+  leapGovernanceService,
+  loadLeapSnapshot,
+  subscribeLeapStore,
+  type LeapActivityCatalogItem,
+} from "@/services/leapGovernanceStore";
+import { MOCK_MENTOR_PROFILE } from "@/services/mockRoleDatabase";
+import { rolePortalService } from "@/services/rolePortalService";
+import type {
+  LeapMockTestItem,
+  LeapModificationRequest,
+  LeapProgramme,
+  LeapRegistrationWindow,
+  LeapStudentApplicationRecord,
+  LeapTrainingSessionItem,
+  MentorAssignedStudent,
+} from "@/types/sgi";
+
+interface MentorLeapNoticeItem {
+  id: string;
+  title: string;
+  category: "TRAINING" | "TEST" | "ACTIVITY" | "GENERAL";
+  postedAt: string;
+  body: string;
+}
+
+const INITIAL_LEAP_NOTICES: MentorLeapNoticeItem[] = [
+  {
+    id: "MLN-1",
+    title: "Mock Placement Drive #4 Window Open",
+    category: "TEST",
+    postedAt: "2026-12-04",
+    body: "Cohort members under SUPER & ELITE PACC bands must confirm attendance by 10 Dec.",
+  },
+  {
+    id: "MLN-2",
+    title: "Dynamic Programming Bootcamp Schedule",
+    category: "TRAINING",
+    postedAt: "2026-12-02",
+    body: "Lab 302 confirmed for upcoming DSA & Bitmasking evening sprint.",
+  },
+];
+
+function toLocalDatetimeInput(msOffsetHours: number): string {
+  const dt = new Date(Date.now() + msOffsetHours * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(
+    dt.getHours()
+  )}:${pad(dt.getMinutes())}`;
+}
+
+export function MentorLeapPage() {
+  const { session } = useMockAuth();
+  const isLiveMentor = session?.role === "mentor" && session?.authMode === "supabase";
+  const isLiveMode = session?.authMode === "supabase" || !isPreviewAuthEnabled();
+  const canMutate = !isLiveMode && canMutatePreviewModule(session);
+
+  const {
+    data: liveLeapBundle,
+    loading: liveLeapLoading,
+    error: liveLeapError,
+    reload: reloadLiveLeap,
+  } = usePortalQuery(
+    () => (isLiveMentor && session ? fetchLiveRoleLeapBundle(session) : Promise.resolve(null)),
+    [isLiveMentor, session?.userId, session?.authMode]
+  );
+
+  const { data, loading, error, reload } = usePortalQuery(
+    () =>
+      isLiveMode
+        ? Promise.resolve({ students: [], programmes: [], sessions: [], tests: [] } as any)
+        : rolePortalService.fetchMentorLeapOverview(),
+    [isLiveMode]
+  );
+
+  const mentorId =
+    session?.role === "mentor" ? session.identifier : isLiveMode ? "" : MOCK_MENTOR_PROFILE.mentorId;
+  const mentorName =
+    session?.role === "mentor" ? session.name : isLiveMode ? "" : MOCK_MENTOR_PROFILE.name;
+
+  const [govSnap, setGovSnap] = React.useState(() => loadLeapSnapshot());
+  const [nowMs, setNowMs] = React.useState(() => getAuthoritativeNowMs());
+  const [liveBusy, setLiveBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    const unsub = isLiveMode
+      ? () => undefined
+      : subscribeLeapStore(() => {
+          setGovSnap(loadLeapSnapshot());
+          setNowMs(getAuthoritativeNowMs());
+        });
+    const timer = window.setInterval(
+      () => setNowMs(isLiveMode ? Date.now() : getAuthoritativeNowMs()),
+      1000
+    );
+    return () => {
+      unsub();
+      window.clearInterval(timer);
+    };
+  }, [isLiveMode]);
+
+  const [students, setStudents] = React.useState<MentorAssignedStudent[]>([]);
+  const [programmes, setProgrammes] = React.useState<LeapProgramme[]>([]);
+  const [sessions, setSessions] = React.useState<LeapTrainingSessionItem[]>([]);
+  const [tests, setTests] = React.useState<LeapMockTestItem[]>([]);
+  const [leapNotices, setLeapNotices] =
+    React.useState<MentorLeapNoticeItem[]>(INITIAL_LEAP_NOTICES);
+
+  const [notice, setNotice] = React.useState<{ text: string; tone: "ok" | "err" } | null>(null);
+  const [activeTab, setActiveTab] = React.useState("apps");
+  const [paccFilter, setPaccFilter] = React.useState("ALL");
+
+  // Enrollment Reject modal + History modal + Modification Decision modal
+  const [rejectAppId, setRejectAppId] = React.useState<string | null>(null);
+  const [rejectReason, setRejectReason] = React.useState("");
+  const [historyApp, setHistoryApp] = React.useState<LeapStudentApplicationRecord | null>(null);
+  const [modDecisionTarget, setModDecisionTarget] = React.useState<{
+    req: LeapModificationRequest;
+    decision: "APPROVED" | "REJECTED";
+  } | null>(null);
+  const [modDecisionRemarks, setModDecisionRemarks] = React.useState("");
+  const [liveModRemarks, setLiveModRemarks] = React.useState<Record<string, string>>({});
+
+  // Registration Window publish / reopen / manual close
+  const [winTitle, setWinTitle] = React.useState("");
+  const [winBatch, setWinBatch] = React.useState("11TCS20");
+  const [winOpenAt, setWinOpenAt] = React.useState(() => toLocalDatetimeInput(0));
+  const [winCloseAt, setWinCloseAt] = React.useState(() => toLocalDatetimeInput(72));
+  const [reopenTarget, setReopenTarget] = React.useState<LeapRegistrationWindow | null>(null);
+  const [reopenNewCloseAt, setReopenNewCloseAt] = React.useState(() =>
+    toLocalDatetimeInput(96)
+  );
+  const [reopenReason, setReopenReason] = React.useState("");
+  const [closeTarget, setCloseTarget] = React.useState<LeapRegistrationWindow | null>(null);
+  const [closeReason, setCloseReason] = React.useState("");
+  const [auditWindow, setAuditWindow] = React.useState<LeapRegistrationWindow | null>(null);
+
+  // Student Drill-Down modal (mentor_leap_student_modal.php)
+  const [drillStudent, setDrillStudent] = React.useState<MentorAssignedStudent | null>(null);
+
+  // Programme & Session forms + modals
+  const [progTitle, setProgTitle] = React.useState("");
+  const [progCategory, setProgCategory] = React.useState("Technical");
+  const [sessTitle, setSessTitle] = React.useState("");
+  const [sessTrack, setSessTrack] = React.useState("DSA Sprint");
+  const [sessDate, setSessDate] = React.useState("2026-12-15");
+  const [sessTime, setSessTime] = React.useState("03:30 PM");
+
+  const [suspendSessId, setSuspendSessId] = React.useState<string | null>(null);
+  const [suspendMode, setSuspendMode] = React.useState<"SUSPENDED" | "CANCELLED">("SUSPENDED");
+  const [suspendReason, setSuspendReason] = React.useState("");
+  const [attendanceSess, setAttendanceSess] =
+    React.useState<LeapTrainingSessionItem | null>(null);
+  const [attendanceRoster, setAttendanceRoster] = React.useState<
+    Record<string, "PRESENT" | "ABSENT">
+  >({});
+
+  // Activity form & registrations modal (Opening + Closing required!)
+  const [actTitle, setActTitle] = React.useState("");
+  const [actType, setActType] =
+    React.useState<LeapActivityCatalogItem["type"]>("TRAINING");
+  const [actDate, setActDate] = React.useState("2026-12-19 · 11:00 AM");
+  const [actVenue, setActVenue] = React.useState("Main Auditorium");
+  const [actDescription, setActDescription] = React.useState(
+    "Structured cohort placement readiness session."
+  );
+  const [actOpenAt, setActOpenAt] = React.useState(() => toLocalDatetimeInput(0));
+  const [actCloseAt, setActCloseAt] = React.useState(() => toLocalDatetimeInput(72));
+  const [viewRegActivity, setViewRegActivity] =
+    React.useState<LeapActivityCatalogItem | null>(null);
+
+  // Mock test creation & Results Entry dialog
+  const [testTitle, setTestTitle] = React.useState("");
+  const [testDate, setTestDate] = React.useState("2026-12-20");
+  const [testMaxMarks, setTestMaxMarks] = React.useState("100");
+  const [gradingTest, setGradingTest] = React.useState<LeapMockTestItem | null>(null);
+  const [draftTestIds, setDraftTestIds] = React.useState<string[]>([]);
+  const [marksDraft, setMarksDraft] = React.useState<
+    Record<string, { score: string; absent: boolean; remarks: string }>
+  >({});
+
+  // LEAP Notice form
+  const [annTitle, setAnnTitle] = React.useState("");
+  const [annCat, setAnnCat] =
+    React.useState<MentorLeapNoticeItem["category"]>("GENERAL");
+  const [annBody, setAnnBody] = React.useState("");
+
+  React.useEffect(() => {
+    if (!data) return;
+    if (students.length === 0) setStudents(data.students);
+    if (programmes.length === 0) setProgrammes(data.programmes);
+    if (sessions.length === 0) setSessions(data.sessions);
+    if (tests.length === 0) setTests(data.tests);
+  }, [data, students.length, programmes.length, sessions.length, tests.length]);
+
+  const showToast = (text: string, tone: "ok" | "err" = "ok") => {
+    setNotice({ text, tone });
+    window.setTimeout(() => setNotice(null), 4000);
+  };
+
+  if (loading || !data) {
+    return (
+      <AppShell portal="mentor" title="LEAP Management">
+        <Skeleton className="h-96 w-full rounded-2xl" />
+      </AppShell>
+    );
+  }
+
+  if (error) {
+    return (
+      <AppShell portal="mentor" title="LEAP Management">
+        <ErrorState message={error} onRetry={reload} />
+      </AppShell>
+    );
+  }
+
+  const sessionsNeedingAttendance = sessions.filter(
+    (s) => s.status !== "CONDUCTED" && s.status !== "SUSPENDED" && s.status !== "CANCELLED"
+  );
+
+  const allModRequests = govSnap.applications.flatMap((a) => a.modificationRequests);
+  const pendingModRequestsCount = allModRequests.filter(
+    (r) => r.decision === "PENDING"
+  ).length;
+  const unassignedPaccCount = students.filter((s) => s.leapTier === null).length;
+
+  const acceptApp = (id: string) => {
+    if (!canMutate) {
+      showToast("LEAP approval actions are disabled in Read-only Preview.", "err");
+      return;
+    }
+    try {
+      leapGovernanceService.decideEnrollment({
+        applicationId: id,
+        decision: "ACCEPTED",
+        mentorId,
+        mentorName,
+        remarks: `Verified and accepted by ${mentorName}.`,
+      });
+      showToast(`LEAP Application ${id} accepted into cohort.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not accept.", "err");
+    }
+  };
+
+  const confirmRejectApp = () => {
+    if (!rejectAppId) return;
+    if (!canMutate) {
+      showToast("LEAP rejection actions are disabled in Read-only Preview.", "err");
+      return;
+    }
+    try {
+      leapGovernanceService.decideEnrollment({
+        applicationId: rejectAppId,
+        decision: "REJECTED",
+        mentorId,
+        mentorName,
+        remarks: rejectReason,
+      });
+      showToast(`LEAP Application ${rejectAppId} rejected: ${rejectReason.trim()}`);
+      setRejectAppId(null);
+      setRejectReason("");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Rejection failed.", "err");
+    }
+  };
+
+  const submitModDecision = () => {
+    if (!modDecisionTarget) return;
+    if (!canMutate) {
+      showToast("LEAP modification decisions are disabled in Read-only Preview.", "err");
+      return;
+    }
+    try {
+      leapGovernanceService.decideModification({
+        applicationId: modDecisionTarget.req.applicationId,
+        requestId: modDecisionTarget.req.id,
+        decision: modDecisionTarget.decision,
+        mentorId,
+        mentorName,
+        remarks: modDecisionRemarks,
+      });
+      showToast(
+        `Modification request ${modDecisionTarget.req.id} ${modDecisionTarget.decision}.`
+      );
+      setModDecisionTarget(null);
+      setModDecisionRemarks("");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Decision failed.", "err");
+    }
+  };
+
+  const handlePublishWindow = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canMutate) {
+      showToast("LEAP window publishing is disabled in Read-only Preview.", "err");
+      return;
+    }
+    try {
+      const created = leapGovernanceService.publishRegistrationWindow({
+        title: winTitle,
+        targetType: "ENROLLMENT",
+        batchNo: winBatch.trim() || "11TCS20",
+        openingAt: new Date(winOpenAt).toISOString(),
+        closingAt: new Date(winCloseAt).toISOString(),
+        actorId: mentorId,
+        actorRole: "mentor",
+      });
+      setWinTitle("");
+      showToast(`Published registration window "${created.title}".`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Invalid window dates.", "err");
+    }
+  };
+
+  const handleConfirmReopenWindow = () => {
+    if (!reopenTarget) return;
+    if (!canMutate) {
+      showToast("LEAP window reopening is disabled in Read-only Preview.", "err");
+      return;
+    }
+    try {
+      const updated = leapGovernanceService.reopenWindow({
+        windowId: reopenTarget.id,
+        actorId: mentorId,
+        actorRole: "mentor",
+        newClosingAt: new Date(reopenNewCloseAt).toISOString(),
+        reason: reopenReason,
+      });
+      showToast(`Reopened "${updated.title}" with audit log entry.`);
+      setReopenTarget(null);
+      setReopenReason("");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Reopen failed.", "err");
+    }
+  };
+
+  const handleConfirmCloseWindow = () => {
+    if (!closeTarget) return;
+    if (!canMutate) {
+      showToast("LEAP window closing is disabled in Read-only Preview.", "err");
+      return;
+    }
+    try {
+      const updated = leapGovernanceService.closeWindowManually({
+        windowId: closeTarget.id,
+        actorId: mentorId,
+        actorRole: "mentor",
+        reason: closeReason,
+      });
+      showToast(`Closed "${updated.title}" and logged reason.`);
+      setCloseTarget(null);
+      setCloseReason("");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Close failed.", "err");
+    }
+  };
+
+  const assignPacc = (rollNo: string, tier: MentorAssignedStudent["leapTier"]) => {
+    if (!canMutate) {
+      showToast("PACC tier assignment is disabled in Read-only Preview.", "err");
+      return;
+    }
+    setStudents((prev) =>
+      prev.map((s) => (s.rollNo === rollNo ? { ...s, leapTier: tier } : s))
+    );
+    showToast(`PACC level updated to ${tier ?? "Unassigned"} for ${rollNo}.`);
+  };
+
+  const handleCreateProgramme = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canMutate) {
+      showToast("Programme creation is disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (!progTitle.trim()) return;
+    const nextProg: LeapProgramme = {
+      id: `prog-${programmes.length + 10}`,
+      title: progTitle.trim(),
+      category: progCategory,
+      coordinator: "Dr. Meenakshi Sundaram",
+      sessionsCount: 1,
+      eligibility: "Active Cohort",
+      status: "Available",
+    };
+    setProgrammes([nextProg, ...programmes]);
+    setProgTitle("");
+    showToast(`Created training programme "${nextProg.title}".`);
+  };
+
+  const handleCreateSession = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canMutate) {
+      showToast("Session scheduling is disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (!sessTitle.trim()) return;
+    const nextSess: LeapTrainingSessionItem = {
+      id: `sess-${sessions.length + 10}`,
+      sessionNumber: sessions.length + 1,
+      track: sessTrack,
+      title: sessTitle.trim(),
+      dateLabel: sessDate,
+      timeLabel: sessTime,
+      status: "SCHEDULED",
+      attendance: undefined,
+    };
+    setSessions([nextSess, ...sessions]);
+    setSessTitle("");
+    showToast(`Scheduled Session #${nextSess.sessionNumber}: "${nextSess.title}".`);
+  };
+
+  const openAttendanceDialog = (sess: LeapTrainingSessionItem) => {
+    if (!canMutate) {
+      showToast("Session attendance marking is disabled in Read-only Preview.", "err");
+      return;
+    }
+    const initialRoster: Record<string, "PRESENT" | "ABSENT"> = {};
+    students.forEach((s) => {
+      initialRoster[s.rollNo] = "PRESENT";
+    });
+    setAttendanceRoster(initialRoster);
+    setAttendanceSess(sess);
+  };
+
+  const saveSessionAttendance = () => {
+    if (!attendanceSess) return;
+    if (!canMutate) {
+      showToast("Session attendance updates are disabled in Read-only Preview.", "err");
+      return;
+    }
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === attendanceSess.id
+          ? { ...s, status: "CONDUCTED", attendance: "PRESENT" }
+          : s
+      )
+    );
+    const presentCount = Object.values(attendanceRoster).filter(
+      (v) => v === "PRESENT"
+    ).length;
+    showToast(
+      `Saved attendance for Session #${attendanceSess.sessionNumber} (${presentCount}/${students.length} Present).`
+    );
+    setAttendanceSess(null);
+  };
+
+  const confirmSuspendSession = () => {
+    if (!suspendSessId) return;
+    if (!canMutate) {
+      showToast("Session suspension is disabled in Read-only Preview.", "err");
+      return;
+    }
+    setSessions((prev) =>
+      prev.map((s) => (s.id === suspendSessId ? { ...s, status: suspendMode } : s))
+    );
+    showToast(
+      `Session ${suspendMode.toLowerCase()}${suspendReason ? ` (${suspendReason})` : ""} and excluded from attendance %.`
+    );
+    setSuspendSessId(null);
+    setSuspendReason("");
+  };
+
+  const handleCreateActivity = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canMutate) {
+      showToast("Activity creation is disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (!actTitle.trim()) return;
+    try {
+      const created = leapGovernanceService.createActivityWithDeadline({
+        title: actTitle.trim(),
+        type: actType,
+        dateLabel: actDate,
+        venue: actVenue,
+        description: actDescription,
+        openingAt: new Date(actOpenAt).toISOString(),
+        closingAt: new Date(actCloseAt).toISOString(),
+        batchNo: "11TCS20",
+        actorId: mentorId,
+        actorRole: "mentor",
+      });
+      setActTitle("");
+      showToast(
+        `Created LEAP activity "${created.activity.title}" with enforced deadline window.`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Invalid activity window.", "err");
+    }
+  };
+
+  const handleCreateTest = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canMutate) {
+      showToast("Mock test publishing is disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (!testTitle.trim()) return;
+    const nextTest: LeapMockTestItem = {
+      id: `MT-${tests.length + 10}`,
+      title: testTitle.trim(),
+      dateLabel: testDate,
+      duration: "90 mins",
+      maxMarks: Number(testMaxMarks) || 100,
+      scoredMarks: null,
+      status: "UPCOMING",
+    };
+    setTests([nextTest, ...tests]);
+    setTestTitle("");
+    showToast(`Published Mock Test "${nextTest.title}".`);
+  };
+
+  const openGradingDialog = (test: LeapMockTestItem) => {
+    const draft: Record<string, { score: string; absent: boolean; remarks: string }> = {};
+    students.forEach((s) => {
+      draft[s.rollNo] = {
+        score: String(Math.min(test.maxMarks, Math.round(test.maxMarks * 0.85))),
+        absent: false,
+        remarks: "",
+      };
+    });
+    setMarksDraft(draft);
+    setGradingTest(test);
+  };
+
+  const finalizeTestMarks = (publishState: "DRAFT" | "PUBLISHED") => {
+    if (!gradingTest) return;
+    if (!canMutate) {
+      showToast("Mock test grading is disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (publishState === "DRAFT") {
+      setDraftTestIds((p) => (p.includes(gradingTest.id) ? p : [...p, gradingTest.id]));
+    } else {
+      setDraftTestIds((p) => p.filter((id) => id !== gradingTest.id));
+    }
+    setTests((prev) =>
+      prev.map((t) =>
+        t.id === gradingTest.id
+          ? {
+              ...t,
+              status: publishState === "PUBLISHED" ? "PUBLISHED" : "UPCOMING",
+              remarks:
+                publishState === "PUBLISHED"
+                  ? "Cohort marks published by mentor."
+                  : "Marks saved as draft.",
+            }
+          : t
+      )
+    );
+    showToast(
+      `${gradingTest.title} marks ${
+        publishState === "PUBLISHED" ? "published to students" : "saved as draft"
+      }.`
+    );
+    setGradingTest(null);
+  };
+
+  const handlePostLeapNotice = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canMutate) {
+      showToast("Posting cohort LEAP notices is disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (!annTitle.trim() || !annBody.trim()) return;
+    setLeapNotices([
+      {
+        id: `MLN-${leapNotices.length + 10}`,
+        title: annTitle.trim(),
+        category: annCat,
+        postedAt: "Today",
+        body: annBody.trim(),
+      },
+      ...leapNotices,
+    ]);
+    setAnnTitle("");
+    setAnnBody("");
+    showToast("Posted LEAP cohort announcement.");
+  };
+
+  if (isLiveMentor) {
+    if (liveLeapLoading && !liveLeapBundle) {
+      return (
+        <AppShell portal="mentor" title="Mentor LEAP Console">
+          <Skeleton className="h-96 w-full rounded-2xl" />
+        </AppShell>
+      );
+    }
+    if (liveLeapError) {
+      return (
+        <AppShell portal="mentor" title="Mentor LEAP Console">
+          <ErrorState message={liveLeapError} onRetry={() => void reloadLiveLeap()} />
+        </AppShell>
+      );
+    }
+
+    const liveWindows = liveLeapBundle?.windows ?? [];
+    const liveApps = liveLeapBundle?.applications ?? [];
+    const liveBatches = liveLeapBundle?.batches ?? (session?.batch ? [session.batch] : []);
+    const pendingLiveApps = liveApps.filter((a) => a.enrollmentDecision === "PENDING");
+    const pendingLiveMods = liveApps.flatMap((a) =>
+      a.modificationRequests
+        .filter((m) => m.decision === "PENDING")
+        .map((m) => ({ app: a, mod: m }))
+    );
+
+    const handleLivePublishWin = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const targetBatch = winBatch || liveBatches[0] || "";
+      if (!winTitle.trim() || !targetBatch) {
+        showToast("Enter a window title and batch.", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        await createLiveLeapWindowRpc({
+          title: winTitle.trim(),
+          targetType: "ENROLLMENT",
+          batchNo: targetBatch,
+          openingAt: new Date(winOpenAt).toISOString(),
+          closingAt: new Date(winCloseAt).toISOString(),
+        });
+        setWinTitle("");
+        await reloadLiveLeap();
+        showToast("Published LEAP registration window.");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to publish LEAP window.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveEnrollDecision = async (
+      applicationId: string,
+      decision: "ACCEPTED" | "REJECTED"
+    ) => {
+      const rem = decision === "REJECTED" ? rejectReason.trim() : "Approved by Mentor";
+      if (decision === "REJECTED" && rem.length < 3) {
+        showToast("Enter rejection remarks (min 3 chars).", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        await decideLiveLeapEnrollmentRpc(applicationId, decision, rem);
+        setRejectAppId(null);
+        setRejectReason("");
+        await reloadLiveLeap();
+        showToast(`LEAP enrollment marked ${decision}.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Enrollment decision failed.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveModDecision = async (
+      modificationId: string,
+      decision: "APPROVED" | "REJECTED"
+    ) => {
+      setLiveBusy(true);
+      try {
+        await decideLiveLeapModificationRpc(
+          modificationId,
+          decision,
+          liveModRemarks[modificationId] ?? ""
+        );
+        await reloadLiveLeap();
+        showToast(`Modification request ${decision.toLowerCase()}.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Modification decision failed.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    return (
+      <AppShell
+        portal="mentor"
+        title="Mentor LEAP Console"
+        subtitle={`Live LEAP Governance · Mentor ${session?.identifier ?? ""}`}
+        breadcrumbs={[{ label: "Mentor Portal", to: "/mentor/dashboard" }, { label: "LEAP Management" }]}
+      >
+        <div className="space-y-6">
+          {notice && (
+            <div
+              role="status"
+              className={`rounded-xl border px-4 py-2.5 text-xs font-medium ${
+                notice.tone === "err"
+                  ? "border-destructive/30 bg-destructive/10 text-destructive"
+                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+              }`}
+            >
+              {notice.text}
+            </div>
+          )}
+
+          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <KpiCard label="Registration Windows" value={`${liveWindows.length}`} subtext="Batch enrollment cycles" icon={CalendarClock} />
+            <KpiCard label="Student Applications" value={`${liveApps.length}`} subtext={`${pendingLiveApps.length} pending`} icon={Users} />
+            <KpiCard label="Accepted Enrollment" value={`${liveApps.filter((a) => a.enrollmentDecision === "ACCEPTED").length}`} subtext="Locked enrolled students" icon={CheckCircle2} />
+            <KpiCard label="Modification Requests" value={`${pendingLiveMods.length}`} subtext="Awaiting Mentor decision" icon={ShieldCheck} />
+          </section>
+
+          <Tabs defaultValue="applications">
+            <TabsList className="flex-wrap">
+              <TabsTrigger value="applications">Enrollment Applications ({liveApps.length})</TabsTrigger>
+              <TabsTrigger value="windows">Registration Windows ({liveWindows.length})</TabsTrigger>
+              <TabsTrigger value="mods">Modification Requests ({pendingLiveMods.length} pending)</TabsTrigger>
+              <TabsTrigger value="programmes">Programmes &amp; Tests</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="applications" className="mt-4 space-y-3">
+              {liveApps.length === 0 ? (
+                <EmptyState
+                  title="No LEAP applications submitted yet"
+                  description="Assigned students' LEAP enrollment submissions will appear here for review."
+                />
+              ) : (
+                liveApps.map((app) => (
+                  <Card key={app.id}>
+                    <CardContent className="space-y-2.5 p-4 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-primary">{app.studentRoll}</span>
+                          <span className="font-semibold text-foreground">{app.studentName}</span>
+                          <Badge variant={app.enrollmentDecision === "ACCEPTED" ? "success" : app.enrollmentDecision === "REJECTED" ? "destructive" : "warning"}>
+                            {app.enrollmentDecision}
+                          </Badge>
+                          <LeapLifecycleBadge state={app.lifecycleState} isLocked={app.isLocked} />
+                        </div>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          Willing: {app.fields.willing}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-4 font-mono text-[11px] text-muted-foreground">
+                        <span>LeetCode: {app.fields.leetcodeUrl || "—"}</span>
+                        <span>HackerRank: {app.fields.hackerrankUrl || "—"}</span>
+                      </div>
+                      {app.enrollmentDecision === "PENDING" && (
+                        <div className="flex gap-2 border-t border-border pt-2.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={liveBusy}
+                            onClick={() => void handleLiveEnrollDecision(app.id, "ACCEPTED")}
+                            className="h-8 gap-1 text-xs"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Accept Enrollment
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            disabled={liveBusy}
+                            onClick={() => {
+                              setRejectReason("");
+                              setRejectAppId(app.id);
+                            }}
+                            className="h-8 gap-1 text-xs"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            Reject
+                          </Button>
+                        </div>
+                      )}
+                      {rejectAppId === app.id && (
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-2.5">
+                          <Input
+                            value={rejectReason}
+                            onChange={(e) => setRejectReason(e.target.value)}
+                            placeholder="Rejection reason (min 3 chars)..."
+                            className="h-8 flex-1 text-xs"
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            disabled={liveBusy}
+                            onClick={() => void handleLiveEnrollDecision(app.id, "REJECTED")}
+                            className="h-8 text-xs"
+                          >
+                            Confirm Reject
+                          </Button>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                ))
+              )}
+            </TabsContent>
+
+            <TabsContent value="windows" className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <Card className="lg:col-span-5">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">Open Enrollment Window</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <form onSubmit={handleLivePublishWin} className="space-y-3 text-xs">
+                    <div>
+                      <Label className="text-xs">Title *</Label>
+                      <Input value={winTitle} onChange={(e) => setWinTitle(e.target.value)} placeholder="e.g. Semester 5 LEAP Enrollment" className="mt-1 h-9 text-xs" required />
+                    </div>
+                    <div>
+                      <Label className="text-xs">Batch *</Label>
+                      <Input value={winBatch || liveBatches[0] || ""} onChange={(e) => setWinBatch(e.target.value)} placeholder="e.g. 22CSE" className="mt-1 h-9 font-mono text-xs" required />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <Label className="text-xs">Opens At</Label>
+                        <Input type="datetime-local" value={winOpenAt} onChange={(e) => setWinOpenAt(e.target.value)} className="mt-1 h-9 text-xs" />
+                      </div>
+                      <div>
+                        <Label className="text-xs">Closes At</Label>
+                        <Input type="datetime-local" value={winCloseAt} onChange={(e) => setWinCloseAt(e.target.value)} className="mt-1 h-9 text-xs" />
+                      </div>
+                    </div>
+                    <Button type="submit" disabled={liveBusy} className="w-full text-xs">
+                      Publish Registration Window
+                    </Button>
+                  </form>
+                </CardContent>
+              </Card>
+
+              <div className="space-y-3 lg:col-span-7">
+                {liveWindows.length === 0 ? (
+                  <EmptyState
+                    title="No registration windows configured"
+                    description="Create a batch LEAP enrollment window on the left."
+                  />
+                ) : (
+                  liveWindows.map((w) => {
+                    const st = computeRegistrationWindowStatus(w, nowMs);
+                    return (
+                      <Card key={w.id}>
+                        <CardContent className="space-y-2.5 p-4 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="font-semibold text-foreground">{w.title}</div>
+                              <div className="font-mono text-[11px] text-muted-foreground">Batch {w.batchNo}</div>
+                            </div>
+                            <LeapWindowStatusBadge windowItem={w} nowMs={nowMs} />
+                          </div>
+                          <LeapWindowTimingSummary windowItem={w} nowMs={nowMs} />
+                          <div className="flex gap-2">
+                            {st === "OPEN" ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={liveBusy}
+                                onClick={async () => {
+                                  setLiveBusy(true);
+                                  try {
+                                    await closeLiveLeapWindowRpc(w.id, "Closed manually by Mentor");
+                                    await reloadLiveLeap();
+                                    showToast("Window manually closed.");
+                                  } catch (err) {
+                                    showToast(err instanceof Error ? err.message : "Close failed.", "err");
+                                  } finally {
+                                    setLiveBusy(false);
+                                  }
+                                }}
+                                className="h-7 text-[11px]"
+                              >
+                                Close Window
+                              </Button>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={liveBusy}
+                                onClick={async () => {
+                                  const nextClose = new Date(Date.now() + 3 * 86400_000).toISOString();
+                                  setLiveBusy(true);
+                                  try {
+                                    await reopenLiveLeapWindowRpc(
+                                      w.id,
+                                      nextClose,
+                                      "Extended by Mentor"
+                                    );
+                                    await reloadLiveLeap();
+                                    showToast("Window reopened for 3 days.");
+                                  } catch (err) {
+                                    showToast(err instanceof Error ? err.message : "Reopen failed.", "err");
+                                  } finally {
+                                    setLiveBusy(false);
+                                  }
+                                }}
+                                className="h-7 text-[11px]"
+                              >
+                                Reopen (+3 Days)
+                              </Button>
+                            )}
+                          </div>
+                        </CardContent>
+                      </Card>
+                    );
+                  })
+                )}
+              </div>
+            </TabsContent>
+
+            <TabsContent value="mods" className="mt-4 space-y-3">
+              {pendingLiveMods.length === 0 ? (
+                <EmptyState
+                  title="No pending LEAP modification requests"
+                  description="Student requests to unlock submitted LEAP fields will appear here."
+                />
+              ) : (
+                pendingLiveMods.map(({ app, mod }) => (
+                  <Card key={mod.id}>
+                    <CardContent className="space-y-2.5 p-4 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold">
+                          {app.studentName} ({app.studentRoll}) · Fields: {mod.allowedFields.join(", ")}
+                        </span>
+                        <Badge variant="warning">{mod.decision}</Badge>
+                      </div>
+                      <p className="text-muted-foreground">{mod.reason}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Input
+                          value={liveModRemarks[mod.id] ?? ""}
+                          onChange={(e) =>
+                            setLiveModRemarks((prev) => ({ ...prev, [mod.id]: e.target.value }))
+                          }
+                          placeholder="Mentor remarks..."
+                          className="h-8 flex-1 text-xs"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={liveBusy}
+                          onClick={() => void handleLiveModDecision(mod.id, "APPROVED")}
+                          className="h-8 text-xs"
+                        >
+                          Approve Unlock
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="destructive"
+                          disabled={liveBusy}
+                          onClick={() => void handleLiveModDecision(mod.id, "REJECTED")}
+                          className="h-8 text-xs"
+                        >
+                          Reject
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))
+              )}
+            </TabsContent>
+
+            <TabsContent value="programmes" className="mt-4">
+              <EmptyState
+                icon={Award}
+                title="Programmes, Sessions & Mock Tests are not in live schema"
+                description="Training programme schedules, sessions, and mock test evaluations do not currently have backing tables in Supabase migrations."
+              />
+            </TabsContent>
+          </Tabs>
+        </div>
+      </AppShell>
+    );
+  }
+
+  return (
+    <AppShell
+      portal="mentor"
+      title="Mentor LEAP Console"
+      subtitle="Applications, Student Drill-Down, PACC Tiers, Sessions, Activities, Tests & Notices"
+      breadcrumbs={[{ label: "Mentor Portal", to: "/mentor/dashboard" }, { label: "LEAP Management" }]}
+    >
+      <div className="space-y-6">
+        {!canMutate && (
+          <ReadOnlyPreviewBanner moduleName="Mentor LEAP Governance Console" />
+        )}
+        {notice && (
+          <div
+            role="status"
+            className={`rounded-xl border px-4 py-2.5 text-xs font-medium ${
+              notice.tone === "err"
+                ? "border-destructive/30 bg-destructive/10 text-destructive"
+                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+            }`}
+          >
+            {notice.text}
+          </div>
+        )}
+
+        {/* Sessions Needing Attendance Banner (mentor_leap_dashboard.php parity) */}
+        {sessionsNeedingAttendance.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs">
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                <strong>{sessionsNeedingAttendance.length} scheduled training session(s)</strong>{" "}
+                await attendance marking (`{sessionsNeedingAttendance[0]?.title}`).
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!canMutate}
+              className="h-7 text-xs"
+              onClick={() => {
+                setActiveTab("training");
+                openAttendanceDialog(sessionsNeedingAttendance[0]);
+              }}
+            >
+              Mark Attendance Now
+            </Button>
+          </div>
+        )}
+
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+          <KpiCard
+            label="Active LEAP Students"
+            value={`${students.filter((s) => s.leapTier !== null).length}`}
+            subtext="Verified cohort memberships"
+            icon={Award}
+          />
+          <KpiCard
+            label="Pending Apps / Mod Reqs"
+            value={`${govSnap.applications.filter((a) => a.enrollmentDecision === "PENDING").length} / ${pendingModRequestsCount}`}
+            subtext="Initial review / Modification queue"
+            badgeTone="warning"
+            icon={Users}
+          />
+          <KpiCard
+            label="Unassigned PACC"
+            value={`${unassignedPaccCount}`}
+            subtext="Cohort students without tier"
+            badgeTone={unassignedPaccCount > 0 ? "warning" : "positive"}
+            icon={Lock}
+          />
+          <KpiCard
+            label="Training Programs"
+            value={`${programmes.length}`}
+            subtext={`${sessions.length} tracked sessions`}
+            icon={ClipboardCheck}
+          />
+          <KpiCard
+            label="Mock Tests & Activities"
+            value={`${tests.length} / ${govSnap.activities.length}`}
+            subtext="Assessments / Open Events"
+            icon={FileSpreadsheet}
+          />
+        </section>
+
+        <Tabs value={activeTab} onValueChange={setActiveTab}>
+          <TabsList className="flex-wrap">
+            <TabsTrigger value="apps">
+              Applications &amp; Modifications ({pendingModRequestsCount})
+            </TabsTrigger>
+            <TabsTrigger value="windows">Registration Deadlines</TabsTrigger>
+            <TabsTrigger value="pacc">PACC &amp; Cohort</TabsTrigger>
+            <TabsTrigger value="training">Training &amp; Attendance</TabsTrigger>
+            <TabsTrigger value="activities">Activities</TabsTrigger>
+            <TabsTrigger value="tests">Tests &amp; Marks</TabsTrigger>
+            <TabsTrigger value="notices">LEAP Notices</TabsTrigger>
+          </TabsList>
+
+          {/* 1. Applications & Modification Requests Queue */}
+          <TabsContent value="apps" className="space-y-6">
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="flex items-center justify-between text-base">
+                  <span>Application Modification Requests Queue</span>
+                  <Badge variant={pendingModRequestsCount > 0 ? "warning" : "outline"}>
+                    {pendingModRequestsCount} Pending
+                  </Badge>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {allModRequests.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    No student modification requests submitted yet.
+                  </p>
+                ) : (
+                  allModRequests.map((req) => (
+                    <LeapModificationRequestCard
+                      key={req.id}
+                      req={req}
+                      actions={
+                        req.decision === "PENDING" ? (
+                          <div className="flex gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              disabled={!canMutate}
+                              className="h-7 gap-1 text-[11px]"
+                              onClick={() => {
+                                setModDecisionRemarks("");
+                                setModDecisionTarget({ req, decision: "REJECTED" });
+                              }}
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              Reject
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={!canMutate}
+                              className="h-7 gap-1 text-[11px]"
+                              onClick={() => {
+                                setModDecisionRemarks(
+                                  "Approved requested field modification."
+                                );
+                                setModDecisionTarget({ req, decision: "APPROVED" });
+                              }}
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Approve
+                            </Button>
+                          </div>
+                        ) : undefined
+                      }
+                    />
+                  ))
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">
+                  Student LEAP Enrollment Applications (Submitted &amp; Locked)
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {govSnap.applications.map((app) => (
+                  <div
+                    key={app.id}
+                    className="flex flex-col justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 p-4 sm:flex-row sm:items-center"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-primary">
+                          {app.studentRoll}
+                        </span>
+                        <span className="text-sm font-semibold">{app.studentName}</span>
+                        <Badge
+                          variant={
+                            app.enrollmentDecision === "ACCEPTED"
+                              ? "success"
+                              : app.enrollmentDecision === "PENDING"
+                                ? "warning"
+                                : "destructive"
+                          }
+                          className="text-[10px]"
+                        >
+                          {app.enrollmentDecision}
+                        </Badge>
+                        <LeapLifecycleBadge
+                          state={app.lifecycleState}
+                          isLocked={app.isLocked}
+                        />
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-3 text-xs text-primary">
+                        {app.fields.leetcodeUrl && (
+                          <a
+                            href={app.fields.leetcodeUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 hover:underline"
+                          >
+                            LeetCode <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                        {app.fields.hackerrankUrl && (
+                          <a
+                            href={app.fields.hackerrankUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 hover:underline"
+                          >
+                            HackerRank <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          Willingness: {app.fields.willing}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 gap-1 text-xs"
+                        onClick={() => setHistoryApp(app)}
+                      >
+                        <History className="h-3.5 w-3.5" />
+                        History ({app.history.length})
+                      </Button>
+                      {app.enrollmentDecision === "PENDING" && (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            disabled={!canMutate}
+                            className="h-8 gap-1 text-xs"
+                            onClick={() => setRejectAppId(app.id)}
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            Reject
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={!canMutate}
+                            className="h-8 gap-1 text-xs"
+                            onClick={() => acceptApp(app.id)}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Accept
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* 1B. Registration Deadlines, Auto-Closure & Reopen Audit Log */}
+          <TabsContent value="windows" className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <Card className="lg:col-span-5">
+              <CardHeader className="pb-3">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <CalendarClock className="h-4 w-4 text-primary" />
+                  Open New LEAP Registration Window
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={handlePublishWindow} className="space-y-3 text-xs">
+                  <div>
+                    <Label className="text-xs">Window Title *</Label>
+                    <Input
+                      value={winTitle}
+                      onChange={(e) => setWinTitle(e.target.value)}
+                      placeholder="e.g. Semester 6 Supplementary LEAP Intake"
+                      className="mt-1 h-9 text-xs"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Batch Code</Label>
+                    <Input
+                      value={winBatch}
+                      onChange={(e) => setWinBatch(e.target.value)}
+                      className="mt-1 h-9 font-mono text-xs"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Opening Date &amp; Time *</Label>
+                    <Input
+                      type="datetime-local"
+                      value={winOpenAt}
+                      onChange={(e) => setWinOpenAt(e.target.value)}
+                      className="mt-1 h-9 text-xs"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Closing Deadline *</Label>
+                    <Input
+                      type="datetime-local"
+                      value={winCloseAt}
+                      onChange={(e) => setWinCloseAt(e.target.value)}
+                      className="mt-1 h-9 text-xs"
+                      required
+                    />
+                  </div>
+                  <Button type="submit" size="sm" disabled={!canMutate} className="w-full text-xs">
+                    Publish Enforced Window
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+
+            <Card className="lg:col-span-7">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">
+                  Registration Windows &amp; Closure History ({govSnap.windows.length})
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {govSnap.windows.map((win) => {
+                  const status = leapGovernanceService.getWindowStatus(win.id);
+                  return (
+                    <div
+                      key={win.id}
+                      className="rounded-xl border border-border/80 bg-muted/20 p-4 text-xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-foreground">{win.title}</span>
+                            <LeapWindowStatusBadge windowItem={win} nowMs={nowMs} />
+                            <Badge variant="outline" className="font-mono text-[10px]">
+                              {win.targetType} · {win.batchNo}
+                            </Badge>
+                          </div>
+                          <div className="mt-1.5">
+                            <LeapWindowTimingSummary windowItem={win} nowMs={nowMs} />
+                          </div>
+                          <p className="mt-1 font-mono text-[10px] text-muted-foreground">
+                            Created by {win.createdBy} ({win.createdRole}) · Reopens:{" "}
+                            {win.reopenedCount}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 gap-1 text-[11px]"
+                            onClick={() => setAuditWindow(win)}
+                          >
+                            <History className="h-3 w-3" />
+                            Audit ({win.auditHistory.length})
+                          </Button>
+                          {status !== "CLOSED" ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              disabled={!canMutate}
+                              className="h-7 text-[11px]"
+                              onClick={() => {
+                                setCloseReason("");
+                                setCloseTarget(win);
+                              }}
+                            >
+                              Close Early
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={!canMutate}
+                              className="h-7 gap-1 text-[11px]"
+                              onClick={() => {
+                                setReopenReason("");
+                                setReopenNewCloseAt(toLocalDatetimeInput(72));
+                                setReopenTarget(win);
+                              }}
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              Reopen
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* 2. PACC & Clickable Student Drill-Down (mentor_leap_pacc.php parity) */}
+          <TabsContent value="pacc">
+            <Card>
+              <CardHeader className="flex flex-col gap-3 pb-2 sm:flex-row sm:items-center sm:justify-between">
+                <CardTitle className="text-base">
+                  Assign PACC Placement Tier &amp; Inspect Cohort Profiles
+                </CardTitle>
+                <select
+                  value={paccFilter}
+                  onChange={(e) => setPaccFilter(e.target.value)}
+                  className="h-8 rounded-lg border border-input bg-background px-2.5 text-xs"
+                >
+                  <option value="ALL">All PACC Tiers</option>
+                  <option value="ELITE">ELITE</option>
+                  <option value="SUPER">SUPER</option>
+                  <option value="ADVANCE">ADVANCE</option>
+                  <option value="UNASSIGNED">Unassigned</option>
+                </select>
+              </CardHeader>
+              <CardContent className="px-0 pb-2">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Roll No</TableHead>
+                      <TableHead>Student</TableHead>
+                      <TableHead>Coding Profiles</TableHead>
+                      <TableHead className="text-center">Current PACC</TableHead>
+                      <TableHead className="text-center">Update Tier</TableHead>
+                      <TableHead className="text-center">Profile</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {students
+                      .filter((st) => {
+                        if (paccFilter === "ALL") return true;
+                        if (paccFilter === "UNASSIGNED") return st.leapTier === null;
+                        return st.leapTier === paccFilter;
+                      })
+                      .map((st) => {
+                        const matchedApp = govSnap.applications.find(
+                          (a) => a.studentRoll === st.rollNo
+                        );
+                        return (
+                          <TableRow key={st.id}>
+                            <TableCell className="font-mono text-xs font-semibold">
+                              {st.rollNo}
+                            </TableCell>
+                            <TableCell className="text-xs font-medium">
+                              <div>{st.name}</div>
+                              <div className="font-mono text-[10px] text-muted-foreground">
+                                SGI {st.latestSgi.toFixed(2)} · CGPA {st.latestCgpa.toFixed(2)}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              {matchedApp ? (
+                                <div className="flex flex-wrap gap-2 text-[11px] text-primary">
+                                  <a
+                                    href={matchedApp.fields.leetcodeUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-0.5 hover:underline"
+                                  >
+                                    LeetCode <ExternalLink className="h-2.5 w-2.5" />
+                                  </a>
+                                  <a
+                                    href={matchedApp.fields.hackerrankUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-0.5 hover:underline"
+                                  >
+                                    HackerRank <ExternalLink className="h-2.5 w-2.5" />
+                                  </a>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-muted-foreground">—</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-center">
+                              {st.leapTier ? (
+                                <Badge variant="default" className="font-mono text-[10px]">
+                                  {st.leapTier}
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline" className="text-[10px]">
+                                  Unassigned
+                                </Badge>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-center">
+                              <select
+                                aria-label={`Assign PACC tier for ${st.name}`}
+                                disabled={!canMutate}
+                                value={st.leapTier ?? ""}
+                                onChange={(e) =>
+                                  assignPacc(
+                                    st.rollNo,
+                                    (e.target.value || null) as MentorAssignedStudent["leapTier"]
+                                  )
+                                }
+                                className="h-8 rounded-md border border-input bg-card px-2 font-mono text-xs"
+                              >
+                                <option value="">Select Tier...</option>
+                                <option value="ELITE">ELITE</option>
+                                <option value="SUPER">SUPER</option>
+                                <option value="ADVANCE">ADVANCE</option>
+                              </select>
+                            </TableCell>
+                            <TableCell className="text-center">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-7 gap-1 text-[11px]"
+                                onClick={() => setDrillStudent(st)}
+                              >
+                                <Eye className="h-3 w-3" />
+                                Drill-Down
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* 3. Training Programmes, Sessions & Attendance */}
+          <TabsContent value="training" className="space-y-5">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <PlusCircle className="h-4 w-4 text-primary" />
+                    Create Training Programme
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <form onSubmit={handleCreateProgramme} className="flex flex-wrap gap-2">
+                    <Input
+                      value={progTitle}
+                      onChange={(e) => setProgTitle(e.target.value)}
+                      placeholder="Programme title (e.g. Dynamic Programming Sprint)"
+                      className="h-9 flex-1 text-xs"
+                      required
+                    />
+                    <select
+                      value={progCategory}
+                      onChange={(e) => setProgCategory(e.target.value)}
+                      className="h-9 rounded-lg border border-input bg-background px-2.5 text-xs"
+                    >
+                      <option value="Technical">Technical</option>
+                      <option value="Aptitude">Aptitude</option>
+                      <option value="Soft Skills">Soft Skills</option>
+                    </select>
+                    <Button type="submit" size="sm" disabled={!canMutate} className="h-9 text-xs">
+                      Create Track
+                    </Button>
+                  </form>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <CalendarPlus className="h-4 w-4 text-primary" />
+                    Schedule Training Session
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <form onSubmit={handleCreateSession} className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+                    <Input
+                      value={sessTitle}
+                      onChange={(e) => setSessTitle(e.target.value)}
+                      placeholder="Topic title"
+                      className="col-span-2 h-9 text-xs"
+                      required
+                    />
+                    <Input
+                      value={sessTrack}
+                      onChange={(e) => setSessTrack(e.target.value)}
+                      placeholder="Track"
+                      className="h-9 text-xs"
+                    />
+                    <Input
+                      type="date"
+                      value={sessDate}
+                      onChange={(e) => setSessDate(e.target.value)}
+                      className="h-9 text-xs"
+                    />
+                    <Input
+                      value={sessTime}
+                      onChange={(e) => setSessTime(e.target.value)}
+                      placeholder="Time"
+                      className="h-9 text-xs"
+                    />
+                    <Button type="submit" size="sm" disabled={!canMutate} className="h-9 text-xs">
+                      Add Session
+                    </Button>
+                  </form>
+                </CardContent>
+              </Card>
+            </div>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base">
+                  Sessions &amp; Attendance Controls (Conducted / Suspend / Mark Roster)
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="px-0 pb-2">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Session</TableHead>
+                      <TableHead>Track</TableHead>
+                      <TableHead>Title</TableHead>
+                      <TableHead>Schedule</TableHead>
+                      <TableHead className="text-center">Status</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {sessions.map((s) => (
+                      <TableRow key={s.id}>
+                        <TableCell className="font-mono text-xs font-semibold">
+                          #{s.sessionNumber}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">{s.track}</TableCell>
+                        <TableCell className="text-xs font-medium">{s.title}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {s.dateLabel} · {s.timeLabel}
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <Badge
+                            variant={
+                              s.status === "CONDUCTED"
+                                ? "success"
+                                : s.status === "SUSPENDED"
+                                  ? "outline"
+                                  : "warning"
+                            }
+                          >
+                            {s.status}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="inline-flex gap-1.5">
+                            {s.status !== "SUSPENDED" && s.status !== "CANCELLED" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={!canMutate}
+                                className="h-7 text-[11px]"
+                                onClick={() => openAttendanceDialog(s)}
+                              >
+                                Mark Attendance
+                              </Button>
+                            )}
+                            {s.status !== "SUSPENDED" &&
+                              s.status !== "CANCELLED" &&
+                              s.status !== "CONDUCTED" && (
+                                <>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={!canMutate}
+                                    className="h-7 text-[11px] text-amber-600"
+                                    onClick={() => {
+                                      setSuspendMode("SUSPENDED");
+                                      setSuspendSessId(s.id);
+                                    }}
+                                  >
+                                    Suspend
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={!canMutate}
+                                    className="h-7 text-[11px] text-destructive"
+                                    onClick={() => {
+                                      setSuspendMode("CANCELLED");
+                                      setSuspendSessId(s.id);
+                                    }}
+                                  >
+                                    Cancel Session
+                                  </Button>
+                                </>
+                              )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* 4. Activities & Registrations */}
+          <TabsContent value="activities" className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <Card className="lg:col-span-5">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Create LEAP Activity</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={handleCreateActivity} className="space-y-3">
+                  <div>
+                    <Label className="text-xs">Activity Title</Label>
+                    <Input
+                      value={actTitle}
+                      onChange={(e) => setActTitle(e.target.value)}
+                      placeholder="e.g. Cloud Architecture Bootcamp"
+                      className="mt-1 h-9 text-xs"
+                      required
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <Label className="text-xs">Activity Type</Label>
+                      <select
+                        value={actType}
+                        onChange={(e) =>
+                          setActType(e.target.value as LeapActivityCatalogItem["type"])
+                        }
+                        className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs"
+                      >
+                        <option value="TRAINING">TRAINING</option>
+                        <option value="MEETING">MEETING</option>
+                        <option value="WORKSHOP">WORKSHOP</option>
+                        <option value="OTHER">OTHER</option>
+                      </select>
+                    </div>
+                    <div>
+                      <Label className="text-xs">Venue</Label>
+                      <Input
+                        value={actVenue}
+                        onChange={(e) => setActVenue(e.target.value)}
+                        className="mt-1 h-9 text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <Label className="text-xs">Opening Date &amp; Time *</Label>
+                      <Input
+                        type="datetime-local"
+                        value={actOpenAt}
+                        onChange={(e) => setActOpenAt(e.target.value)}
+                        className="mt-1 h-9 text-xs"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <Label className="text-xs">Closing Deadline *</Label>
+                      <Input
+                        type="datetime-local"
+                        value={actCloseAt}
+                        onChange={(e) => setActCloseAt(e.target.value)}
+                        className="mt-1 h-9 text-xs"
+                        required
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <Label className="text-xs">Event Date &amp; Time Label</Label>
+                    <Input
+                      value={actDate}
+                      onChange={(e) => setActDate(e.target.value)}
+                      className="mt-1 h-9 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Description</Label>
+                    <Textarea
+                      value={actDescription}
+                      onChange={(e) => setActDescription(e.target.value)}
+                      className="mt-1 text-xs"
+                    />
+                  </div>
+                  <Button type="submit" size="sm" disabled={!canMutate} className="w-full text-xs">
+                    Publish Activity &amp; Deadline
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+
+            <Card className="lg:col-span-7">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Scheduled LEAP Activities</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {govSnap.activities.map((a) => {
+                  const win = govSnap.windows.find((w) => w.id === a.windowId);
+                  return (
+                    <div
+                      key={a.id}
+                      className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-border/80 bg-muted/20 p-3.5"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="outline" className="font-mono text-[10px]">
+                            {a.type}
+                          </Badge>
+                          <span className="text-sm font-semibold">{a.title}</span>
+                          {win && (
+                            <LeapWindowStatusBadge windowItem={win} nowMs={nowMs} />
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {a.dateLabel} · {a.venue}
+                        </p>
+                        {win && <LeapWindowTimingSummary windowItem={win} nowMs={nowMs} />}
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs"
+                        onClick={() => setViewRegActivity(a)}
+                      >
+                        Registrations ({a.registeredRolls.length})
+                      </Button>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* 5. Mock Tests & Results Entry */}
+          <TabsContent value="tests" className="space-y-5">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm">Create Mock Assessment</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={handleCreateTest} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                  <Input
+                    value={testTitle}
+                    onChange={(e) => setTestTitle(e.target.value)}
+                    placeholder="Test title (e.g. System Design Mock #5)"
+                    className="sm:col-span-2 h-9 text-xs"
+                    required
+                  />
+                  <Input
+                    type="date"
+                    value={testDate}
+                    onChange={(e) => setTestDate(e.target.value)}
+                    className="h-9 text-xs"
+                  />
+                  <div className="flex gap-2">
+                    <Input
+                      type="number"
+                      min={10}
+                      max={200}
+                      value={testMaxMarks}
+                      onChange={(e) => setTestMaxMarks(e.target.value)}
+                      placeholder="Max"
+                      className="h-9 w-20 text-xs"
+                    />
+                    <Button type="submit" size="sm" disabled={!canMutate} className="h-9 flex-1 text-xs">
+                      Create Test
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              {tests.map((t) => (
+                <Card key={t.id} className="flex flex-col justify-between">
+                  <CardContent className="space-y-3 p-5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-xs text-muted-foreground">{t.id}</span>
+                      <Badge
+                        variant={
+                          t.status === "PUBLISHED" || t.status === "COMPLETED"
+                            ? "success"
+                            : "warning"
+                        }
+                        className="text-[10px]"
+                      >
+                        {draftTestIds.includes(t.id) ? "DRAFT" : t.status}
+                      </Badge>
+                    </div>
+                    <h3 className="font-display text-sm font-bold text-foreground">{t.title}</h3>
+                    <p className="text-xs text-muted-foreground">
+                      {t.dateLabel} · {t.duration} · Max {t.maxMarks} marks
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!canMutate}
+                      className="w-full text-xs"
+                      onClick={() => openGradingDialog(t)}
+                    >
+                      Enter Marks / Publish Results
+                    </Button>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          </TabsContent>
+
+          {/* 6. LEAP Announcements */}
+          <TabsContent value="notices" className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <Card className="lg:col-span-5">
+              <CardHeader className="pb-3">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Bell className="h-4 w-4 text-primary" />
+                  Post LEAP Announcement
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={handlePostLeapNotice} className="space-y-3">
+                  <div>
+                    <Label className="text-xs">Title</Label>
+                    <Input
+                      value={annTitle}
+                      onChange={(e) => setAnnTitle(e.target.value)}
+                      placeholder="LEAP announcement title..."
+                      className="mt-1 h-9 text-xs"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Category</Label>
+                    <select
+                      value={annCat}
+                      onChange={(e) =>
+                        setAnnCat(e.target.value as MentorLeapNoticeItem["category"])
+                      }
+                      className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-3 text-xs"
+                    >
+                      <option value="GENERAL">GENERAL</option>
+                      <option value="TRAINING">TRAINING</option>
+                      <option value="TEST">TEST</option>
+                      <option value="ACTIVITY">ACTIVITY</option>
+                    </select>
+                  </div>
+                  <div>
+                    <Label className="text-xs">Message</Label>
+                    <Textarea
+                      value={annBody}
+                      onChange={(e) => setAnnBody(e.target.value)}
+                      placeholder="Placement notice details..."
+                      className="mt-1 text-xs"
+                      required
+                    />
+                  </div>
+                  <Button type="submit" size="sm" disabled={!canMutate} className="w-full text-xs">
+                    Broadcast LEAP Notice
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+
+            <Card className="lg:col-span-7">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Published LEAP Announcements</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {leapNotices.map((n) => (
+                  <div key={n.id} className="rounded-xl border border-border bg-muted/20 p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-foreground">{n.title}</span>
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {n.category}
+                        </Badge>
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          {n.postedAt}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="mt-1.5 text-xs text-muted-foreground">{n.body}</p>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+
+        {/* Reject Reason Dialog */}
+        <Dialog
+          open={Boolean(rejectAppId)}
+          onOpenChange={(o) => !o && setRejectAppId(null)}
+          title="Reject LEAP Application"
+          description="Provide clear reason so the student can update coding profiles and reapply."
+          footer={
+            <>
+              <Button type="button" variant="outline" size="sm" onClick={() => setRejectAppId(null)}>
+                Cancel
+              </Button>
+              <Button type="button" variant="destructive" size="sm" disabled={!canMutate} onClick={confirmRejectApp}>
+                Confirm Reject
+              </Button>
+            </>
+          }
+        >
+          <Textarea
+            value={rejectReason}
+            onChange={(e) => setRejectReason(e.target.value)}
+            placeholder="e.g. Invalid HackerRank profile URL or insufficient prerequisites..."
+            className="text-xs"
+          />
+        </Dialog>
+
+        {/* Student LEAP Drill-Down Modal (mentor_leap_student_modal.php) */}
+        <Dialog
+          open={Boolean(drillStudent)}
+          onOpenChange={(o) => !o && setDrillStudent(null)}
+          maxWidthClass="max-w-xl"
+          title={
+            drillStudent
+              ? `${drillStudent.name} (${drillStudent.rollNo}) — LEAP Drill-Down`
+              : "Student Detail"
+          }
+          description="Live LEAP attendance, SGI standing & coding profile verification."
+          footer={
+            <Button type="button" size="sm" onClick={() => setDrillStudent(null)}>
+              Close
+            </Button>
+          }
+        >
+          {drillStudent && (
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-lg border border-border bg-muted/20 p-2.5 text-center">
+                  <div className="text-muted-foreground">SGI</div>
+                  <div className="font-mono text-base font-bold text-primary">
+                    {drillStudent.latestSgi.toFixed(2)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/20 p-2.5 text-center">
+                  <div className="text-muted-foreground">CGPA</div>
+                  <div className="font-mono text-base font-bold">
+                    {drillStudent.latestCgpa.toFixed(2)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/20 p-2.5 text-center">
+                  <div className="text-muted-foreground">Attendance</div>
+                  <div className="font-mono text-base font-bold">
+                    {drillStudent.attendancePct.toFixed(1)}%
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/20 p-2.5 text-center">
+                  <div className="text-muted-foreground">PACC Tier</div>
+                  <div className="font-mono text-base font-bold text-primary">
+                    {drillStudent.leapTier ?? "None"}
+                  </div>
+                </div>
+              </div>
+              <div className="rounded-xl border border-border p-3">
+                <div className="font-semibold text-foreground">Cohort Contact &amp; Section</div>
+                <p className="mt-1 text-muted-foreground">
+                  {drillStudent.classSection} · Batch {drillStudent.batchNo} ·{" "}
+                  {drillStudent.email}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-border p-3">
+                  <div className="mb-1.5 font-semibold text-foreground">
+                    Recent Conducted Sessions
+                  </div>
+                  <div className="space-y-1">
+                    {sessions.slice(0, 4).map((sess) => (
+                      <div key={sess.id} className="flex justify-between gap-2 text-[11px]">
+                        <span className="truncate">{sess.title}</span>
+                        <Badge
+                          variant={sess.status === "SUSPENDED" ? "outline" : "success"}
+                          className="text-[9px]"
+                        >
+                          {sess.status === "SUSPENDED" ? "SUSPENDED" : sess.attendance ?? "PRESENT"}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-border p-3">
+                  <div className="mb-1.5 font-semibold text-foreground">
+                    Published Mock Test Results
+                  </div>
+                  <div className="space-y-1">
+                    {tests.slice(0, 4).map((t) => (
+                      <div key={t.id} className="flex justify-between gap-2 text-[11px]">
+                        <span className="truncate">{t.title}</span>
+                        <span className="font-mono font-bold text-primary">
+                          {t.scoredMarks !== null ? `${t.scoredMarks}/${t.maxMarks}` : t.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </Dialog>
+
+        {/* Mark Session Attendance Dialog (Mark All Present + Toggle) */}
+        <Dialog
+          open={Boolean(attendanceSess)}
+          onOpenChange={(o) => !o && setAttendanceSess(null)}
+          maxWidthClass="max-w-xl"
+          title={
+            attendanceSess
+              ? `Attendance — Session #${attendanceSess.sessionNumber}: ${attendanceSess.title}`
+              : "Mark Attendance"
+          }
+          description="Toggle per-student PRESENT / ABSENT status and finalize conducted state."
+          footer={
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setAttendanceSess(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="button" size="sm" disabled={!canMutate} onClick={saveSessionAttendance}>
+                Save Session Attendance
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-xs">
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-[11px]"
+                onClick={() => {
+                  const allPresent: Record<string, "PRESENT" | "ABSENT"> = {};
+                  students.forEach((s) => {
+                    allPresent[s.rollNo] = "PRESENT";
+                  });
+                  setAttendanceRoster(allPresent);
+                }}
+              >
+                Mark All Present
+              </Button>
+            </div>
+            <div className="space-y-2">
+              {students.map((st) => {
+                const state = attendanceRoster[st.rollNo] ?? "PRESENT";
+                return (
+                  <div
+                    key={st.id}
+                    className="flex items-center justify-between rounded-lg border border-border px-3 py-2"
+                  >
+                    <div>
+                      <span className="font-mono font-bold text-primary">{st.rollNo}</span>{" "}
+                      <span className="font-medium text-foreground">{st.name}</span>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={state === "PRESENT" ? "default" : "outline"}
+                        className="h-7 px-2.5 text-[11px]"
+                        onClick={() =>
+                          setAttendanceRoster((p) => ({ ...p, [st.rollNo]: "PRESENT" }))
+                        }
+                      >
+                        PRESENT
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={state === "ABSENT" ? "destructive" : "outline"}
+                        className="h-7 px-2.5 text-[11px]"
+                        onClick={() =>
+                          setAttendanceRoster((p) => ({ ...p, [st.rollNo]: "ABSENT" }))
+                        }
+                      >
+                        ABSENT
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </Dialog>
+
+        {/* Suspend / Cancel Session Dialog */}
+        <Dialog
+          open={Boolean(suspendSessId)}
+          onOpenChange={(o) => !o && setSuspendSessId(null)}
+          title={
+            suspendMode === "CANCELLED"
+              ? "Cancel Training Session"
+              : "Suspend Training Session"
+          }
+          description="Cancelled or suspended sessions are excluded from student attendance percentage denominators."
+          footer={
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setSuspendSessId(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={!canMutate}
+                onClick={confirmSuspendSession}
+              >
+                {suspendMode === "CANCELLED" ? "Confirm Cancel Session" : "Confirm Suspend"}
+              </Button>
+            </>
+          }
+        >
+          <Textarea
+            value={suspendReason}
+            onChange={(e) => setSuspendReason(e.target.value)}
+            placeholder="Reason (e.g. Lab unavailable due to university exam)..."
+            className="text-xs"
+          />
+        </Dialog>
+
+        {/* Modification Request Decision Dialog */}
+        <Dialog
+          open={Boolean(modDecisionTarget)}
+          onOpenChange={(o) => !o && setModDecisionTarget(null)}
+          title={
+            modDecisionTarget
+              ? `${modDecisionTarget.decision === "APPROVED" ? "Approve" : "Reject"} Modification Request (${modDecisionTarget.req.id})`
+              : "Modification Decision"
+          }
+          description={
+            modDecisionTarget?.decision === "REJECTED"
+              ? "Original application remains unchanged and locked. Rejection remarks are mandatory."
+              : "Unlocks only the requested permitted fields for this student."
+          }
+          footer={
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setModDecisionTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!canMutate}
+                variant={
+                  modDecisionTarget?.decision === "REJECTED" ? "destructive" : "default"
+                }
+                onClick={submitModDecision}
+              >
+                Confirm {modDecisionTarget?.decision}
+              </Button>
+            </>
+          }
+        >
+          <Textarea
+            value={modDecisionRemarks}
+            onChange={(e) => setModDecisionRemarks(e.target.value)}
+            placeholder={
+              modDecisionTarget?.decision === "REJECTED"
+                ? "Enter mandatory reason for rejecting modification..."
+                : "Optional approval note recorded in audit log..."
+            }
+            className="text-xs"
+          />
+        </Dialog>
+
+        {/* Application Immutable History Dialog */}
+        <Dialog
+          open={Boolean(historyApp)}
+          onOpenChange={(o) => !o && setHistoryApp(null)}
+          maxWidthClass="max-w-xl"
+          title={
+            historyApp
+              ? `Application Audit Trail — ${historyApp.studentName} (${historyApp.studentRoll})`
+              : "Application History"
+          }
+          footer={
+            <Button type="button" size="sm" onClick={() => setHistoryApp(null)}>
+              Close
+            </Button>
+          }
+        >
+          {historyApp && <LeapApplicationHistoryList history={historyApp.history} />}
+        </Dialog>
+
+        {/* Reopen Registration Window Dialog */}
+        <Dialog
+          open={Boolean(reopenTarget)}
+          onOpenChange={(o) => !o && setReopenTarget(null)}
+          title={reopenTarget ? `Reopen Window: ${reopenTarget.title}` : "Reopen Window"}
+          description="Closed registrations cannot silently reopen. Provide a future closing deadline and mandatory audit reason."
+          footer={
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setReopenTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="button" size="sm" disabled={!canMutate} onClick={handleConfirmReopenWindow}>
+                Authorize &amp; Reopen
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-xs">
+            <div>
+              <Label className="text-xs">New Closing Deadline *</Label>
+              <Input
+                type="datetime-local"
+                value={reopenNewCloseAt}
+                onChange={(e) => setReopenNewCloseAt(e.target.value)}
+                className="mt-1 h-9 text-xs"
+                required
+              />
+            </div>
+            <div>
+              <Label className="text-xs">Audit Reason *</Label>
+              <Textarea
+                value={reopenReason}
+                onChange={(e) => setReopenReason(e.target.value)}
+                placeholder="Reason for extending registration window..."
+                className="mt-1 text-xs"
+                required
+              />
+            </div>
+          </div>
+        </Dialog>
+
+        {/* Manual Close Window Dialog */}
+        <Dialog
+          open={Boolean(closeTarget)}
+          onOpenChange={(o) => !o && setCloseTarget(null)}
+          title={closeTarget ? `Close Window: ${closeTarget.title}` : "Close Window"}
+          description="All student registrations and status updates will stop immediately."
+          footer={
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setCloseTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={!canMutate}
+                onClick={handleConfirmCloseWindow}
+              >
+                Confirm Early Closure
+              </Button>
+            </>
+          }
+        >
+          <Textarea
+            value={closeReason}
+            onChange={(e) => setCloseReason(e.target.value)}
+            placeholder="Mandatory reason for early closure..."
+            className="text-xs"
+          />
+        </Dialog>
+
+        {/* Window Audit Log Dialog */}
+        <Dialog
+          open={Boolean(auditWindow)}
+          onOpenChange={(o) => !o && setAuditWindow(null)}
+          maxWidthClass="max-w-xl"
+          title={auditWindow ? `Registration Audit History — ${auditWindow.title}` : "Audit Log"}
+          footer={
+            <Button type="button" size="sm" onClick={() => setAuditWindow(null)}>
+              Close
+            </Button>
+          }
+        >
+          {auditWindow && <LeapWindowAuditList auditHistory={auditWindow.auditHistory} />}
+        </Dialog>
+
+        {/* View Activity Registrations Modal */}
+        <Dialog
+          open={Boolean(viewRegActivity)}
+          onOpenChange={(o) => !o && setViewRegActivity(null)}
+          title={
+            viewRegActivity
+              ? `${viewRegActivity.title} — Registrations (${viewRegActivity.registeredRolls.length})`
+              : "Registrations"
+          }
+          footer={
+            <Button type="button" size="sm" onClick={() => setViewRegActivity(null)}>
+              Close
+            </Button>
+          }
+        >
+          {viewRegActivity && (
+            <div className="space-y-2 text-xs">
+              {viewRegActivity.registeredRolls.length === 0 ? (
+                <p className="text-muted-foreground">No student registrations recorded yet.</p>
+              ) : (
+                viewRegActivity.registeredRolls.map((roll) => {
+                  const stu = students.find((s) => s.rollNo === roll);
+                  return (
+                    <div
+                      key={roll}
+                      className="flex items-center justify-between rounded-lg border border-border px-3 py-2"
+                    >
+                      <span className="font-medium text-foreground">
+                        {stu?.name ?? "Registered Student"}
+                      </span>
+                      <span className="font-mono text-primary">{roll}</span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </Dialog>
+
+        {/* Test Results Entry Modal (DRAFT / PUBLISHED / ABSENT) */}
+        <Dialog
+          open={Boolean(gradingTest)}
+          onOpenChange={(o) => !o && setGradingTest(null)}
+          maxWidthClass="max-w-2xl"
+          title={gradingTest ? `Enter Marks — ${gradingTest.title}` : "Results"}
+          description="Enter marks out of maxMarks, mark ABSENT where applicable, save Draft or Publish."
+          footer={
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!canMutate}
+                onClick={() => finalizeTestMarks("DRAFT")}
+              >
+                Save Draft
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!canMutate}
+                onClick={() => finalizeTestMarks("PUBLISHED")}
+              >
+                Publish Results
+              </Button>
+            </>
+          }
+        >
+          {gradingTest && (
+            <div className="space-y-2.5 text-xs">
+              {students.map((st) => {
+                const entry = marksDraft[st.rollNo] ?? {
+                  score: "0",
+                  absent: false,
+                  remarks: "",
+                };
+                return (
+                  <div
+                    key={st.id}
+                    className="grid grid-cols-1 items-center gap-2 rounded-lg border border-border p-2.5 sm:grid-cols-12"
+                  >
+                    <div className="sm:col-span-4">
+                      <span className="font-mono font-bold text-primary">{st.rollNo}</span>{" "}
+                      <span>{st.name}</span>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <Input
+                        type="number"
+                        min={0}
+                        max={gradingTest.maxMarks}
+                        disabled={entry.absent}
+                        value={entry.score}
+                        onChange={(e) =>
+                          setMarksDraft((p) => ({
+                            ...p,
+                            [st.rollNo]: { ...entry, score: e.target.value },
+                          }))
+                        }
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <label className="flex items-center gap-1.5 sm:col-span-2">
+                      <input
+                        type="checkbox"
+                        checked={entry.absent}
+                        onChange={(e) =>
+                          setMarksDraft((p) => ({
+                            ...p,
+                            [st.rollNo]: { ...entry, absent: e.target.checked },
+                          }))
+                        }
+                      />
+                      <span>ABSENT</span>
+                    </label>
+                    <div className="sm:col-span-3">
+                      <Input
+                        placeholder="Remarks..."
+                        value={entry.remarks}
+                        onChange={(e) =>
+                          setMarksDraft((p) => ({
+                            ...p,
+                            [st.rollNo]: { ...entry, remarks: e.target.value },
+                          }))
+                        }
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Dialog>
+      </div>
+    </AppShell>
+  );
+}

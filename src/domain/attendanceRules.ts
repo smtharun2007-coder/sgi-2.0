@@ -1,0 +1,1136 @@
+import type {
+  AttendanceBatchStudent,
+  AttendanceMarkStatus,
+  AttendanceOdApplication,
+  AttendanceSessionRecord,
+  BatchAssignment,
+  DailyTimetableAlteration,
+  DayOfWeek,
+  HalfDaySessionSlot,
+  OdActivityCategory,
+  OdActivityLevel,
+  OdOrganizerType,
+  ResolvedDailyPeriod,
+  ResolvedDailySchedule,
+  StudentPeriodAttendanceMark,
+  StudentSubjectAttendanceMetric,
+  TimeSlotMaster,
+  WeeklyTimetableEntry,
+  WorkingCalendarConfig,
+} from "@/types/attendance";
+
+export const OD_ACTIVITY_LEVELS: readonly OdActivityLevel[] = [
+  "Institution Level",
+  "Department Level",
+  "Outside Institution",
+] as const;
+
+export const OD_ACTIVITY_CATEGORIES: readonly OdActivityCategory[] = [
+  "Hackathon",
+  "Sports",
+  "Internship",
+  "Workshop",
+  "Seminar",
+  "Conference",
+  "Paper Presentation",
+  "Project Competition",
+  "Technical Symposium",
+  "Cultural Event",
+  "Placement Activity",
+  "Industrial Visit",
+  "Other",
+] as const;
+
+export function resolveOrganizerType(level: OdActivityLevel): OdOrganizerType {
+  if (level === "Institution Level") return "Institution";
+  if (level === "Department Level") return "Department";
+  return "External Organization";
+}
+
+export function validateOdSupportingDocument(
+  fileName: string,
+  mimeType?: string,
+  sizeBytes?: number
+): void {
+  if (!fileName.trim()) {
+    throw new Error("Supporting proof document is compulsory for OD requests.");
+  }
+  const allowedExt = /\.(pdf|jpg|jpeg|png)$/i.test(fileName.trim());
+  const allowedMime =
+    !mimeType ||
+    ["application/pdf", "image/jpeg", "image/jpg", "image/png"].includes(
+      mimeType.toLowerCase()
+    );
+  if (!allowedExt || !allowedMime) {
+    throw new Error("Supporting document must be a PDF, JPG, or PNG file.");
+  }
+  if (sizeBytes !== undefined && sizeBytes > 5 * 1024 * 1024) {
+    throw new Error("Supporting document must be 5 MB or smaller.");
+  }
+}
+
+/**
+ * Computes the last eligible working date (Day 3 inclusive of OD date, skipping holidays).
+ */
+export function getOdDeadlineDateIso(
+  odStartDate: string,
+  batchCode: string,
+  calendar: WorkingCalendarConfig
+): string {
+  if (!odStartDate) return "";
+  let cursor = odStartDate;
+  let workingDaysCounted = 0;
+  let safety = 0;
+  let lastEligible = odStartDate;
+  while (workingDaysCounted < 3 && safety < 60) {
+    const info = checkDayWorkingStatus(cursor, batchCode, calendar);
+    if (info.isWorking) {
+      workingDaysCounted += 1;
+      lastEligible = cursor;
+    }
+    cursor = addDaysIso(cursor, 1);
+    safety += 1;
+  }
+  return lastEligible;
+}
+
+/**
+ * Pure Attendance Management Business Logic Engine.
+ * Enforces batch authorization, dynamic timetable resolution, daily alterations,
+ * period-wise rules, OD eligibility (3-working-day deadline, holiday exclusion),
+ * percentage calculation, and 4-day OD proof cleanup without mutating permanent templates.
+ */
+
+export function buildAttendanceSessionId(
+  batchCode: string,
+  semesterNumber: number,
+  date: string,
+  periodCode: string
+): string {
+  return `ATT-${batchCode.trim().toUpperCase()}-${semesterNumber}-${date}-${periodCode.trim().toUpperCase()}`;
+}
+
+export function getDayOfWeekFromIsoDate(dateStr: string): DayOfWeek {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  const map: DayOfWeek[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  return map[dt.getUTCDay()] ?? "Mon";
+}
+
+export function addDaysIso(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + deltaDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function getAuthorizedBatchesForUser(
+  allBatches: BatchAssignment[],
+  userId: string,
+  role: "student" | "mentor" | "admin",
+  studentBatchCode?: string
+): BatchAssignment[] {
+  if (role === "admin") return allBatches;
+  if (role === "mentor") {
+    const norm = userId.trim().toUpperCase();
+    return allBatches.filter((b) => b.mentorId.toUpperCase() === norm);
+  }
+  if (role === "student" && studentBatchCode) {
+    return allBatches.filter(
+      (b) => b.batchCode.toUpperCase() === studentBatchCode.trim().toUpperCase()
+    );
+  }
+  return [];
+}
+
+export function assertMentorAuthorizedForBatch(
+  allBatches: BatchAssignment[],
+  actorId: string,
+  actorRole: string,
+  batchCode: string
+): BatchAssignment {
+  const target = allBatches.find(
+    (b) => b.batchCode.toUpperCase() === batchCode.trim().toUpperCase()
+  );
+  if (!target) {
+    throw new Error(`Batch "${batchCode}" not found.`);
+  }
+  if (actorRole === "admin") return target;
+  if (
+    actorRole !== "mentor" ||
+    target.mentorId.toUpperCase() !== actorId.trim().toUpperCase()
+  ) {
+    throw new Error(
+      `Unauthorized: Mentor ${actorId} is not assigned to batch ${batchCode}.`
+    );
+  }
+  return target;
+}
+
+export function checkDayWorkingStatus(
+  dateStr: string,
+  batchCode: string,
+  calendar: WorkingCalendarConfig
+): {
+  isWorking: boolean;
+  isHoliday: boolean;
+  holidayReason?: string;
+  isSpecialWorkingDay: boolean;
+  effectiveDayOfWeek: DayOfWeek;
+} {
+  const special = calendar.specialWorkingDays.find(
+    (sw) =>
+      sw.date === dateStr &&
+      (!sw.batchCodes ||
+        sw.batchCodes.length === 0 ||
+        sw.batchCodes.includes(batchCode))
+  );
+  const holiday = calendar.holidays.find(
+    (h) =>
+      h.date === dateStr &&
+      (!h.batchCodes ||
+        h.batchCodes.length === 0 ||
+        h.batchCodes.includes(batchCode))
+  );
+
+  if (holiday) {
+    return {
+      isWorking: false,
+      isHoliday: true,
+      holidayReason: `${holiday.name} (${holiday.type === "SPECIAL_HOLIDAY" ? "Special Holiday" : "Planned Holiday"})`,
+      isSpecialWorkingDay: false,
+      effectiveDayOfWeek: getDayOfWeekFromIsoDate(dateStr),
+    };
+  }
+
+  if (special) {
+    return {
+      isWorking: true,
+      isHoliday: false,
+      isSpecialWorkingDay: true,
+      effectiveDayOfWeek: special.templateDayOfWeek,
+    };
+  }
+
+  const dow = getDayOfWeekFromIsoDate(dateStr);
+  if (dow === "Sun" && calendar.sundayHoliday) {
+    return {
+      isWorking: false,
+      isHoliday: true,
+      holidayReason: "Sunday Weekly Holiday",
+      isSpecialWorkingDay: false,
+      effectiveDayOfWeek: dow,
+    };
+  }
+  if (dow === "Sat" && calendar.saturdayMode === "HOLIDAY") {
+    return {
+      isWorking: false,
+      isHoliday: true,
+      holidayReason: "Saturday Institutional Holiday",
+      isSpecialWorkingDay: false,
+      effectiveDayOfWeek: dow,
+    };
+  }
+
+  return {
+    isWorking: true,
+    isHoliday: false,
+    isSpecialWorkingDay: false,
+    effectiveDayOfWeek: dow,
+  };
+}
+
+/**
+ * Resolves the effective daily timetable for (batchCode, semester, date) by overlaying
+ * approved DailyTimetableAlterations on top of permanent WeeklyTimetableEntries
+ * without mutating the base weekly template.
+ */
+export function resolveDailyTimetable(params: {
+  date: string;
+  batchCode: string;
+  academicYear: string;
+  semesterNumber: number;
+  timeSlots: TimeSlotMaster[];
+  weeklyTemplate: WeeklyTimetableEntry[];
+  alterations: DailyTimetableAlteration[];
+  calendar: WorkingCalendarConfig;
+}): ResolvedDailySchedule {
+  const dayStatus = checkDayWorkingStatus(
+    params.date,
+    params.batchCode,
+    params.calendar
+  );
+
+  const dayAlts = params.alterations.filter(
+    (a) =>
+      a.effectiveDate === params.date &&
+      a.semesterNumber === params.semesterNumber &&
+      a.batchCodes.includes(params.batchCode)
+  );
+
+  const fullDayCancel = dayAlts.find((a) => a.type === "FULL_DAY_CANCELLED");
+  const slotByCode = new Map(params.timeSlots.map((t) => [t.periodCode, t]));
+
+  // Holidays generate NO normal classes, though explicit approved events/extra classes may still be inspected if non-holiday
+  if (dayStatus.isHoliday) {
+    return {
+      date: params.date,
+      batchCode: params.batchCode,
+      academicYear: params.academicYear,
+      semesterNumber: params.semesterNumber,
+      isHoliday: true,
+      holidayReason: dayStatus.holidayReason,
+      isFullDayCancelled: false,
+      isSpecialWorkingDay: false,
+      periods: [],
+    };
+  }
+
+  const dow = dayStatus.effectiveDayOfWeek;
+  const baseRows =
+    dow === "Sun"
+      ? []
+      : params.weeklyTemplate.filter(
+        (w) =>
+          w.batchCode === params.batchCode &&
+          w.semesterNumber === params.semesterNumber &&
+          w.dayOfWeek === dow
+      );
+
+  const periodsMap = new Map<string, ResolvedDailyPeriod>();
+
+  for (const row of baseRows) {
+    const slot = slotByCode.get(row.periodCode);
+    periodsMap.set(row.periodCode, {
+      periodCode: row.periodCode,
+      periodNumber: slot?.periodNumber ?? (Number.parseInt(row.periodCode.replace(/\D/g, ""), 10) || 1),
+      startTime: slot?.startTime ?? "09:00",
+      endTime: slot?.endTime ?? "09:50",
+      subjectCode: row.subjectCode,
+      subjectName: row.subjectName,
+      assignedFacultyName: row.facultyName,
+      room: row.room,
+      isCancelled: Boolean(fullDayCancel),
+      cancelReason: fullDayCancel?.reason,
+      isExtraClass: false,
+      isNonTeachingEvent: false,
+      originalScheduleLabel: `${row.subjectCode} ${row.subjectName} (${row.facultyName})`,
+    });
+  }
+
+  // Apply daily alterations deterministically in order
+  for (const alt of dayAlts) {
+    if (alt.type === "FULL_DAY_CANCELLED") {
+      for (const p of periodsMap.values()) {
+        p.isCancelled = true;
+        p.cancelReason = alt.reason;
+        p.alterationNotes = `Full day cancelled: ${alt.reason}`;
+      }
+      continue;
+    }
+
+    if (alt.type === "PERIOD_EXCHANGE" && alt.exchangeWithPeriodCode) {
+      const p1 = periodsMap.get(alt.periodCode);
+      const p2 = periodsMap.get(alt.exchangeWithPeriodCode);
+      if (p1 && p2) {
+        const snapshot1 = {
+          subjectCode: p1.subjectCode,
+          subjectName: p1.subjectName,
+          assignedFacultyName: p1.assignedFacultyName,
+          room: p1.room,
+        };
+        p1.subjectCode = p2.subjectCode;
+        p1.subjectName = p2.subjectName;
+        p1.assignedFacultyName = p2.assignedFacultyName;
+        p1.room = p2.room;
+        p1.alterationNotes = `Exchanged with ${p2.periodCode}: ${alt.reason}`;
+
+        p2.subjectCode = snapshot1.subjectCode;
+        p2.subjectName = snapshot1.subjectName;
+        p2.assignedFacultyName = snapshot1.assignedFacultyName;
+        p2.room = snapshot1.room;
+        p2.alterationNotes = `Exchanged with ${p1.periodCode}: ${alt.reason}`;
+      }
+      continue;
+    }
+
+    if (alt.type === "EXTRA_CLASS") {
+      const slot = slotByCode.get(alt.periodCode);
+      periodsMap.set(alt.periodCode, {
+        periodCode: alt.periodCode,
+        periodNumber:
+          slot?.periodNumber ??
+          (Number.parseInt(alt.periodCode.replace(/\D/g, ""), 10) ||
+            periodsMap.size + 1),
+        startTime: alt.revisedStartTime || slot?.startTime || "15:40",
+        endTime: alt.revisedEndTime || slot?.endTime || "16:30",
+        subjectCode: alt.revisedSubjectCode || "EXTRA",
+        subjectName: alt.revisedSubjectName || "Extra Teaching Session",
+        assignedFacultyName: alt.revisedFacultyName || "Assigned Faculty",
+        room: "Assigned Hall",
+        isCancelled: false,
+        isExtraClass: true,
+        isNonTeachingEvent: false,
+        alterationNotes: `Extra Teaching Class: ${alt.reason}`,
+      });
+      continue;
+    }
+
+    const target = periodsMap.get(alt.periodCode);
+    if (!target && alt.type !== "COLLEGE_EVENT") continue;
+
+    if (alt.type === "PERIOD_CANCELLED" && target) {
+      target.isCancelled = true;
+      target.cancelReason = alt.reason;
+      target.alterationNotes = `Cancelled: ${alt.reason}`;
+    } else if (alt.type === "SUBJECT_REPLACEMENT" && target) {
+      target.subjectCode = alt.revisedSubjectCode || target.subjectCode;
+      target.subjectName = alt.revisedSubjectName || target.subjectName;
+      if (alt.revisedFacultyName) {
+        target.substitutedFacultyName = alt.revisedFacultyName;
+      }
+      target.alterationNotes = `Subject replaced: ${alt.reason}`;
+    } else if (alt.type === "FACULTY_SUBSTITUTION" && target) {
+      target.substitutedFacultyName = alt.revisedFacultyName;
+      target.alterationNotes = `Faculty substituted (${alt.revisedFacultyName}): ${alt.reason}`;
+    } else if (alt.type === "TIMING_ALTERATION" && target) {
+      if (alt.revisedStartTime) target.startTime = alt.revisedStartTime;
+      if (alt.revisedEndTime) target.endTime = alt.revisedEndTime;
+      target.alterationNotes = `Timing altered (${target.startTime}–${target.endTime}): ${alt.reason}`;
+    } else if (alt.type === "COLLEGE_EVENT") {
+      const slot = slotByCode.get(alt.periodCode);
+      const baseExisting = target ?? {
+        periodCode: alt.periodCode,
+        periodNumber:
+          slot?.periodNumber ??
+          (Number.parseInt(alt.periodCode.replace(/\D/g, ""), 10) || 1),
+        startTime: alt.revisedStartTime || slot?.startTime || "10:40",
+        endTime: alt.revisedEndTime || slot?.endTime || "12:20",
+        subjectCode: "EVENT",
+        subjectName: alt.eventTitle || "College Function / Event",
+        assignedFacultyName: alt.publishedByName,
+        room: "Main Auditorium",
+        isCancelled: false,
+        isExtraClass: false,
+        isNonTeachingEvent: true,
+      };
+      periodsMap.set(alt.periodCode, {
+        ...baseExisting,
+        isNonTeachingEvent: true,
+        eventTitle: alt.eventTitle || "Institutional College Event",
+        subjectCode: "EVENT",
+        subjectName: alt.eventTitle || "Institutional College Event",
+        alterationNotes: `Non-teaching event: ${alt.reason}`,
+      });
+    }
+  }
+
+  return {
+    date: params.date,
+    batchCode: params.batchCode,
+    academicYear: params.academicYear,
+    semesterNumber: params.semesterNumber,
+    isHoliday: false,
+    isFullDayCancelled: Boolean(fullDayCancel),
+    isSpecialWorkingDay: dayStatus.isSpecialWorkingDay,
+    periods: Array.from(periodsMap.values()).sort(
+      (a, b) => a.periodNumber - b.periodNumber
+    ),
+  };
+}
+
+/**
+ * Counts working days inclusively between two ISO dates [fromDate, toDate], excluding holidays.
+ */
+export function countWorkingDaysInclusive(
+  fromDate: string,
+  toDate: string,
+  batchCode: string,
+  calendar: WorkingCalendarConfig
+): number {
+  if (toDate < fromDate) return 0;
+  let cursor = fromDate;
+  let count = 0;
+  let safety = 0;
+  while (cursor <= toDate && safety < 180) {
+    const info = checkDayWorkingStatus(cursor, batchCode, calendar);
+    if (info.isWorking) count += 1;
+    cursor = addDaysIso(cursor, 1);
+    safety += 1;
+  }
+  return count;
+}
+
+export function validateSessionSave(params: {
+  session: AttendanceSessionRecord;
+  resolvedPeriod: ResolvedDailyPeriod | undefined;
+  batchStudents: AttendanceBatchStudent[];
+  mode: "DRAFT" | "SUBMIT";
+  actorId: string;
+  actorRole: string;
+}): void {
+  if (!params.resolvedPeriod) {
+    throw new Error(
+      `Period ${params.session.periodCode} does not exist in the approved schedule for ${params.session.date}.`
+    );
+  }
+  if (params.resolvedPeriod.isCancelled) {
+    throw new Error(
+      `Cannot mark attendance: period ${params.session.periodCode} is Cancelled (${params.resolvedPeriod.cancelReason ?? "cancelled"}).`
+    );
+  }
+  if (params.session.status === "Closed" && params.actorRole !== "admin") {
+    throw new Error(
+      "Attendance session is Closed. An Admin must reopen it with an audit reason before modifications."
+    );
+  }
+  if (params.mode === "SUBMIT") {
+    const unmarked = params.batchStudents.filter((s) => {
+      const rec = params.session.records[s.rollNo];
+      return !rec || rec.status === "UNMARKED";
+    });
+    if (unmarked.length > 0) {
+      throw new Error(
+        `${unmarked.length} student(s) remain UNMARKED. Mark every student in ${params.session.batchCode} before submitting.`
+      );
+    }
+  }
+}
+
+export function summarizeSessionCounts(
+  batchStudents: AttendanceBatchStudent[],
+  records: Record<string, StudentPeriodAttendanceMark>
+) {
+  let present = 0;
+  let absent = 0;
+  let od = 0;
+  let eventParticipated = 0;
+  let unmarked = 0;
+
+  for (const stu of batchStudents) {
+    const st: AttendanceMarkStatus = records[stu.rollNo]?.status ?? "UNMARKED";
+    if (st === "PRESENT") present += 1;
+    else if (st === "ABSENT") absent += 1;
+    else if (st === "OD") od += 1;
+    else if (st === "EVENT_PARTICIPATED") eventParticipated += 1;
+    else unmarked += 1;
+  }
+
+  return {
+    total: batchStudents.length,
+    present,
+    absent,
+    od,
+    eventParticipated,
+    unmarked,
+  };
+}
+
+/**
+ * Validates all OD submission & re-approval eligibility rules (Sections 1, 2, 3, 5).
+ */
+export function validateOdApplicationSubmission(params: {
+  studentRoll: string;
+  batchCode: string;
+  activityLevel?: OdActivityLevel;
+  eventTitle?: string;
+  activityCategory?: OdActivityCategory;
+  customCategory?: string;
+  organizerName?: string;
+  dateFrom: string;
+  dateTo: string;
+  periodCodes: string[];
+  selectedDatesPeriods?: Record<string, string[]>;
+  reason: string;
+  attachmentName: string;
+  attachmentMimeType?: string;
+  attachmentSizeBytes?: number;
+  applyDateIso: string;
+  calendar: WorkingCalendarConfig;
+  existingOds: AttendanceOdApplication[];
+  sessions: AttendanceSessionRecord[];
+  ignoreOdId?: string;
+  skipDeadlineCheck?: boolean;
+}): { matchingSessions: AttendanceSessionRecord[] } {
+  validateOdSupportingDocument(
+    params.attachmentName,
+    params.attachmentMimeType,
+    params.attachmentSizeBytes
+  );
+  if (params.eventTitle !== undefined && !params.eventTitle.trim()) {
+    throw new Error("Title of the Event is mandatory.");
+  }
+  if (
+    params.activityCategory === "Other" &&
+    params.customCategory !== undefined &&
+    !params.customCategory.trim()
+  ) {
+    throw new Error("Specify the custom activity category when 'Other' is selected.");
+  }
+  if (params.organizerName !== undefined && !params.organizerName.trim()) {
+    throw new Error("Organizing institution or department name is mandatory.");
+  }
+  if (params.reason.trim().length < 8) {
+    throw new Error("Provide a clear reason (minimum 8 characters).");
+  }
+  if (!params.dateFrom || !params.dateTo || params.dateTo < params.dateFrom) {
+    throw new Error("Select a valid date range for the OD request.");
+  }
+  if (params.periodCodes.length === 0) {
+    throw new Error("Select at least one scheduled period for the OD application.");
+  }
+
+  // 3-working-days deadline rule including OD date itself, excluding holidays!
+  if (!params.skipDeadlineCheck) {
+    const workingDaysElapsed = countWorkingDaysInclusive(
+      params.dateFrom,
+      params.applyDateIso,
+      params.batchCode,
+      params.calendar
+    );
+    if (params.applyDateIso < params.dateFrom) {
+      throw new Error(
+        "OD application is unavailable because attendance has not yet been marked for the selected session."
+      );
+    }
+    if (workingDaysElapsed > 3) {
+      throw new Error(
+        `OD application window closed: ${workingDaysElapsed} working days elapsed since ${params.dateFrom} (maximum 3 working days inclusive, excluding holidays).`
+      );
+    }
+  }
+
+  // Prevent duplicate or overlapping OD requests
+  for (const existing of params.existingOds) {
+    if (params.ignoreOdId && existing.id === params.ignoreOdId) continue;
+    if (existing.studentRoll !== params.studentRoll) continue;
+    if (existing.status === "REJECTED" || existing.status === "CANCELLED") continue;
+    const datesOverlap =
+      params.dateFrom <= existing.dateTo && params.dateTo >= existing.dateFrom;
+    if (!datesOverlap) continue;
+    const periodOverlap = params.periodCodes.some((p) =>
+      existing.periodCodes.includes(p)
+    );
+    if (periodOverlap) {
+      throw new Error(
+        `Duplicate or overlapping OD request (${existing.id}) already exists for the selected period(s) and date range.`
+      );
+    }
+  }
+
+  // Filter sessions in batch matching requested dates & periods (supporting per-date period map if provided)
+  const matchingSessions = params.sessions.filter((s) => {
+    if (
+      s.batchCode !== params.batchCode ||
+      s.date < params.dateFrom ||
+      s.date > params.dateTo ||
+      s.isNonTeachingEvent ||
+      s.status === "Cancelled"
+    ) {
+      return false;
+    }
+    const dayPeriods = params.selectedDatesPeriods?.[s.date] ?? params.periodCodes;
+    return dayPeriods.includes(s.periodCode);
+  });
+
+  if (matchingSessions.length === 0) {
+    throw new Error(
+      "OD application is unavailable because attendance has not yet been marked for the selected session."
+    );
+  }
+
+  for (const sess of matchingSessions) {
+    if (sess.status === "Awaiting Attendance" || sess.status === "Scheduled") {
+      throw new Error(
+        "OD application is unavailable because attendance has not yet been marked for the selected session."
+      );
+    }
+    const rec = sess.records[params.studentRoll];
+    if (!rec || rec.status === "UNMARKED") {
+      throw new Error(
+        "OD application is unavailable because attendance has not yet been marked for the selected session."
+      );
+    }
+    if (rec.status === "PRESENT") {
+      throw new Error(
+        "OD application cannot be submitted for a session already marked Present."
+      );
+    }
+    if (rec.status === "OD") {
+      throw new Error(
+        "Approved OD already exists for the selected session and cannot be submitted again."
+      );
+    }
+  }
+
+  return { matchingSessions };
+}
+
+function parseTimeToMinutes(timeStr?: string): number | null {
+  if (!timeStr) return null;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/**
+ * Classifies a period into Morning (ending <= 12:25 PM) or Afternoon (starting >= 1:25 PM / afternoon),
+ * respecting configured semester timetable slots and supporting >7 periods dynamically.
+ */
+export function classifyPeriodHalfDay(
+  period: {
+    periodCode: string;
+    periodNumber?: number;
+    startTime?: string;
+    endTime?: string;
+  },
+  timeSlots?: TimeSlotMaster[]
+): HalfDaySessionSlot {
+  const configured = timeSlots?.find(
+    (s) => s.periodCode.toUpperCase() === period.periodCode.trim().toUpperCase()
+  );
+  const startMin = parseTimeToMinutes(configured?.startTime ?? period.startTime);
+  const endMin = parseTimeToMinutes(configured?.endTime ?? period.endTime);
+
+  const morningEndCutoff = 12 * 60 + 25; // 12:25 PM
+  const afternoonStartCutoff = 13 * 60; // 1:00 PM+ (covers 1:20 PM & 1:25 PM onwards)
+
+  if (startMin !== null && startMin >= afternoonStartCutoff) {
+    return "AFTERNOON";
+  }
+  if (endMin !== null && endMin <= morningEndCutoff) {
+    return "MORNING";
+  }
+
+  const pNum =
+    configured?.periodNumber ??
+    period.periodNumber ??
+    (Number.parseInt(period.periodCode.replace(/\D/g, ""), 10) || 1);
+  return pNum <= 4 ? "MORNING" : "AFTERNOON";
+}
+
+/**
+ * Resolves anchor periods for Morning (H1) and Afternoon (H5) from configured timetable slots.
+ */
+export function resolveHalfDayAnchors(timeSlots?: TimeSlotMaster[]): {
+  morningAnchorCode: string;
+  afternoonAnchorCode: string;
+} {
+  if (!timeSlots || timeSlots.length === 0) {
+    return { morningAnchorCode: "H1", afternoonAnchorCode: "H5" };
+  }
+  const sorted = [...timeSlots].sort((a, b) => a.periodNumber - b.periodNumber);
+  const morningFirst = sorted.find(
+    (s) => classifyPeriodHalfDay(s, sorted) === "MORNING"
+  );
+  const afternoonFirst = sorted.find(
+    (s) => classifyPeriodHalfDay(s, sorted) === "AFTERNOON"
+  );
+  return {
+    morningAnchorCode: morningFirst?.periodCode ?? "H1",
+    afternoonAnchorCode: afternoonFirst?.periodCode ?? "H5",
+  };
+}
+
+export interface HalfDayUnitBreakdown {
+  date: string;
+  session: HalfDaySessionSlot;
+  anchorPeriodCode: string;
+  anchorSubjectCode: string;
+  effectiveStatus: "PRESENT" | "OD" | "ABSENT";
+  coveredPeriodCodes: string[];
+}
+
+export interface StudentHalfDayAttendanceSummary {
+  subjects: StudentSubjectAttendanceMetric[];
+  /** Calculated half-day attendance units (Morning + Afternoon) — no period double-counting */
+  conducted: number;
+  present: number;
+  absent: number;
+  od: number;
+  overallPct: number;
+  morningUnits: number;
+  morningPresentOrOd: number;
+  afternoonUnits: number;
+  afternoonPresentOrOd: number;
+  halfDayUnits: HalfDayUnitBreakdown[];
+  /** Preserved raw period-level tallies kept separate from half-day units */
+  rawPeriods: {
+    conducted: number;
+    present: number;
+    absent: number;
+    od: number;
+    percentage: number;
+  };
+  pendingSessionsExcluded: number;
+}
+
+export interface BatchHalfDayReportSummary {
+  batchCode: string;
+  conductedHalfDayUnits: number;
+  effectivePresentUnits: number;
+  absentUnits: number;
+  odUnits: number;
+  avgPct: number;
+  studentSummaries: Array<{
+    rollNo: string;
+    name: string;
+    summary: StudentHalfDayAttendanceSummary;
+  }>;
+}
+
+/**
+ * Computes Student overall and subject-wise attendance using the Morning (H1) / Afternoon (H5)
+ * Half-Day Attendance rule:
+ * - Morning (H1..H4, <=12:25 PM): H1 Absent -> entire Morning Absent; H1 Present/OD -> entire Morning Present.
+ * - Afternoon (H5 onwards, >=1:25 PM): H5 Absent -> entire Afternoon Absent; H5 Present/OD -> entire Afternoon Present.
+ * - Applies half-day results to both overall half-day units and subject-wise percentages without overwriting raw marks.
+ * - Excludes holidays, cancelled periods, non-teaching events, and incomplete/unmarked sessions.
+ */
+export function computeStudentSubjectAttendance(
+  sessions: AttendanceSessionRecord[],
+  studentRoll: string,
+  catalog: Array<{ code: string; name: string; facultyName: string }>,
+  options?: {
+    timeSlots?: TimeSlotMaster[];
+    calendar?: WorkingCalendarConfig;
+    batchCode?: string;
+  }
+): StudentHalfDayAttendanceSummary {
+  const { morningAnchorCode, afternoonAnchorCode } = resolveHalfDayAnchors(
+    options?.timeSlots
+  );
+
+  const byCode = new Map<
+    string,
+    {
+      name: string;
+      facultyName: string;
+      conducted: number;
+      present: number;
+      absent: number;
+      od: number;
+      rawConducted: number;
+      rawPresent: number;
+      rawAbsent: number;
+      rawOd: number;
+    }
+  >();
+
+  for (const item of catalog) {
+    byCode.set(item.code, {
+      name: item.name,
+      facultyName: item.facultyName,
+      conducted: 0,
+      present: 0,
+      absent: 0,
+      od: 0,
+      rawConducted: 0,
+      rawPresent: 0,
+      rawAbsent: 0,
+      rawOd: 0,
+    });
+  }
+
+  let rawConducted = 0;
+  let rawPresent = 0;
+  let rawAbsent = 0;
+  let rawOd = 0;
+  let pendingSessionsExcluded = 0;
+
+  // Group eligible completed sessions by date + half-day block
+  const halfDayGroups = new Map<
+    string,
+    {
+      date: string;
+      slot: HalfDaySessionSlot;
+      sessions: AttendanceSessionRecord[];
+    }
+  >();
+
+  for (const sess of sessions) {
+    if (sess.isNonTeachingEvent || sess.status === "Cancelled") continue;
+
+    // Rule 7: Holidays must not contribute to attendance calculations
+    if (options?.calendar) {
+      const targetBatch = options.batchCode ?? sess.batchCode;
+      if (!checkDayWorkingStatus(sess.date, targetBatch, options.calendar).isWorking) {
+        continue;
+      }
+    }
+
+    // Rule 8: Apply calculation only after relevant attendance marking is completed
+    const isCompleted = sess.status === "Submitted" || sess.status === "Closed";
+    const mark = sess.records[studentRoll];
+    if (
+      !isCompleted ||
+      !mark ||
+      mark.status === "UNMARKED"
+    ) {
+      if (mark?.status !== "EVENT_PARTICIPATED") {
+        pendingSessionsExcluded += 1;
+      }
+      continue;
+    }
+    if (mark.status === "EVENT_PARTICIPATED") continue;
+
+    // Accumulate preserved raw period tallies (completely separated from half-day units)
+    rawConducted += 1;
+    if (mark.status === "PRESENT") rawPresent += 1;
+    else if (mark.status === "OD") rawOd += 1;
+    else if (mark.status === "ABSENT") rawAbsent += 1;
+
+    const rawRow = byCode.get(sess.subjectCode) ?? {
+      name: sess.subjectName,
+      facultyName: sess.substitutedFacultyName || sess.assignedFacultyName,
+      conducted: 0,
+      present: 0,
+      absent: 0,
+      od: 0,
+      rawConducted: 0,
+      rawPresent: 0,
+      rawAbsent: 0,
+      rawOd: 0,
+    };
+    rawRow.rawConducted += 1;
+    if (mark.status === "PRESENT") rawRow.rawPresent += 1;
+    else if (mark.status === "OD") rawRow.rawOd += 1;
+    else if (mark.status === "ABSENT") rawRow.rawAbsent += 1;
+    byCode.set(sess.subjectCode, rawRow);
+
+    const slot = classifyPeriodHalfDay(sess, options?.timeSlots);
+    const key = `${sess.date}__${slot}`;
+    const grp = halfDayGroups.get(key) ?? {
+      date: sess.date,
+      slot,
+      sessions: [],
+    };
+    grp.sessions.push(sess);
+    halfDayGroups.set(key, grp);
+  }
+
+  // Evaluate each completed half-day group strictly from anchor period (H1 for Morning, H5 for Afternoon)
+  const halfDayUnits: HalfDayUnitBreakdown[] = [];
+  let conductedHalfDays = 0;
+  let presentHalfDays = 0;
+  let absentHalfDays = 0;
+  let odHalfDays = 0;
+  let morningUnits = 0;
+  let morningPresentOrOd = 0;
+  let afternoonUnits = 0;
+  let afternoonPresentOrOd = 0;
+
+  const sortedGroupKeys = Array.from(halfDayGroups.keys()).sort();
+  for (const key of sortedGroupKeys) {
+    const grp = halfDayGroups.get(key)!;
+    const expectedAnchorCode =
+      grp.slot === "MORNING" ? morningAnchorCode : afternoonAnchorCode;
+    const anchorSess = grp.sessions.find(
+      (s) => s.periodCode.toUpperCase() === expectedAnchorCode.toUpperCase()
+    );
+
+    // Anchor session must exist, be completed, and have Present/OD/Absent mark
+    if (!anchorSess) continue;
+    const anchorMark = anchorSess.records[studentRoll];
+    if (
+      !anchorMark ||
+      (anchorMark.status !== "PRESENT" &&
+        anchorMark.status !== "OD" &&
+        anchorMark.status !== "ABSENT")
+    ) {
+      continue;
+    }
+
+    const effectiveHalfDayStatus: "PRESENT" | "OD" | "ABSENT" = anchorMark.status;
+
+    conductedHalfDays += 1;
+    if (effectiveHalfDayStatus === "PRESENT") presentHalfDays += 1;
+    else if (effectiveHalfDayStatus === "OD") odHalfDays += 1;
+    else absentHalfDays += 1;
+
+    if (grp.slot === "MORNING") {
+      morningUnits += 1;
+      if (effectiveHalfDayStatus !== "ABSENT") morningPresentOrOd += 1;
+    } else {
+      afternoonUnits += 1;
+      if (effectiveHalfDayStatus !== "ABSENT") afternoonPresentOrOd += 1;
+    }
+
+    halfDayUnits.push({
+      date: grp.date,
+      session: grp.slot,
+      anchorPeriodCode: anchorSess.periodCode,
+      anchorSubjectCode: anchorSess.subjectCode,
+      effectiveStatus: effectiveHalfDayStatus,
+      coveredPeriodCodes: grp.sessions
+        .slice()
+        .sort((a, b) => a.periodNumber - b.periodNumber)
+        .map((s) => s.periodCode),
+    });
+
+    // Rule 5: Apply this half-day result to subject-wise attendance percentage across all active periods in this half-day
+    for (const sess of grp.sessions) {
+      const row = byCode.get(sess.subjectCode) ?? {
+        name: sess.subjectName,
+        facultyName: sess.substitutedFacultyName || sess.assignedFacultyName,
+        conducted: 0,
+        present: 0,
+        absent: 0,
+        od: 0,
+        rawConducted: 0,
+        rawPresent: 0,
+        rawAbsent: 0,
+        rawOd: 0,
+      };
+      row.conducted += 1;
+      if (effectiveHalfDayStatus === "PRESENT") row.present += 1;
+      else if (effectiveHalfDayStatus === "OD") row.od += 1;
+      else row.absent += 1;
+      byCode.set(sess.subjectCode, row);
+    }
+  }
+
+  const subjects: StudentSubjectAttendanceMetric[] = [];
+  for (const [code, row] of byCode.entries()) {
+    const effectivePresent = row.present + row.od;
+    subjects.push({
+      code,
+      subjectName: row.name,
+      facultyName: row.facultyName,
+      conducted: row.conducted,
+      present: row.present,
+      absent: row.absent,
+      od: row.od,
+      percentage:
+        row.conducted > 0
+          ? Math.round((effectivePresent / row.conducted) * 1000) / 10
+          : 0,
+      rawConducted: row.rawConducted,
+      rawPresent: row.rawPresent,
+      rawAbsent: row.rawAbsent,
+      rawOd: row.rawOd,
+    });
+  }
+
+  const overallPct =
+    conductedHalfDays > 0
+      ? Math.round(((presentHalfDays + odHalfDays) / conductedHalfDays) * 1000) / 10
+      : 0;
+
+  return {
+    subjects,
+    conducted: conductedHalfDays,
+    present: presentHalfDays,
+    absent: absentHalfDays,
+    od: odHalfDays,
+    overallPct,
+    morningUnits,
+    morningPresentOrOd,
+    afternoonUnits,
+    afternoonPresentOrOd,
+    halfDayUnits,
+    rawPeriods: {
+      conducted: rawConducted,
+      present: rawPresent,
+      absent: rawAbsent,
+      od: rawOd,
+      percentage:
+        rawConducted > 0
+          ? Math.round(((rawPresent + rawOd) / rawConducted) * 1000) / 10
+          : 0,
+    },
+    pendingSessionsExcluded,
+  };
+}
+
+/**
+ * Shared cohort/batch half-day attendance calculation for Mentor & Admin reports,
+ * matching Student calculations strictly with zero double-counting.
+ */
+export function computeBatchHalfDayReport(params: {
+  batchCode: string;
+  students: AttendanceBatchStudent[];
+  sessions: AttendanceSessionRecord[];
+  catalog: Array<{ code: string; name: string; facultyName: string }>;
+  timeSlots?: TimeSlotMaster[];
+  calendar?: WorkingCalendarConfig;
+}): BatchHalfDayReportSummary {
+  const batchSessions = params.sessions.filter(
+    (s) => s.batchCode === params.batchCode
+  );
+  const batchStudents = params.students.filter(
+    (s) => s.batchCode === params.batchCode
+  );
+
+  let conductedHalfDayUnits = 0;
+  let effectivePresentUnits = 0;
+  let absentUnits = 0;
+  let odUnits = 0;
+
+  const studentSummaries = batchStudents.map((stu) => {
+    const summary = computeStudentSubjectAttendance(
+      batchSessions,
+      stu.rollNo,
+      params.catalog,
+      {
+        timeSlots: params.timeSlots,
+        calendar: params.calendar,
+        batchCode: params.batchCode,
+      }
+    );
+    conductedHalfDayUnits += summary.conducted;
+    effectivePresentUnits += summary.present + summary.od;
+    absentUnits += summary.absent;
+    odUnits += summary.od;
+    return {
+      rollNo: stu.rollNo,
+      name: stu.name,
+      summary,
+    };
+  });
+
+  const avgPct =
+    conductedHalfDayUnits > 0
+      ? Math.round((effectivePresentUnits / conductedHalfDayUnits) * 1000) / 10
+      : 0;
+
+  return {
+    batchCode: params.batchCode,
+    conductedHalfDayUnits,
+    effectivePresentUnits,
+    absentUnits,
+    odUnits,
+    avgPct,
+    studentSummaries,
+  };
+}
+
+/**
+ * Automatically removes OD proof binary URLs 4 days after Mentor approval
+ * while retaining application metadata, approval remarks & audit history.
+ */
+export function applyOdProofRetentionCleanup(
+  ods: AttendanceOdApplication[],
+  nowMs: number
+): { cleaned: AttendanceOdApplication[]; purgedIds: string[] } {
+  const purgedIds: string[] = [];
+  const cleaned = ods.map((od) => {
+    if (
+      od.status === "APPROVED" &&
+      od.proofExpiresAt &&
+      !od.proofDeletedAt &&
+      nowMs >= Date.parse(od.proofExpiresAt)
+    ) {
+      purgedIds.push(od.id);
+      return {
+        ...od,
+        attachmentUrl: null,
+        proofDeletedAt: new Date(nowMs).toISOString(),
+      };
+    }
+    return od;
+  });
+  return { cleaned, purgedIds };
+}

@@ -1,0 +1,1364 @@
+import * as React from "react";
+import { Info, Lock, Printer } from "lucide-react";
+import {
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { AppShell } from "@/components/layout/AppShell";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState, ErrorState } from "@/components/ui/empty-state";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  canMutatePreviewModule,
+  ReadOnlyPreviewBanner,
+} from "@/features/shared/PreviewReadOnlyGuard";
+import { useMockAuth } from "@/context/MockAuthContext";
+import { usePortalQuery } from "@/hooks/usePortalQuery";
+import {
+  calculateCaPercent,
+  calculateCatTotals,
+  calculateSubjectCatSummary,
+  extractCatCellValue,
+  getSgiGradeLabel,
+} from "@/domain/sgiRules";
+import {
+  fetchLiveStudentAcademicsOverview,
+  fetchLiveStudentAttendanceBundle,
+  fetchLiveStudentLeapBundle,
+  fetchLiveStudentSgiGrowth,
+} from "@/services/liveStudentPortalService";
+import { fetchLiveStudentAndMentorIdentity } from "@/services/profileMediaService";
+import {
+  getResolvedStudentProfile,
+  MOCK_ALL_SEMESTERS,
+  MOCK_ATTENDANCE_SUBJECTS,
+  MOCK_CURRENT_SUBJECTS,
+  MOCK_LEAP_TESTS,
+  MOCK_SEMESTER_TRENDS,
+  MOCK_SGI_PILLARS,
+} from "@/services/mockStudentDatabase";
+import type {
+  AttendanceSubjectSummary,
+  LeapMockTestItem,
+  MarkCellValue,
+  SemesterRecord,
+  SemesterTrendPoint,
+  SgiPillarBreakdown,
+  SubjectMarkRow,
+} from "@/types/sgi";
+
+type ReportType =
+  | "overall_sgi"
+  | "semester_academic"
+  | "gpa_history"
+  | "cat_performance"
+  | "subject_performance"
+  | "attendance"
+  | "leap_participation";
+
+const REPORT_OPTIONS: Array<{ id: ReportType; label: string; group: string }> = [
+  { id: "overall_sgi", label: "Overall SGI Report", group: "SGI & Academics" },
+  { id: "semester_academic", label: "Semester-Wise Performance Report", group: "SGI & Academics" },
+  { id: "subject_performance", label: "All Subject Performance Report", group: "SGI & Academics" },
+  { id: "gpa_history", label: "GPA & CGPA History", group: "SGI & Academics" },
+  { id: "cat_performance", label: "CAT Performance Report", group: "SGI & Academics" },
+  { id: "attendance", label: "Semester Attendance Report", group: "Attendance" },
+  { id: "leap_participation", label: "LEAP Participation Report", group: "LEAP" },
+];
+
+function formatCell(cell: MarkCellValue): string {
+  if (cell.state === "published") return String(cell.score);
+  if (cell.state === "absent") return "AB";
+  if (cell.state === "nil") return "NIL";
+  return "—";
+}
+
+function SectionHeading({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      className="sgi-print-keep-next mt-5 mb-2.5 border-l-4 border-[#e94560] pl-2.5 text-[13px] font-bold uppercase tracking-[1px] text-[#e94560]"
+    >
+      {children}
+    </div>
+  );
+}
+
+export function ReportsPage() {
+  const { session } = useMockAuth();
+  const isLiveSupabase = session?.authMode === "supabase";
+  const allowPreview = canMutatePreviewModule(session);
+
+  const { data: liveReportData, loading, error, reload } = usePortalQuery<{
+    name: string;
+    rollNo: string;
+    regNo: string;
+    department: string;
+    classSection: string;
+    batchNo: string;
+    academicYears: string;
+    currentAcademicYear: string;
+    currentSemester: number;
+    mentorName: string;
+    mentorId: string;
+    photoUrl: string | null;
+    signatureUrl: string | null;
+    semesters: SemesterRecord[];
+    trends: SemesterTrendPoint[];
+    pillars: SgiPillarBreakdown[];
+    catRows: SubjectMarkRow[];
+    attendanceSubjects: AttendanceSubjectSummary[];
+    leapTests: LeapMockTestItem[];
+    leapSummaryText: string | null;
+  } | null>(async () => {
+    if (isLiveSupabase) {
+      if (!session?.userId) return null;
+      const [identity, acad, growth, att, leap] = await Promise.all([
+        fetchLiveStudentAndMentorIdentity(session),
+        fetchLiveStudentAcademicsOverview(session),
+        fetchLiveStudentSgiGrowth(session.userId),
+        fetchLiveStudentAttendanceBundle(session),
+        fetchLiveStudentLeapBundle(session),
+      ]);
+      const activeSem =
+        acad.semesters.find((s) => s.status === "In Progress") ??
+        acad.semesters[acad.semesters.length - 1];
+      const catRows: SubjectMarkRow[] = (activeSem?.subjects ?? []).map((sub) => {
+        const c1 = extractCatCellValue(sub.cat1);
+        const c2 = extractCatCellValue(sub.cat2);
+        const c3 = extractCatCellValue(sub.cat3);
+        const caPct =
+          sub.finalCa.state === "published" && sub.finalCa.maxScore > 0
+            ? calculateCaPercent(sub.finalCa.score, sub.finalCa.maxScore)
+            : null;
+        const toSubjectCatVal = (
+          cell: typeof sub.cat1,
+          extracted: ReturnType<typeof extractCatCellValue>
+        ): number | "NIL" | null => {
+          if (cell.state === "absent") return 0;
+          if (extracted.mark === "NIL" || extracted.mark === "nil") return "NIL";
+          return typeof extracted.mark === "number" ? extracted.mark : null;
+        };
+        return {
+          code: sub.code,
+          name: sub.name,
+          credits: sub.credits,
+          isInternal: sub.isInternal,
+          cat1: toSubjectCatVal(sub.cat1, c1),
+          cat2: toSubjectCatVal(sub.cat2, c2),
+          cat3: toSubjectCatVal(sub.cat3, c3),
+          finalCaPercent: caPct,
+          status: activeSem?.approvalStatus === "Approved" ? "Verified" : "In Progress",
+        };
+      });
+      return {
+        name: identity?.student.name || session.name,
+        rollNo: identity?.student.rollNo || session.identifier,
+        regNo: identity?.student.regNo || "—",
+        department: identity?.student.department || session.department,
+        classSection: identity?.student.classSection || "—",
+        batchNo: identity?.student.batchNo || session.batch || "—",
+        academicYears: identity?.student.currentAcademicYear || "—",
+        currentAcademicYear: identity?.student.currentAcademicYear || "—",
+        currentSemester: identity?.student.currentSemester || activeSem?.semesterNumber || 1,
+        mentorName: identity?.mentor?.name || acad.assignedMentorName || "Assigned Mentor",
+        mentorId: identity?.mentor?.mentorCode || acad.assignedMentorCode || session.mentorCode || "—",
+        photoUrl: identity?.student.photoUrl ?? null,
+        signatureUrl: identity?.student.signatureUrl ?? null,
+        semesters: acad.semesters,
+        trends: growth.trends,
+        pillars: growth.pillars,
+        catRows,
+        attendanceSubjects: att.subjects,
+        leapTests: [],
+        leapSummaryText: leap.application
+          ? `Enrollment ${leap.application.enrollmentDecision} (${leap.application.lifecycleState}) · Registered Activities: ${leap.registeredActivityIds.length}`
+          : "No LEAP enrollment application submitted yet.",
+      };
+    }
+
+    if (!allowPreview) return null;
+    const mockProfile = getResolvedStudentProfile(
+      session?.role === "student"
+        ? { name: session.name, rollNo: session.identifier }
+        : undefined
+    );
+    return {
+      name: mockProfile.name,
+      rollNo: mockProfile.rollNo,
+      regNo: mockProfile.regNo,
+      department: mockProfile.department,
+      classSection: mockProfile.classSection,
+      batchNo: mockProfile.batchNo,
+      academicYears: mockProfile.academicYears,
+      currentAcademicYear: mockProfile.currentAcademicYear,
+      currentSemester: mockProfile.currentSemester,
+      mentorName: mockProfile.mentorName,
+      mentorId: mockProfile.mentorId,
+      photoUrl: mockProfile.photoUrl,
+      signatureUrl: mockProfile.signatureUrl,
+      semesters: MOCK_ALL_SEMESTERS,
+      trends: MOCK_SEMESTER_TRENDS,
+      pillars: MOCK_SGI_PILLARS,
+      catRows: MOCK_CURRENT_SUBJECTS,
+      attendanceSubjects: MOCK_ATTENDANCE_SUBJECTS,
+      leapTests: MOCK_LEAP_TESTS,
+      leapSummaryText: null,
+    };
+  }, [isLiveSupabase, allowPreview, session?.userId]);
+
+  const [reportType, setReportType] = React.useState<ReportType>("semester_academic");
+  const [semesterFilter, setSemesterFilter] = React.useState<string>("5");
+  const [categoryFilter, setCategoryFilter] = React.useState<string>("All");
+
+  const filteredOptions =
+    categoryFilter === "All"
+      ? REPORT_OPTIONS
+      : REPORT_OPTIONS.filter((o) => o.group === categoryFilter);
+
+  React.useEffect(() => {
+    if (!filteredOptions.some((o) => o.id === reportType) && filteredOptions[0]) {
+      setReportType(filteredOptions[0].id);
+    }
+  }, [filteredOptions, reportType]);
+
+  React.useEffect(() => {
+    if (liveReportData && liveReportData.semesters.length > 0) {
+      const hasCurrent = liveReportData.semesters.some(
+        (s) => String(s.semesterNumber) === semesterFilter
+      );
+      if (!hasCurrent) {
+        const last = liveReportData.semesters[liveReportData.semesters.length - 1];
+        setSemesterFilter(String(last.semesterNumber));
+      }
+    }
+  }, [liveReportData, semesterFilter]);
+
+  if (loading) {
+    return (
+      <AppShell title="Reports & Print">
+        <Skeleton className="h-96 w-full rounded-2xl" />
+      </AppShell>
+    );
+  }
+
+  if (error) {
+    return (
+      <AppShell title="Reports & Print">
+        <ErrorState message={error} onRetry={reload} />
+      </AppShell>
+    );
+  }
+
+  if (!liveReportData) {
+    return (
+      <AppShell title="Reports & Print">
+        <EmptyState
+          title="Authenticated Student Session Required"
+          description="Sign in with a verified student account to generate verified printable academic, attendance, and LEAP reports."
+        />
+      </AppShell>
+    );
+  }
+
+  const resolvedProfile = liveReportData;
+  const allSemesters = liveReportData.semesters;
+  const allTrends = liveReportData.trends;
+  const activePillars = liveReportData.pillars;
+
+  const selectedSemesterObj: SemesterRecord | null =
+    allSemesters.find((s) => String(s.semesterNumber) === semesterFilter) ??
+    allSemesters[allSemesters.length - 1] ??
+    null;
+
+  const prevSemesterObj = selectedSemesterObj
+    ? allSemesters.find((s) => s.semesterNumber === selectedSemesterObj.semesterNumber - 1)
+    : undefined;
+
+  const semesterSubjects = selectedSemesterObj?.subjects ?? [];
+  const semesterInternalSubjects = semesterSubjects.filter((s) => s.isInternal);
+  const semesterCatTotals = calculateCatTotals(
+    semesterInternalSubjects.map((s) => {
+      const c1 = extractCatCellValue(s.cat1);
+      const c2 = extractCatCellValue(s.cat2);
+      const c3 = extractCatCellValue(s.cat3);
+      return {
+        credits: s.credits,
+        isInternal: s.isInternal,
+        cat1: c1.mark,
+        cat2: c2.mark,
+        cat3: c3.mark,
+        cat1Max: c1.maxScore,
+        cat2Max: c2.maxScore,
+        cat3Max: c3.maxScore,
+      };
+    })
+  );
+
+  const semesterCatChartData = semesterInternalSubjects.map((sub) => ({
+    subject: sub.name.length > 18 ? `${sub.name.slice(0, 16)}…` : sub.name,
+    cat1: sub.cat1.state === "published" ? sub.cat1.score : 0,
+    cat2: sub.cat2.state === "published" ? sub.cat2.score : 0,
+    cat3: sub.cat3.state === "published" ? sub.cat3.score : 0,
+  }));
+
+  const completedSemesters = allSemesters.filter((s) => s.sgiScore !== null);
+  const trendCount = allTrends.length;
+  const avgGpa =
+    trendCount > 0
+      ? (allTrends.reduce((a, r) => a + r.gpa, 0) / trendCount).toFixed(2)
+      : "—";
+  const avgCgpa =
+    trendCount > 0
+      ? (allTrends.reduce((a, r) => a + r.cgpa, 0) / trendCount).toFixed(2)
+      : "—";
+  const avgSgi =
+    trendCount > 0
+      ? (allTrends.reduce((a, r) => a + r.sgi, 0) / trendCount).toFixed(2)
+      : "—";
+  const totalCreditsAllSemesters = completedSemesters.reduce(
+    (acc, sem) => acc + sem.earnedCredits,
+    0
+  );
+  const bestSem = [...allTrends].sort((a, b) => b.sgi - a.sgi)[0];
+  const worstSem = [...allTrends].sort((a, b) => a.sgi - b.sgi)[0];
+
+  const allSubjectStats = completedSemesters
+    .flatMap((sem) =>
+      sem.subjects
+        .filter((sub) => sub.isInternal)
+        .map((sub) => {
+          const c1 = extractCatCellValue(sub.cat1);
+          const c2 = extractCatCellValue(sub.cat2);
+          const c3 = extractCatCellValue(sub.cat3);
+          const catSummary = calculateSubjectCatSummary(c1.mark, c2.mark, c3.mark, {
+            cat1Max: c1.maxScore,
+            cat2Max: c2.maxScore,
+            cat3Max: c3.maxScore,
+          });
+          const caPct =
+            sub.finalCa.state === "published" && sub.finalCa.maxScore > 0
+              ? calculateCaPercent(sub.finalCa.score, sub.finalCa.maxScore)
+              : null;
+          return {
+            sem: sem.semesterNumber,
+            code: sub.code,
+            name: sub.name,
+            avgCat: catSummary.percentage ?? 0,
+            caPct,
+          };
+        })
+    )
+    .sort((a, b) => b.avgCat - a.avgCat);
+  const bestSubject = allSubjectStats[0];
+  const worstSubject = allSubjectStats[allSubjectStats.length - 1];
+
+  const openPrintPreview = (targetType: ReportType, semNo?: number) => {
+    setCategoryFilter("All");
+    setReportType(targetType);
+    if (semNo !== undefined) {
+      setSemesterFilter(String(semNo));
+    }
+  };
+
+  const semesterAttendanceRows = liveReportData.attendanceSubjects.map((sub) => ({
+    id: sub.id,
+    code: sub.code,
+    subject: sub.subject,
+    credits:
+      semesterSubjects.find((s) => s.code.toUpperCase() === sub.code.toUpperCase())?.credits ?? 0,
+    conducted: sub.conducted,
+    present: sub.present,
+    odApproved: sub.odApproved,
+    absent: sub.absent,
+    percentage: sub.percentage,
+  }));
+
+  const selectedSemNo = selectedSemesterObj?.semesterNumber ?? resolvedProfile.currentSemester;
+  const selectedAy = selectedSemesterObj?.academicYear ?? resolvedProfile.currentAcademicYear;
+
+  const reportHeaderSubtitle =
+    reportType === "semester_academic"
+      ? `Semester ${selectedSemNo} Performance Report`
+      : reportType === "attendance"
+        ? `Semester ${selectedSemNo} Attendance Report`
+        : reportType === "overall_sgi"
+          ? "Academic Report (All Semesters)"
+          : reportType === "subject_performance"
+            ? "Subject-wise Performance Report"
+            : (REPORT_OPTIONS.find((o) => o.id === reportType)?.label ?? "Performance Report");
+
+  const declarationText =
+    reportType === "attendance"
+      ? `I hereby declare that the semester-wise and subject-wise attendance details (including conducted classes, attended hours, approved On-Duty records, and standing percentages) presented for Semester ${selectedSemNo} (${selectedAy}) are true and correct to the best of my knowledge.`
+      : reportType === "leap_participation"
+        ? "I hereby declare that all the LEAP assessment and participation details presented in this report are true and correct to the best of my knowledge."
+        : reportType === "overall_sgi" || reportType === "subject_performance"
+          ? "I hereby declare that all the information provided in this report including GPA, CGPA, and SGI scores are true and correct to the best of my knowledge."
+          : "I hereby declare that all the information provided in this report including CAT marks, CA marks, GPA, CGPA, attendance, and SGI scores are true and correct to the best of my knowledge.";
+
+  return (
+    <AppShell
+      title="Reports & Print"
+      subtitle={
+        isLiveSupabase
+          ? "Official Print Reports Powered by Verified Live Supabase Academic & Attendance Data"
+          : "Official Legacy Print Design with Per-Semester Details, TH Logo 2 & Auto Student Signature · Local Preview"
+      }
+      breadcrumbs={[{ label: "Student Portal", to: "/dashboard" }, { label: "Reports" }]}
+    >
+      <div className="space-y-6">
+        {!isLiveSupabase && allowPreview && (
+          <div className="print:hidden">
+            <ReadOnlyPreviewBanner moduleName="Reports & Print (Local Preview)" />
+          </div>
+        )}
+        <div className="flex items-start gap-2.5 rounded-xl border border-primary/25 bg-primary/8 px-4 py-3 text-xs text-foreground print:hidden">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+          <span>
+            Print layout uses the classic SGI print specification (<strong>TH Logo 2</strong>, high-contrast navy &amp; crimson print tables, anti-page-break sections, default uploaded student signature, and an empty CAO signature box in soft copy) with clearly labelled mock sample data.
+          </span>
+        </div>
+
+        {/* Quick Print Report Selector (SGI 1.0 print_select.php parity) */}
+        <Card className="print:hidden">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-sm font-semibold">Print Report Selector</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/20 p-3.5">
+                <div>
+                  <div className="text-sm font-semibold text-foreground">Overall Report</div>
+                  <p className="text-xs text-muted-foreground">All semesters summary.</p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={reportType === "overall_sgi" ? "default" : "outline"}
+                  onClick={() => openPrintPreview("overall_sgi")}
+                >
+                  Open
+                </Button>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/20 p-3.5">
+                <div>
+                  <div className="text-sm font-semibold text-foreground">All Subject Report</div>
+                  <p className="text-xs text-muted-foreground">
+                    Best/worst semester, subject averages &amp; CA marks.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={reportType === "subject_performance" ? "default" : "outline"}
+                  onClick={() => openPrintPreview("subject_performance")}
+                >
+                  Open
+                </Button>
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Print by Semester (SGI Verified Semesters)
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
+                {allSemesters.map((sem) => {
+                  const hasSgi = sem.sgiScore !== null;
+                  const isActive =
+                    String(sem.semesterNumber) === semesterFilter &&
+                    reportType === "semester_academic";
+                  return (
+                    <button
+                      key={sem.id}
+                      type="button"
+                      disabled={!hasSgi}
+                      onClick={() => openPrintPreview("semester_academic", sem.semesterNumber)}
+                      className={`flex flex-col items-center justify-center rounded-xl border px-2.5 py-2 text-center transition ${
+                        !hasSgi
+                          ? "cursor-not-allowed border-border/60 bg-muted/30 text-muted-foreground opacity-70"
+                          : isActive
+                            ? "border-[#1a1a2e] bg-[#1a1a2e] text-white shadow-sm"
+                            : "border-border bg-card hover:border-primary/50 hover:bg-muted/40"
+                      }`}
+                    >
+                      <span className="text-xs font-bold">Semester {sem.semesterNumber}</span>
+                      {hasSgi ? (
+                        <span className="mt-0.5 font-mono text-[10px] opacity-90">
+                          SGI {sem.sgiScore?.toFixed(2)}
+                        </span>
+                      ) : (
+                        <span className="mt-0.5 inline-flex items-center gap-0.5 text-[10px]">
+                          <Lock className="h-2.5 w-2.5" />
+                          SGI Pending
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Report Controls */}
+        <Card className="print:hidden">
+          <CardContent className="p-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <Label htmlFor="repCat" className="text-xs">Report Category</Label>
+                <select
+                  id="repCat"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-3 text-xs"
+                >
+                  <option value="All">All Categories</option>
+                  <option value="SGI & Academics">SGI &amp; Academics</option>
+                  <option value="Attendance">Attendance</option>
+                  <option value="LEAP">LEAP</option>
+                </select>
+              </div>
+              <div>
+                <Label htmlFor="repType" className="text-xs">Report Template</Label>
+                <select
+                  id="repType"
+                  value={reportType}
+                  onChange={(e) => setReportType(e.target.value as ReportType)}
+                  className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-3 text-xs"
+                >
+                  {filteredOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <Label htmlFor="repSem" className="text-xs">Semester Scope</Label>
+                <select
+                  id="repSem"
+                  value={semesterFilter}
+                  onChange={(e) => setSemesterFilter(e.target.value)}
+                  className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-3 text-xs"
+                >
+                  {completedSemesters.map((s) => (
+                    <option key={s.id} value={String(s.semesterNumber)}>
+                      Semester {s.semesterNumber} ({s.academicYear})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-end justify-between gap-2">
+                <div className="min-w-0 flex-1 rounded-lg border border-border/80 bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground">
+                  Scope:{" "}
+                  <strong className="text-foreground">
+                    Sem {selectedSemNo} ({selectedAy})
+                  </strong>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => window.print()}
+                  className="h-9 gap-1.5 bg-[#1a1a2e] px-4 text-xs text-white hover:bg-[#2a2a46]"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Print Report
+                </Button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* ====================================================================
+            EXACT LEGACY PRINT VERSION SHEET (white A4 canvas, #1a1a2e + #e94560)
+            ==================================================================== */}
+        <div className="sgi-print-sheet mx-auto max-w-[900px] border border-[#ddd] bg-white p-4 text-[13px] text-[#333] shadow-sm sm:p-[30px] print:border-0 print:p-0 print:shadow-none">
+          {/* REPORT HEADER (matches print_report / print_dashboard / print_subjects) */}
+          <div className="sgi-print-avoid-break mb-5 flex flex-wrap items-start justify-between gap-4 border-b-[3px] border-[#1a1a2e] pb-4">
+            <div className="flex items-start gap-5">
+              <div className="flex h-[180px] w-[132px] shrink-0 items-center justify-center overflow-hidden rounded-[6px] border-2 border-[#1a1a2e] bg-[#f8f9fa]">
+                {resolvedProfile.photoUrl ? (
+                  <img
+                    src={resolvedProfile.photoUrl}
+                    alt="Student Photo"
+                    className="h-full w-full object-cover object-top"
+                  />
+                ) : (
+                  <div className="text-center text-xs font-semibold text-[#777]">
+                    <div>PHOTO</div>
+                    <div className="mt-0.5 font-mono text-[10px]">{resolvedProfile.rollNo}</div>
+                  </div>
+                )}
+              </div>
+
+              <div className="text-left">
+                <div className="text-[22px] font-bold leading-snug text-[#1a1a2e]">
+                  {resolvedProfile.name}
+                </div>
+                <div className="my-1 text-[17px] font-semibold text-[#e94560]">
+                  {resolvedProfile.rollNo}
+                </div>
+                <p className="my-0.5 text-[13px] text-[#555]">{resolvedProfile.classSection}</p>
+                <p className="my-0.5 text-[13px] text-[#555]">{resolvedProfile.regNo}</p>
+                <p className="my-0.5 text-[13px] text-[#555]">{resolvedProfile.department}</p>
+                <p className="my-0.5 text-[13px] text-[#555]">{resolvedProfile.academicYears}</p>
+              </div>
+            </div>
+
+            <div className="ml-auto text-right">
+              <img
+                src="/assets/branding/th-logo-2.png"
+                alt="TH Logo 2"
+                className="ml-auto mb-2 block h-[55px] w-auto object-contain"
+              />
+              <h1 className="text-[22px] font-bold text-[#1a1a2e]">Student Growth Index</h1>
+              <h2 className="mt-1 text-[15px] font-semibold text-[#e94560]">
+                {reportHeaderSubtitle}
+              </h2>
+              <p className="mt-1.5 text-[12px] text-[#555]">
+                Batch: <strong className="text-[#1a1a2e]">{resolvedProfile.batchNo}</strong>
+              </p>
+              <p className="mt-0.5 text-[12px] text-[#555]">
+                Mentor ID: <strong className="text-[#1a1a2e]">{resolvedProfile.mentorId}</strong>
+              </p>
+            </div>
+          </div>
+
+          {/* ------------------------------------------------------------------
+              1. SEMESTER-WISE REPORT (Exact print_report.php parity)
+              ------------------------------------------------------------------ */}
+          {reportType === "semester_academic" && (
+            <div>
+              <SectionHeading>Subject Marks — Semester {selectedSemNo}</SectionHeading>
+              <div className="overflow-x-auto">
+                <table className="mb-4 w-full border-collapse text-[12px]">
+                  <thead>
+                    <tr>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-left text-white">Subject Name</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-left text-white">Code</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">Credits</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 1</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 2</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 3</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">Total</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">%</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CA Scored</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CA Max</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CA %</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {semesterSubjects.map((sub, i) => {
+                      const c1 = extractCatCellValue(sub.cat1);
+                      const c2 = extractCatCellValue(sub.cat2);
+                      const c3 = extractCatCellValue(sub.cat3);
+                      const catSummary = calculateSubjectCatSummary(c1.mark, c2.mark, c3.mark, {
+                        cat1Max: c1.maxScore,
+                        cat2Max: c2.maxScore,
+                        cat3Max: c3.maxScore,
+                      });
+                      const caScored =
+                        sub.finalCa.state === "published" ? sub.finalCa.score : null;
+                      const caMax =
+                        sub.finalCa.state === "published" ? sub.finalCa.maxScore : null;
+                      const caPercent =
+                        caScored !== null && caMax && caMax > 0
+                          ? calculateCaPercent(caScored, caMax)
+                          : null;
+                      return (
+                        <tr key={sub.id} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
+                          <td className="border-b border-[#eee] px-2.5 py-2 font-medium text-[#1a1a2e]">
+                            {sub.name}
+                          </td>
+                          <td className="border-b border-[#eee] px-2.5 py-2 font-mono">{sub.code}</td>
+                          <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                            {sub.credits}
+                          </td>
+                          {sub.isInternal ? (
+                            <>
+                              <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                                {formatCell(sub.cat1)}
+                              </td>
+                              <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                                {formatCell(sub.cat2)}
+                              </td>
+                              <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                                {formatCell(sub.cat3)}
+                              </td>
+                              <td className="border-b border-[#eee] px-2.5 py-2 text-center font-semibold">
+                                {catSummary.conducted > 0 ? catSummary.total : "—"}
+                              </td>
+                              <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                                {catSummary.percentage !== null ? `${catSummary.percentage}%` : "—"}
+                              </td>
+                            </>
+                          ) : (
+                            <td
+                              colSpan={5}
+                              className="border-b border-[#eee] px-2.5 py-2 text-center text-[#999]"
+                            >
+                              No Internal
+                            </td>
+                          )}
+                          <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                            {caScored ?? "—"}
+                          </td>
+                          <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                            {caMax ?? "—"}
+                          </td>
+                          <td className="border-b border-[#eee] px-2.5 py-2 text-center font-semibold">
+                            {caPercent !== null ? `${caPercent}%` : "—"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* CAT Summary Cards (3 equal 2px #1a1a2e bordered boxes) */}
+              {semesterCatTotals.cat1Max > 0 && (
+                <div className="sgi-print-avoid-break my-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {[
+                    {
+                      label: "CAT 1 Total",
+                      t: semesterCatTotals.cat1Total,
+                      m: semesterCatTotals.cat1Max,
+                    },
+                    {
+                      label: "CAT 2 Total",
+                      t: semesterCatTotals.cat2Total,
+                      m: semesterCatTotals.cat2Max,
+                    },
+                    {
+                      label: "CAT 3 Total",
+                      t: semesterCatTotals.cat3Total,
+                      m: semesterCatTotals.cat3Max,
+                    },
+                  ].map((c) => {
+                    const pct = c.m > 0 ? Math.round((c.t / c.m) * 10000) / 100 : 0;
+                    return (
+                      <div
+                        key={c.label}
+                        className="rounded-[10px] border-2 border-[#1a1a2e] p-3.5 text-center"
+                      >
+                        <span className="mb-1.5 block text-[11px] uppercase tracking-[0.5px] text-[#888]">
+                          {c.label}
+                        </span>
+                        <span className="mb-1 block text-[18px] font-bold text-[#1a1a2e]">
+                          {c.t} / {c.m}
+                        </span>
+                        <span className="block text-[14px] font-semibold text-[#e94560]">
+                          {pct}%
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* CAT Performance Line Chart */}
+              {semesterCatChartData.length > 0 && (
+                <div className="sgi-print-avoid-break">
+                  <SectionHeading>CAT Performance Chart</SectionHeading>
+                  <div className="my-3 h-[230px] w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart
+                        data={semesterCatChartData}
+                        margin={{ top: 8, right: 20, left: 0, bottom: 5 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                        <XAxis dataKey="subject" tick={{ fontSize: 10, fill: "#333" }} />
+                        <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "#333" }} />
+                        <Tooltip />
+                        <Legend />
+                        <Line
+                          type="monotone"
+                          dataKey="cat1"
+                          name="CAT 1"
+                          stroke="#e94560"
+                          strokeWidth={2}
+                          dot={{ r: 4 }}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="cat2"
+                          name="CAT 2"
+                          stroke="#1a1a2e"
+                          strokeWidth={2}
+                          dot={{ r: 4 }}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="cat3"
+                          name="CAT 3"
+                          stroke="#f5a623"
+                          strokeWidth={2}
+                          dot={{ r: 4 }}
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              )}
+
+              {/* Academic Summary */}
+              <div className="sgi-print-avoid-break">
+                <SectionHeading>Academic Summary</SectionHeading>
+                <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center">
+                    <label className="mb-1 block text-[11px] uppercase text-[#888]">GPA</label>
+                    <span className="text-[22px] font-bold text-[#1a1a2e]">
+                      {selectedSemesterObj?.gpa?.toFixed(2) ?? "—"}
+                    </span>
+                  </div>
+                  <div className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center">
+                    <label className="mb-1 block text-[11px] uppercase text-[#888]">CGPA</label>
+                    <span className="text-[22px] font-bold text-[#1a1a2e]">
+                      {selectedSemesterObj?.cgpa?.toFixed(2) ?? "—"}
+                    </span>
+                  </div>
+                  <div className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center">
+                    <label className="mb-1 block text-[11px] uppercase text-[#888]">Attendance</label>
+                    <span className="text-[22px] font-bold text-[#1a1a2e]">
+                      {selectedSemesterObj && selectedSemesterObj.attendancePct !== null
+                        ? `${selectedSemesterObj.attendancePct.toFixed(1)}%`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center">
+                    <label className="mb-1 block text-[11px] uppercase text-[#888]">Previous GPA</label>
+                    <span className="text-[22px] font-bold text-[#1a1a2e]">
+                      {prevSemesterObj?.gpa?.toFixed(2) ?? "—"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* SGI Component Scores & Dark Navy Banner */}
+              {selectedSemesterObj?.sgiScore !== null && selectedSemesterObj?.sgiScore !== undefined && (
+                <div className="sgi-print-avoid-break">
+                  <SectionHeading>SGI Component Scores</SectionHeading>
+                  <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                    {activePillars.map((pillar) => (
+                      <div
+                        key={pillar.pillar}
+                        className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center"
+                      >
+                        <label className="mb-1 block text-[11px] uppercase text-[#888]">
+                          {pillar.pillar}
+                        </label>
+                        <span className="text-[22px] font-bold text-[#1a1a2e]">
+                          {pillar.score.toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="sgi-print-avoid-break my-4 flex flex-wrap items-center justify-between gap-4 rounded-[10px] bg-[#1a1a2e] px-7 py-5 text-white">
+                    <div>
+                      <div className="text-[11px] uppercase tracking-[1px] text-white/70">
+                        Student Growth Index
+                      </div>
+                      <div className="text-[46px] font-bold leading-tight text-white">
+                        {selectedSemesterObj.sgiScore.toFixed(2)}
+                      </div>
+                      <div className="mt-0.5 text-[12px] text-white/60">out of 10</div>
+                    </div>
+                    <div className="rounded-[8px] bg-white/15 px-5 py-2.5 text-[18px] font-bold text-white">
+                      {getSgiGradeLabel(selectedSemesterObj.sgiScore)}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ------------------------------------------------------------------
+              2. OVERALL REPORT (Exact print_dashboard.php parity)
+              ------------------------------------------------------------------ */}
+          {reportType === "overall_sgi" && (
+            <div>
+              <div className="sgi-print-avoid-break">
+                <SectionHeading>Overall Summary</SectionHeading>
+                <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                  {[
+                    { label: "Average GPA", val: avgGpa },
+                    { label: "Average CGPA", val: avgCgpa },
+                    { label: "Average SGI", val: avgSgi },
+                    { label: "Total Semesters", val: String(trendCount) },
+                    { label: "Total Credits", val: String(totalCreditsAllSemesters) },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="rounded-[10px] border-2 border-[#1a1a2e] px-2.5 py-3.5 text-center"
+                    >
+                      <label className="mb-1.5 block text-[10px] uppercase tracking-[0.5px] text-[#888]">
+                        {item.label}
+                      </label>
+                      <span className="text-[24px] font-bold text-[#1a1a2e]">{item.val}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {(bestSem || worstSem) && (
+                <div className="sgi-print-avoid-break">
+                  <SectionHeading>Performance Highlights</SectionHeading>
+                  <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {bestSem && (
+                      <div className="rounded-[10px] border-2 border-[#27ae60] bg-[#eafaf1] p-3.5 text-center">
+                        <label className="mb-1 block text-[10px] font-bold uppercase tracking-[0.5px] text-[#27ae60]">
+                          Best Semester
+                        </label>
+                        <span className="text-[22px] font-bold text-[#1a1a2e]">
+                          {bestSem.semester}
+                        </span>
+                        <div className="mt-1 text-[12px] text-[#666]">
+                          SGI: {bestSem.sgi.toFixed(2)} — {getSgiGradeLabel(bestSem.sgi)}
+                        </div>
+                      </div>
+                    )}
+                    {worstSem && (
+                      <div className="rounded-[10px] border-2 border-[#f5a623] bg-[#fef9f0] p-3.5 text-center">
+                        <label className="mb-1 block text-[10px] font-bold uppercase tracking-[0.5px] text-[#f5a623]">
+                          Needs Improvement
+                        </label>
+                        <span className="text-[22px] font-bold text-[#1a1a2e]">
+                          {worstSem.semester}
+                        </span>
+                        <div className="mt-1 text-[12px] text-[#666]">
+                          SGI: {worstSem.sgi.toFixed(2)} — {getSgiGradeLabel(worstSem.sgi)}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <SectionHeading>Semester-wise Performance</SectionHeading>
+              <table className="w-full border-collapse text-[12px]">
+                <thead>
+                  <tr>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Semester</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">GPA</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CGPA</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Attendance</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">SGI Score</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Grade</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {allTrends.map((row, idx) => (
+                    <tr key={row.semester} className={idx % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center font-medium">
+                        {row.semester}
+                      </td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">
+                        {row.gpa.toFixed(2)}
+                      </td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">
+                        {row.cgpa.toFixed(2)}
+                      </td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">
+                        {row.attendancePct.toFixed(1)}%
+                      </td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center font-bold text-[#1a1a2e]">
+                        {row.sgi.toFixed(2)}
+                      </td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">
+                        {getSgiGradeLabel(row.sgi)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div className="sgi-print-avoid-break">
+                <SectionHeading>Performance Chart</SectionHeading>
+                <div className="my-3 h-[230px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={allTrends}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                      <XAxis dataKey="semester" tick={{ fontSize: 10, fill: "#333" }} />
+                      <YAxis domain={[0, 10]} tick={{ fontSize: 10, fill: "#333" }} />
+                      <Tooltip />
+                      <Legend />
+                      <Line type="monotone" dataKey="gpa" name="GPA" stroke="#2563eb" strokeWidth={2} />
+                      <Line type="monotone" dataKey="cgpa" name="CGPA" stroke="#27ae60" strokeWidth={2} />
+                      <Line type="monotone" dataKey="sgi" name="SGI" stroke="#e94560" strokeWidth={2.5} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ------------------------------------------------------------------
+              3. ALL SUBJECT PERFORMANCE REPORT (Exact print_subjects.php parity)
+              ------------------------------------------------------------------ */}
+          {reportType === "subject_performance" && (
+            <div>
+              <div className="sgi-print-avoid-break">
+                <SectionHeading>Overall Summary</SectionHeading>
+                <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                  {[
+                    { label: "Average GPA", val: avgGpa },
+                    { label: "Average CGPA", val: avgCgpa },
+                    { label: "Average SGI", val: avgSgi },
+                    { label: "Total Semesters", val: String(trendCount) },
+                    { label: "Total Credits", val: String(totalCreditsAllSemesters) },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="rounded-[10px] border-2 border-[#1a1a2e] px-2.5 py-3.5 text-center"
+                    >
+                      <label className="mb-1.5 block text-[10px] uppercase tracking-[0.5px] text-[#888]">
+                        {item.label}
+                      </label>
+                      <span className="text-[24px] font-bold text-[#1a1a2e]">{item.val}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="sgi-print-avoid-break">
+                <SectionHeading>Performance Highlights</SectionHeading>
+                <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {bestSem && (
+                    <div className="rounded-[10px] border-2 border-[#27ae60] bg-[#eafaf1] px-4 py-3.5">
+                      <label className="mb-1 block text-[11px] font-bold uppercase text-[#27ae60]">
+                        Best Semester
+                      </label>
+                      <span className="text-[15px] font-bold text-[#1a1a2e]">
+                        {bestSem.semester}
+                      </span>
+                      <small className="mt-0.5 block text-[12px] text-[#666]">
+                        SGI: {bestSem.sgi.toFixed(2)} — {getSgiGradeLabel(bestSem.sgi)}
+                      </small>
+                    </div>
+                  )}
+                  {worstSem && (
+                    <div className="rounded-[10px] border-2 border-[#f5a623] bg-[#fef9f0] px-4 py-3.5">
+                      <label className="mb-1 block text-[11px] font-bold uppercase text-[#f5a623]">
+                        Needs Improvement
+                      </label>
+                      <span className="text-[15px] font-bold text-[#1a1a2e]">
+                        {worstSem.semester}
+                      </span>
+                      <small className="mt-0.5 block text-[12px] text-[#666]">
+                        SGI: {worstSem.sgi.toFixed(2)} — {getSgiGradeLabel(worstSem.sgi)}
+                      </small>
+                    </div>
+                  )}
+                  {bestSubject && (
+                    <div className="rounded-[10px] border-2 border-[#27ae60] bg-[#eafaf1] px-4 py-3.5">
+                      <label className="mb-1 block text-[11px] font-bold uppercase text-[#27ae60]">
+                        Best Subject
+                      </label>
+                      <span className="text-[15px] font-bold text-[#1a1a2e]">
+                        {bestSubject.name}
+                      </span>
+                      <small className="mt-0.5 block text-[12px] text-[#666]">
+                        Avg CAT: {bestSubject.avgCat}%
+                      </small>
+                    </div>
+                  )}
+                  {worstSubject && (
+                    <div className="rounded-[10px] border-2 border-[#f5a623] bg-[#fef9f0] px-4 py-3.5">
+                      <label className="mb-1 block text-[11px] font-bold uppercase text-[#f5a623]">
+                        Needs Focus
+                      </label>
+                      <span className="text-[15px] font-bold text-[#1a1a2e]">
+                        {worstSubject.name}
+                      </span>
+                      <small className="mt-0.5 block text-[12px] text-[#666]">
+                        Avg CAT: {worstSubject.avgCat}%
+                      </small>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <SectionHeading>All Subject Averages</SectionHeading>
+              <table className="w-full border-collapse text-[12px]">
+                <thead>
+                  <tr>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">S.No</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Subject</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Semester</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Avg CAT Marks (100)</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CA Mark (100)</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Performance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {allSubjectStats.map((item, idx) => (
+                    <tr
+                      key={`${item.sem}-${item.code}`}
+                      className={idx % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}
+                    >
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{idx + 1}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-left font-medium">
+                        {item.name}
+                      </td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">
+                        Sem {item.sem}
+                      </td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{item.avgCat}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">
+                        {item.caPct ?? "—"}
+                      </td>
+                      <td className="border-b border-[#eee] px-3 py-2">
+                        <div className="h-2 w-full rounded-full bg-[#eee]">
+                          <div
+                            className="h-2 rounded-full bg-[#1a1a2e]"
+                            style={{ width: `${Math.min(100, item.avgCat)}%` }}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* ------------------------------------------------------------------
+              4. REMAINING REPORT TEMPLATES IN EXACT LEGACY PRINT DESIGN
+              ------------------------------------------------------------------ */}
+          {reportType === "gpa_history" && (
+            <div>
+              <SectionHeading>GPA, CGPA &amp; SGI Progression</SectionHeading>
+              <table className="w-full border-collapse text-[12px]">
+                <thead>
+                  <tr>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Semester</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Credits</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">GPA</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CGPA</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">SGI Score</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Grade</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {allTrends.map((r, i) => (
+                    <tr key={r.semester} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{r.semester}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{r.credits}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{r.gpa.toFixed(2)}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{r.cgpa.toFixed(2)}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center font-bold">{r.sgi.toFixed(2)}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{getSgiGradeLabel(r.sgi)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {reportType === "cat_performance" && (
+            <div>
+              <SectionHeading>CAT Marks Summary — Active Cohort Snapshot</SectionHeading>
+              <table className="w-full border-collapse text-[12px]">
+                <thead>
+                  <tr>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Code</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Subject</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 1</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 2</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 3</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CA %</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {resolvedProfile.catRows.map((sub, i) => (
+                    <tr key={sub.code} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
+                      <td className="border-b border-[#eee] px-3 py-2 font-mono">{sub.code}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 font-medium">{sub.name}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.cat1 ?? "—"}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.cat2 ?? "—"}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.cat3 ?? "—"}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center font-semibold">
+                        {sub.finalCaPercent !== null ? `${sub.finalCaPercent}%` : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {reportType === "attendance" && (
+            <div>
+              <div className="sgi-print-avoid-break mb-4">
+                <SectionHeading>
+                  Semester {selectedSemNo} Attendance Overview ({selectedAy})
+                </SectionHeading>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center">
+                    <label className="mb-1 block text-[10px] uppercase text-[#888]">Semester Scope</label>
+                    <span className="text-[18px] font-bold text-[#1a1a2e]">
+                      Semester {selectedSemNo}
+                    </span>
+                  </div>
+                  <div className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center">
+                    <label className="mb-1 block text-[10px] uppercase text-[#888]">Subjects in Semester</label>
+                    <span className="text-[18px] font-bold text-[#1a1a2e]">
+                      {semesterAttendanceRows.length}
+                    </span>
+                  </div>
+                  <div className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center">
+                    <label className="mb-1 block text-[10px] uppercase text-[#888]">Overall Semester Attendance</label>
+                    <span className="text-[18px] font-bold text-[#1a1a2e]">
+                      {selectedSemesterObj && selectedSemesterObj.attendancePct !== null
+                        ? `${selectedSemesterObj.attendancePct.toFixed(1)}%`
+                        : "—"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <SectionHeading>
+                Semester {selectedSemNo} — Subject-Wise Attendance Summary
+              </SectionHeading>
+              <table className="w-full border-collapse text-[12px]">
+                <thead className="table-header-group">
+                  <tr>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Code</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Subject</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Cr</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Conducted</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Present + OD</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Absent</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Standing %</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {semesterAttendanceRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="border-b border-[#eee] px-3 py-4 text-center text-[#666]">
+                        No subjects registered for Semester {selectedSemNo}.
+                      </td>
+                    </tr>
+                  ) : (
+                    semesterAttendanceRows.map((sub, i) => (
+                      <tr key={sub.id} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
+                        <td className="border-b border-[#eee] px-3 py-2 font-mono">{sub.code}</td>
+                        <td className="border-b border-[#eee] px-3 py-2">{sub.subject}</td>
+                        <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.credits}</td>
+                        <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.conducted}</td>
+                        <td className="border-b border-[#eee] px-3 py-2 text-center">
+                          {sub.present + sub.odApproved}
+                          {sub.odApproved > 0 ? ` (${sub.odApproved} OD)` : ""}
+                        </td>
+                        <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.absent}</td>
+                        <td className="border-b border-[#eee] px-3 py-2 text-center font-bold">
+                          {sub.percentage.toFixed(1)}%
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {reportType === "leap_participation" && (
+            <div>
+              <SectionHeading>LEAP Assessment &amp; Participation Report</SectionHeading>
+              {resolvedProfile.leapSummaryText && (
+                <p className="mb-3 rounded border border-[#ddd] bg-[#f8f9fa] px-3 py-2 text-[12px] text-[#333]">
+                  {resolvedProfile.leapSummaryText}
+                </p>
+              )}
+              <table className="w-full border-collapse text-[12px]">
+                <thead>
+                  <tr>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Assessment</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Schedule</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Score</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {resolvedProfile.leapTests.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="border-b border-[#eee] px-3 py-4 text-center text-[#666]">
+                        No LEAP mock test records stored (LEAP assessment scores table not provisioned in current database schema).
+                      </td>
+                    </tr>
+                  ) : (
+                  resolvedProfile.leapTests.map((t, i) => (
+                    <tr key={t.id} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
+                      <td className="border-b border-[#eee] px-3 py-2 font-medium">{t.title}</td>
+                      <td className="border-b border-[#eee] px-3 py-2">{t.dateLabel}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center font-mono">
+                        {t.scoredMarks !== null ? `${t.scoredMarks}/${t.maxMarks}` : `Max ${t.maxMarks}`}
+                      </td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{t.status}</td>
+                    </tr>
+                  )))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* OFFICIAL DECLARATION + STUDENT SIGNATURE + REMARKS + CAO SIGNATURE */}
+          <div className="sgi-print-avoid-break mt-7 rounded-[8px] border border-[#ddd] px-5 py-4">
+            <p className="text-[12px] leading-[1.8] text-[#444]">{declarationText}</p>
+
+            <div className="mt-9 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+              {/* Student Signature Box — placed automatically by default using uploaded student image */}
+              <div className="text-center sm:flex-[0.7]">
+                <div className="mb-1 flex h-[50px] items-end justify-center">
+                  {resolvedProfile.signatureUrl ? (
+                    <img
+                      src={resolvedProfile.signatureUrl}
+                      alt={`${resolvedProfile.name} Signature`}
+                      className="max-h-[50px] max-w-full object-contain"
+                    />
+                  ) : null}
+                </div>
+                <div className="mb-1.5 border-t border-[#333]" />
+                <p className="text-[11px] font-medium text-[#555]">Student Signature</p>
+                <p className="text-[11px] text-[#888]">
+                  {resolvedProfile.name} ({resolvedProfile.rollNo})
+                </p>
+              </div>
+
+              {/* Remarks Box */}
+              <div className="text-center sm:flex-[2]">
+                <div className="mb-1 text-[11px] text-[#888]">Remarks</div>
+                <div className="min-h-[110px] rounded-[6px] border border-[#ddd] p-2.5 text-left text-[11px] text-[#555]">
+                  {reportType === "semester_academic" ? selectedSemesterObj?.mentorRemarks ?? "" : ""}
+                </div>
+              </div>
+
+              {/* CAO Signature Box — intentionally kept empty in soft copy */}
+              <div className="text-center sm:flex-[1.3]">
+                <div className="h-[50px]" aria-label="Empty CAO signature area" />
+                <div className="mb-1.5 border-t border-[#333]" />
+                <p className="text-[11px] font-medium text-[#555]">CAO Signature</p>
+                <p className="text-[11px] text-[#888]">Chief Academic Officer</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-8 border-t border-[#ddd] pt-4 text-center text-[12px] text-[#888]">
+            &copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.
+          </div>
+        </div>
+      </div>
+    </AppShell>
+  );
+}

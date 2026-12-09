@@ -1,0 +1,723 @@
+import * as React from "react";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { getSupabaseClient, isPreviewAuthEnabled } from "@/lib/supabase";
+import {
+  advancePushAuthTransitionEpoch,
+  cleanupPushOnSignOut,
+  clearCachedActivePushSubscription,
+  getCachedActivePushSubscription,
+  type PushManagerSubscriptionLike,
+  type WebPushBrowserEnv,
+} from "@/services/pushSubscriptionService";
+import type { MockUserSession, UserRole } from "@/types/sgi";
+
+interface MockAuthContextValue {
+  session: MockUserSession | null;
+  authLoading: boolean;
+  previewAuthEnabled: boolean;
+  signInWithCredentials: (
+    identifier: string,
+    password: string,
+    requestedRole?: UserRole,
+    turnstileToken?: string
+  ) => Promise<MockUserSession>;
+  signInMock: (identifier: string, requestedRole?: UserRole) => MockUserSession;
+  updateSessionProfile: (patch: Partial<MockUserSession>) => void;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<string>;
+  signOutMock: () => void;
+}
+
+export const MockAuthContext = React.createContext<MockAuthContextValue | undefined>(undefined);
+
+const SESSION_KEY = "sgi-2-mock-session";
+
+const DEFAULT_PROFILES: Record<UserRole, Omit<MockUserSession, "identifier">> = {
+  student: {
+    role: "student",
+    name: "Aarav Karthik",
+    department: "B.E. Computer Science & Engineering",
+    batch: "2022–2026 · Batch 11TCS20",
+    mentorName: "Dr. Meenakshi Sundaram",
+    mentorCode: "MTR-CSE-014",
+    authMode: "local_preview",
+  },
+  mentor: {
+    role: "mentor",
+    name: "Dr. Meenakshi Sundaram",
+    department: "Department of Computer Science",
+    batch: "Assigned Cohort: 11TCS20",
+    authMode: "local_preview",
+  },
+  admin: {
+    role: "admin",
+    name: "Academic Operations Lead",
+    department: "TH GROUPS · Institutional Governance",
+    batch: "All Departments",
+    email: "admin@thgroups.edu",
+    authMode: "local_preview",
+  },
+};
+
+function resolveAssignedRole(identifier: string, fallbackRole: UserRole = "student"): UserRole {
+  const normalized = identifier.trim().toLowerCase();
+  if (normalized.startsWith("mtr-") || normalized.includes("mentor")) return "mentor";
+  if (normalized.startsWith("admin") || normalized.endsWith("@thgroups.edu")) return "admin";
+  if (/^\d{2}[a-z]{2,}\d+$/i.test(normalized)) return "student";
+  return fallbackRole;
+}
+
+const PROFILE_SELECT_COLUMNS =
+  "id, role, identifier, name, email, department, batch_no, assigned_mentor_code, account_status, avatar_url";
+
+interface SupabaseProfileQueryError {
+  code?: string | null;
+  message?: string | null;
+  details?: string | null;
+  hint?: string | null;
+  status?: number | null;
+}
+
+/**
+ * Maps PostgreSQL/PostgREST errors during `public.profiles` retrieval into accurate,
+ * non-misleading errors preserving error codes without leaking secrets.
+ */
+export function buildProfileLookupErrorMessage(
+  err: SupabaseProfileQueryError | null | undefined,
+  profileExists: boolean
+): string {
+  if (!err && !profileExists) {
+    return "Account profile missing from database. Contact an Administrator.";
+  }
+  const code = String(err?.code ?? "").trim();
+  const status = typeof err?.status === "number" ? err.status : null;
+  const msg = String(err?.message ?? "").toLowerCase();
+
+  // PostgREST `.single()` 0-row result genuinely indicates a missing profile row
+  if (
+    code === "PGRST116" &&
+    (msg.includes("0 rows") || msg.includes("json object requested") || msg.includes("no rows"))
+  ) {
+    return "Account profile missing from database. Contact an Administrator.";
+  }
+  if (!code && msg === "row not found") {
+    return "Account profile missing from database. Contact an Administrator.";
+  }
+  if (code === "42501" || msg.includes("permission denied")) {
+    return "Database permission denied while reading your account profile (42501). Ensure authenticated profile privileges migration is applied and contact an Administrator.";
+  }
+  if (code === "42P17" || msg.includes("infinite recursion")) {
+    return "Database row-level security recursion detected while loading profile (42P17). Contact an Administrator.";
+  }
+  if (
+    code === "42P01" ||
+    code === "PGRST205" ||
+    msg.includes("could not find the table") ||
+    msg.includes("does not exist")
+  ) {
+    return `Account profiles schema is unavailable (${code || "schema"}). Contact an Administrator.`;
+  }
+  if (code === "PGRST301" || status === 401 || status === 403 || msg.includes("jwt")) {
+    return `Session token was rejected while loading your profile (${code || status || "AUTH"}). Please sign in again.`;
+  }
+  if (
+    (status !== null && (status === 0 || status >= 500)) ||
+    msg.includes("failed to fetch") ||
+    msg.includes("network") ||
+    msg.includes("timeout")
+  ) {
+    return `Network or server error while retrieving your account profile (${code || status || "NET"}). Please retry.`;
+  }
+
+  const ref = code || (status !== null ? String(status) : "DB_ERROR");
+  return `Unable to retrieve account profile (${ref}). Contact an Administrator.`;
+}
+
+export function createAuthFlowController() {
+  let loginInFlight = false;
+  return {
+    isLoginInFlight: () => loginInFlight,
+    runLogin: async <T,>(fn: () => Promise<T>): Promise<T> => {
+      loginInFlight = true;
+      try {
+        return await fn();
+      } finally {
+        loginInFlight = false;
+      }
+    },
+    shouldProcessAuthEvent: (event: string, hasUser: boolean): "sync" | "clear" | "ignore" => {
+      if (loginInFlight) return "ignore";
+      if (hasUser) return "sync";
+      if (event === "SIGNED_OUT") return "clear";
+      return "ignore";
+    },
+  };
+}
+
+function mapProfileRowToSession(
+  profile: Record<string, any>,
+  fallbackEmail?: string
+): MockUserSession {
+  return {
+    role: profile.role as UserRole,
+    identifier: profile.identifier,
+    name: profile.name,
+    department: profile.department,
+    batch: profile.batch_no,
+    mentorCode: profile.assigned_mentor_code ?? undefined,
+    authMode: "supabase",
+    userId: profile.id,
+    accountStatus: profile.account_status as MockUserSession["accountStatus"],
+    email: profile.email ?? fallbackEmail,
+    lastLoginAt: new Date().toISOString(),
+    avatarUrl: profile.avatar_url ?? null,
+  };
+}
+
+/**
+ * Performs strict production authentication via the SGI `auth-login` broker:
+ *  1. Validates a printable-ASCII identifier/email (`^[!-~]{1,254}$`, no `%`)
+ *  2. Invokes the `auth-login` Edge Function with identifier, password, requestedRole, and optional Turnstile token
+ *  3. Hydrates the client session cleanly via `supabase.auth.setSession({ access_token, refresh_token })`
+ *  4. Verifies caller's authoritative `public.profiles` row via RLS (`account_status === 'Active'` and matching role)
+ * Uses `{ scope: "local" }` on any revocation/sign-out and never falls back to `signInMock()`.
+ */
+export function createRaceSafeSignOutRunner(deps: {
+  getClient: () => SupabaseClient | null;
+  getCapturedAccessToken: () => string | null;
+  clearCapturedAccessToken: () => void;
+  getCapturedSubscription?: () => PushManagerSubscriptionLike | null | undefined;
+  clearCapturedSubscription?: () => void;
+  advanceAuthEpoch?: () => number;
+  clearReactSession: () => void;
+  clearStorage?: () => void;
+  cleanupPush?: typeof cleanupPushOnSignOut;
+  supabaseUrl?: string;
+  publishableKey?: string;
+  fetchImpl?: typeof fetch;
+  browserEnv?: WebPushBrowserEnv;
+  timeoutMs?: number;
+}) {
+  return async (): Promise<{ deactivatedRemotely: boolean; unsubscribedLocally: boolean }> => {
+    const client = deps.getClient();
+    const capturedAccessToken = deps.getCapturedAccessToken();
+    const capturedSubscription = deps.getCapturedSubscription?.();
+    const logoutAuthEpoch = deps.advanceAuthEpoch?.();
+    deps.clearCapturedAccessToken();
+    deps.clearCapturedSubscription?.();
+    deps.clearReactSession();
+    deps.clearStorage?.();
+
+    // Perform local Supabase sign-out immediately without awaiting network push deactivation
+    // so an async logout cleanup can never cancel a subsequent login on the shared client.
+    const localSignOutPromise = client
+      ? client.auth.signOut({ scope: "local" }).catch(() => undefined)
+      : Promise.resolve();
+
+    const runCleanup = deps.cleanupPush ?? cleanupPushOnSignOut;
+    const pushCleanupPromise = runCleanup({
+      capturedAccessToken,
+      capturedSubscription,
+      logoutAuthEpoch,
+      supabaseUrl: deps.supabaseUrl,
+      publishableKey: deps.publishableKey,
+      fetchImpl: deps.fetchImpl,
+      browserEnv: deps.browserEnv,
+      timeoutMs: deps.timeoutMs,
+    });
+
+    const [, cleanupRes] = await Promise.all([localSignOutPromise, pushCleanupPromise]);
+    return cleanupRes;
+  };
+}
+
+export class AuthBrokerError extends Error {
+  status: number | null;
+  code: string | null;
+  challengeRequired: boolean;
+  retryAfterSeconds?: number;
+
+  constructor(
+    message: string,
+    details?: {
+      status?: number | null;
+      code?: string | null;
+      challengeRequired?: boolean;
+      retryAfterSeconds?: number;
+    }
+  ) {
+    super(message);
+    this.name = "AuthBrokerError";
+    this.status = details?.status ?? null;
+    this.code = details?.code ?? null;
+    this.challengeRequired = Boolean(details?.challengeRequired);
+    this.retryAfterSeconds = details?.retryAfterSeconds;
+  }
+}
+
+const ASCII_IDENTIFIER_INPUT_RE = /^[!-~]{1,254}$/;
+
+async function extractBrokerInvokeError(error: unknown): Promise<{
+  status: number | null;
+  code: string | null;
+  message: string;
+  challengeRequired: boolean;
+  retryAfterSeconds?: number;
+}> {
+  const errObj = (error ?? {}) as {
+    message?: string;
+    context?: { status?: number; json?: () => Promise<unknown> };
+  };
+  const status: number | null =
+    typeof errObj.context?.status === "number" ? errObj.context.status : null;
+  let code: string | null = null;
+  let message = errObj.message ?? "Unable to reach authentication service.";
+  let challengeRequired = false;
+  let retryAfterSeconds: number | undefined;
+
+  if (errObj.context && typeof errObj.context.json === "function") {
+    try {
+      const body = (await errObj.context.json()) as {
+        error?: string;
+        code?: string;
+        challengeRequired?: boolean;
+        retryAfterSeconds?: number;
+      };
+      if (typeof body?.code === "string") code = body.code;
+      if (typeof body?.error === "string" && body.error.trim()) message = body.error.trim();
+      if (
+        body?.challengeRequired === true ||
+        code === "CHALLENGE_REQUIRED" ||
+        code === "CHALLENGE_FAILED"
+      ) {
+        challengeRequired = true;
+      }
+      if (typeof body?.retryAfterSeconds === "number" && body.retryAfterSeconds > 0) {
+        retryAfterSeconds = body.retryAfterSeconds;
+      }
+    } catch {
+      // Ignore non-JSON error body
+    }
+  }
+
+  return { status, code, message, challengeRequired, retryAfterSeconds };
+}
+
+export async function authenticateWithSupabaseCredentials(params: {
+  client: SupabaseClient;
+  identifier: string;
+  password: string;
+  requestedRole: UserRole;
+  turnstileToken?: string;
+  onAuthenticatedAccessToken?: (token: string) => void;
+}): Promise<MockUserSession> {
+  const { client, identifier, password, requestedRole, turnstileToken } = params;
+  const cleanedId = identifier.normalize("NFC").trim();
+  if (!cleanedId || !password.trim()) {
+    throw new Error("Both identifier and password are required.");
+  }
+
+  if (!ASCII_IDENTIFIER_INPUT_RE.test(cleanedId) || cleanedId.includes("%")) {
+    throw new Error("Enter a valid institutional identifier or email address without spaces.");
+  }
+
+  type BrokerLoginResponse = {
+    session?: {
+      access_token?: string;
+      refresh_token?: string;
+    } | null;
+    profile?: Record<string, any> | null;
+  };
+  let brokerData: BrokerLoginResponse | null = null;
+  let brokerErr: unknown = null;
+
+  try {
+    const res = await client.functions.invoke("auth-login", {
+      body: {
+        identifier: cleanedId,
+        password,
+        requestedRole,
+        ...(turnstileToken ? { turnstileToken } : {}),
+      },
+    });
+    brokerData = (res.data as BrokerLoginResponse | null) ?? null;
+    brokerErr = res.error ?? null;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Unable to reach authentication service.";
+    throw new Error(
+      msg.toLowerCase().includes("fetch")
+        ? "Unable to reach authentication service. Check network or try again shortly."
+        : msg
+    );
+  }
+
+  if (brokerErr) {
+    const parsed = await extractBrokerInvokeError(brokerErr);
+    if (parsed.status === 429 || parsed.code === "RATE_LIMITED") {
+      throw new AuthBrokerError(
+        parsed.retryAfterSeconds
+          ? `Too many sign-in attempts. Please wait ${parsed.retryAfterSeconds}s and try again.`
+          : parsed.message,
+        { status: parsed.status, code: parsed.code, retryAfterSeconds: parsed.retryAfterSeconds }
+      );
+    }
+    if (
+      parsed.status === 403 ||
+      parsed.challengeRequired ||
+      parsed.code === "CHALLENGE_REQUIRED" ||
+      parsed.code === "CHALLENGE_FAILED"
+    ) {
+      throw new AuthBrokerError(parsed.message, {
+        status: parsed.status,
+        code: parsed.code,
+        challengeRequired: parsed.challengeRequired,
+      });
+    }
+    if (parsed.status === 401 || parsed.code === "INVALID_CREDENTIALS") {
+      throw new AuthBrokerError(parsed.message || "Invalid credentials or account unavailable.", {
+        status: parsed.status,
+        code: parsed.code,
+      });
+    }
+    if (parsed.status === 400 && parsed.message) {
+      throw new AuthBrokerError(parsed.message, { status: parsed.status, code: parsed.code });
+    }
+    throw new AuthBrokerError(
+      parsed.status !== null && parsed.status >= 500
+        ? "Authentication service is temporarily unavailable. Please try again shortly."
+        : parsed.message || "Unable to complete authentication.",
+      { status: parsed.status, code: parsed.code }
+    );
+  }
+
+  const accessToken = brokerData?.session?.access_token ?? "";
+  const refreshToken = brokerData?.session?.refresh_token ?? "";
+  if (!accessToken || !refreshToken) {
+    throw new Error("Authentication broker did not return a valid session.");
+  }
+
+  let sessionUser: { id: string; email?: string } | null = null;
+  try {
+    const setRes = await client.auth.setSession({
+      access_token: accessToken,
+      refresh_token: refreshToken,
+    });
+    if (setRes.error) {
+      await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+      throw new Error(setRes.error.message || "Failed to initialize authenticated session.");
+    }
+    sessionUser =
+      (setRes.data?.user as { id: string; email?: string } | null) ??
+      (setRes.data?.session?.user as { id: string; email?: string } | null) ??
+      null;
+  } catch (err) {
+    await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+    throw err instanceof Error ? err : new Error("Failed to initialize authenticated session.");
+  }
+
+  if (!sessionUser?.id) {
+    await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+    throw new Error("Authentication succeeded, but user identity could not be verified.");
+  }
+
+  let profile: Record<string, any> | null = null;
+  let profErr: SupabaseProfileQueryError | null = null;
+  let queryStatus: number | null = null;
+  try {
+    const res = await client
+      .from("profiles")
+      .select(PROFILE_SELECT_COLUMNS)
+      .eq("id", sessionUser.id)
+      .maybeSingle();
+    profile = (res.data as Record<string, any> | null) ?? null;
+    profErr = (res.error as SupabaseProfileQueryError | null) ?? null;
+    queryStatus = typeof (res as { status?: unknown }).status === "number"
+      ? (res as { status: number }).status
+      : null;
+  } catch (err) {
+    await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+    throw new Error(
+      buildProfileLookupErrorMessage(
+        { message: err instanceof Error ? err.message : "Network error" },
+        false
+      )
+    );
+  }
+
+  if (profErr || !profile) {
+    await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+    throw new Error(
+      buildProfileLookupErrorMessage(
+        profErr ? { ...profErr, status: profErr.status ?? queryStatus } : null,
+        Boolean(profile)
+      )
+    );
+  }
+
+  if (profile.account_status !== "Active") {
+    await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+    throw new Error(`Account is currently ${profile.account_status}. Sign-in blocked.`);
+  }
+
+  if (profile.role !== requestedRole) {
+    await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+    throw new Error(
+      `Role mismatch: this account is registered as "${profile.role}". Sign in through the ${profile.role} portal.`
+    );
+  }
+
+  params.onAuthenticatedAccessToken?.(accessToken);
+  return mapProfileRowToSession(profile, sessionUser.email);
+}
+
+export function MockAuthProvider({ children }: { children: React.ReactNode }) {
+  const previewAuthEnabled = isPreviewAuthEnabled();
+  const hasSupabaseClient = Boolean(getSupabaseClient());
+
+  const [session, setSession] = React.useState<MockUserSession | null>(() => {
+    // Production builds NEVER bootstrap sessions or roles from sessionStorage
+    if (!previewAuthEnabled || typeof window === "undefined") {
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage.removeItem(SESSION_KEY);
+        } catch {
+          // ignore storage cleanup errors
+        }
+      }
+      return null;
+    }
+    try {
+      const raw = window.sessionStorage.getItem(SESSION_KEY);
+      return raw ? (JSON.parse(raw) as MockUserSession) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const [authLoading, setAuthLoading] = React.useState<boolean>(() => hasSupabaseClient);
+  // Prevents onAuthStateChange('SIGNED_IN') from racing with explicit credential verification
+  const authFlowRef = React.useRef(createAuthFlowController());
+  const activeAccessTokenRef = React.useRef<string | null>(null);
+
+  React.useEffect(() => {
+    const portal = session?.role ?? "student";
+    document.documentElement.setAttribute("data-portal", portal);
+  }, [session?.role]);
+
+  // Hydrate authenticated Supabase session & authoritative database role when configured
+  React.useEffect(() => {
+    const client = getSupabaseClient();
+    if (!client) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let mounted = true;
+
+    const syncSupabaseUser = async (userId: string, email?: string) => {
+      try {
+        const { data: profile, error } = await client
+          .from("profiles")
+          .select(PROFILE_SELECT_COLUMNS)
+          .eq("id", userId)
+          .maybeSingle();
+
+        if (!mounted || authFlowRef.current.isLoginInFlight()) return;
+        if (error || !profile) {
+          await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+          if (mounted) setSession(null);
+          return;
+        }
+        if (profile.account_status !== "Active") {
+          activeAccessTokenRef.current = null;
+          await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+          if (mounted) setSession(null);
+          return;
+        }
+
+        setSession(mapProfileRowToSession(profile as Record<string, any>, email));
+      } catch {
+        if (!mounted || authFlowRef.current.isLoginInFlight()) return;
+        activeAccessTokenRef.current = null;
+        await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+        if (mounted) setSession(null);
+      }
+    };
+
+    void client.auth
+      .getSession()
+      .then(async ({ data }) => {
+        if (data.session?.user && !authFlowRef.current.isLoginInFlight()) {
+          activeAccessTokenRef.current = data.session.access_token ?? null;
+          await syncSupabaseUser(data.session.user.id, data.session.user.email);
+        }
+      })
+      .finally(() => {
+        if (mounted) setAuthLoading(false);
+      });
+
+    const { data: listener } = client.auth.onAuthStateChange((_event, nextAuth) => {
+      const action = authFlowRef.current.shouldProcessAuthEvent(
+        _event,
+        Boolean(nextAuth?.user)
+      );
+      if (action === "sync" && nextAuth?.user) {
+        activeAccessTokenRef.current = nextAuth.access_token ?? activeAccessTokenRef.current;
+        void syncSupabaseUser(nextAuth.user.id, nextAuth.user.email);
+      } else if (action === "clear") {
+        activeAccessTokenRef.current = null;
+        setSession(null);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  const signInMock = React.useCallback(
+    (identifier: string, requestedRole: UserRole = "student") => {
+      if (!isPreviewAuthEnabled()) {
+        throw new Error("Local preview authentication is disabled in production builds.");
+      }
+      const assignedRole = resolveAssignedRole(identifier, requestedRole);
+      const profile = DEFAULT_PROFILES[assignedRole];
+      const next: MockUserSession = {
+        ...profile,
+        identifier: identifier.trim(),
+        email: identifier.includes("@") ? identifier.trim() : profile.email,
+        lastLoginAt: new Date().toISOString(),
+        authMode: "local_preview",
+      };
+      setSession(next);
+      window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(next));
+      return next;
+    },
+    []
+  );
+
+  const signInWithCredentials = React.useCallback(
+    async (
+      identifier: string,
+      password: string,
+      requestedRole: UserRole = "student",
+      turnstileToken?: string
+    ): Promise<MockUserSession> => {
+      const cleanedId = identifier.trim();
+      const client = getSupabaseClient();
+      if (client) {
+        // Strict Supabase Auth: NEVER fall back to signInMock on network, RLS, or credential errors.
+        // Hold loginInFlight so onAuthStateChange('SIGNED_IN') cannot race with profile verification.
+        return authFlowRef.current.runLogin(async () => {
+          try {
+            const authenticated = await authenticateWithSupabaseCredentials({
+              client,
+              identifier: cleanedId,
+              password,
+              requestedRole,
+              turnstileToken,
+              onAuthenticatedAccessToken: (tok) => {
+                advancePushAuthTransitionEpoch();
+                clearCachedActivePushSubscription();
+                activeAccessTokenRef.current = tok;
+              },
+            });
+            setSession(authenticated);
+            if (isPreviewAuthEnabled() && typeof window !== "undefined") {
+              window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(authenticated));
+            }
+            return authenticated;
+          } catch (err) {
+            setSession(null);
+            throw err;
+          }
+        });
+      }
+
+      if (!isPreviewAuthEnabled()) {
+        throw new Error("Supabase authentication is not configured for this production build.");
+      }
+
+      return signInMock(cleanedId, requestedRole);
+    },
+    [signInMock]
+  );
+
+  const updateSessionProfile = React.useCallback((patch: Partial<MockUserSession>) => {
+    setSession((prev) => {
+      if (!prev) return prev;
+      // Privilege safeguard: role, authMode, and userId cannot be escalated via profile edits
+      const { role: _ignoredRole, authMode: _ignoredMode, userId: _ignoredId, ...safePatch } =
+        patch;
+      const updated: MockUserSession = { ...prev, ...safePatch };
+      if (isPreviewAuthEnabled() && typeof window !== "undefined") {
+        window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(updated));
+      }
+      return updated;
+    });
+  }, []);
+
+  const changePassword = React.useCallback(
+    async (_currentPassword: string, newPassword: string): Promise<string> => {
+      if (newPassword.length < 8) {
+        throw new Error("New password must be at least 8 characters long.");
+      }
+      const client = getSupabaseClient();
+      if (client && session?.authMode === "supabase") {
+        const { error } = await client.auth.updateUser({ password: newPassword });
+        if (error) {
+          throw new Error(error.message);
+        }
+        return "Password updated via Supabase Auth.";
+      }
+      if (!isPreviewAuthEnabled()) {
+        throw new Error("Authenticated Supabase session required to update password.");
+      }
+      return "Password validation verified (local preview mode — configure live Supabase Auth schema for server password persistence).";
+    },
+    [session?.authMode]
+  );
+
+  const signOutMock = React.useCallback(() => {
+    const runSignOut = createRaceSafeSignOutRunner({
+      getClient: getSupabaseClient,
+      getCapturedAccessToken: () => activeAccessTokenRef.current,
+      clearCapturedAccessToken: () => {
+        activeAccessTokenRef.current = null;
+      },
+      getCapturedSubscription: () => getCachedActivePushSubscription() ?? undefined,
+      clearCapturedSubscription: clearCachedActivePushSubscription,
+      advanceAuthEpoch: advancePushAuthTransitionEpoch,
+      clearReactSession: () => setSession(null),
+      clearStorage: () => {
+        if (typeof window !== "undefined") {
+          window.sessionStorage.removeItem(SESSION_KEY);
+        }
+      },
+    });
+    void runSignOut();
+  }, []);
+
+  return (
+    <MockAuthContext.Provider
+      value={{
+        session,
+        authLoading,
+        previewAuthEnabled,
+        signInWithCredentials,
+        signInMock,
+        updateSessionProfile,
+        changePassword,
+        signOutMock,
+      }}
+    >
+      {children}
+    </MockAuthContext.Provider>
+  );
+}
+
+export function useMockAuth() {
+  const ctx = React.useContext(MockAuthContext);
+  if (!ctx) throw new Error("useMockAuth must be used inside MockAuthProvider");
+  return ctx;
+}

@@ -1,0 +1,571 @@
+import { SUPABASE_PUBLISHABLE_KEY, getSupabaseClient } from "@/lib/supabase";
+import type {
+  CodingPlatform,
+  CodingSyncStatus,
+  GitHubProfileSnapshot,
+  GitHubRepoHighlight,
+  HackerRankProfileSnapshot,
+  LeetCodeProfileSnapshot,
+} from "@/types/coding";
+
+export interface ProviderSyncResult {
+  platform: CodingPlatform;
+  status: Extract<CodingSyncStatus, "Synced" | "Data Unavailable" | "Sync Failed">;
+  error?: string;
+  leetcode?: LeetCodeProfileSnapshot;
+  hackerrank?: HackerRankProfileSnapshot;
+  github?: GitHubProfileSnapshot;
+}
+
+export interface CodingPlatformProviderRegistry {
+  fetchLeetCode: (username: string, profileUrl: string) => Promise<ProviderSyncResult>;
+  fetchHackerRank: (username: string, profileUrl: string) => Promise<ProviderSyncResult>;
+  fetchGitHub: (username: string, profileUrl: string) => Promise<ProviderSyncResult>;
+}
+
+const REQUEST_TIMEOUT_MS = 8500;
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init?: RequestInit
+): Promise<{ ok: boolean; status: number; data: T | null }> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+    let data: T | null = null;
+    try {
+      data = (await res.json()) as T;
+    } catch {
+      data = null;
+    }
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+function getConfiguredEdgeSyncEndpoint(): string | null {
+  try {
+    const raw = (import.meta as { env?: Record<string, string | undefined> }).env
+      ?.VITE_CODING_SYNC_EDGE_URL;
+    return raw && raw.trim() ? raw.trim().replace(/\/+$/, "") : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveCodingEdgeAuthHeaders(deps?: {
+  getAccessToken?: () => Promise<string | null>;
+  publishableKey?: string;
+}): Promise<Record<string, string> | null> {
+  const pubKey = String(deps?.publishableKey ?? SUPABASE_PUBLISHABLE_KEY ?? "").trim();
+  if (!pubKey) return null;
+
+  let accessToken: string | null = null;
+  if (deps?.getAccessToken) {
+    accessToken = await deps.getAccessToken();
+  } else {
+    const client = getSupabaseClient();
+    if (client) {
+      const { data } = await client.auth.getSession();
+      accessToken = data.session?.access_token ?? null;
+    }
+  }
+
+  const cleanToken = String(accessToken ?? "").trim();
+  if (!cleanToken) return null;
+
+  return {
+    Authorization: `Bearer ${cleanToken}`,
+    apikey: pubKey,
+    Accept: "application/json",
+  };
+}
+
+interface GitHubUserResponse {
+  login: string;
+  public_repos: number;
+  html_url: string;
+  message?: string;
+}
+
+interface GitHubRepoResponse {
+  name: string;
+  description: string | null;
+  language: string | null;
+  stargazers_count: number;
+  forks_count: number;
+  updated_at: string;
+  html_url: string;
+  fork?: boolean;
+}
+
+interface GitHubEventResponse {
+  type: string;
+  repo?: { name?: string };
+  created_at?: string;
+}
+
+function formatGitHubActivity(ev: GitHubEventResponse): string {
+  const repoName = ev.repo?.name ?? "repository";
+  const datePart = ev.created_at
+    ? new Date(ev.created_at).toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      })
+    : "";
+  switch (ev.type) {
+    case "PushEvent":
+      return `Push commits to ${repoName}${datePart ? ` (${datePart})` : ""}`;
+    case "PullRequestEvent":
+      return `Pull request activity in ${repoName}${datePart ? ` (${datePart})` : ""}`;
+    case "CreateEvent":
+      return `Created branch/repo ${repoName}${datePart ? ` (${datePart})` : ""}`;
+    case "WatchEvent":
+      return `Starred ${repoName}${datePart ? ` (${datePart})` : ""}`;
+    default:
+      return `${ev.type.replace(/Event$/, "")} in ${repoName}${datePart ? ` (${datePart})` : ""}`;
+  }
+}
+
+export async function defaultFetchGitHubProfile(
+  username: string,
+  profileUrl: string
+): Promise<ProviderSyncResult> {
+  try {
+    const userRes = await fetchJsonWithTimeout<GitHubUserResponse>(
+      `https://api.github.com/users/${encodeURIComponent(username)}`,
+      { headers: { Accept: "application/vnd.github+json" } }
+    );
+
+    if (userRes.status === 404) {
+      return {
+        platform: "GitHub",
+        status: "Data Unavailable",
+        error: `GitHub user "${username}" was not found.`,
+      };
+    }
+    if (userRes.status === 403 || userRes.status === 429) {
+      return {
+        platform: "GitHub",
+        status: "Sync Failed",
+        error: "GitHub public API rate limit reached. Retain cached snapshot and retry later.",
+      };
+    }
+    if (!userRes.ok || !userRes.data) {
+      return {
+        platform: "GitHub",
+        status: "Sync Failed",
+        error: `GitHub API returned status ${userRes.status || "unknown"}.`,
+      };
+    }
+
+    const [reposRes, eventsRes] = await Promise.allSettled([
+      fetchJsonWithTimeout<GitHubRepoResponse[]>(
+        `https://api.github.com/users/${encodeURIComponent(username)}/repos?sort=updated&per_page=10`,
+        { headers: { Accept: "application/vnd.github+json" } }
+      ),
+      fetchJsonWithTimeout<GitHubEventResponse[]>(
+        `https://api.github.com/users/${encodeURIComponent(username)}/events/public?per_page=8`,
+        { headers: { Accept: "application/vnd.github+json" } }
+      ),
+    ]);
+
+    const rawRepos =
+      reposRes.status === "fulfilled" && reposRes.value.ok && Array.isArray(reposRes.value.data)
+        ? reposRes.value.data
+        : [];
+    const rawEvents =
+      eventsRes.status === "fulfilled" && eventsRes.value.ok && Array.isArray(eventsRes.value.data)
+        ? eventsRes.value.data
+        : [];
+
+    const repositories: GitHubRepoHighlight[] = rawRepos.slice(0, 6).map((repo) => ({
+      name: repo.name,
+      description: repo.description,
+      language: repo.language,
+      stars: repo.stargazers_count ?? 0,
+      forks: repo.forks_count ?? 0,
+      updatedAt: repo.updated_at,
+      htmlUrl: repo.html_url,
+    }));
+
+    const langCounts = new Map<string, number>();
+    let totalStars = 0;
+    for (const repo of rawRepos) {
+      totalStars += repo.stargazers_count ?? 0;
+      if (repo.language) {
+        langCounts.set(repo.language, (langCounts.get(repo.language) ?? 0) + 1);
+      }
+    }
+
+    const topLanguages = Array.from(langCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([lang]) => lang);
+
+    const recentActivity = rawEvents.slice(0, 5).map(formatGitHubActivity);
+
+    return {
+      platform: "GitHub",
+      status: "Synced",
+      github: {
+        username: userRes.data.login || username,
+        profileUrl,
+        publicRepoCount: userRes.data.public_repos ?? 0,
+        // Public unauthenticated GitHub REST API does not expose full annual contribution graph count.
+        annualContributions: null,
+        totalStars,
+        topLanguages,
+        recentActivity,
+        repositories,
+        availabilityNote:
+          "Public profile & repositories retrieved from GitHub REST API. Annual contribution calendar totals require authenticated GraphQL access (unavailable via public URL-only sync).",
+      },
+    };
+  } catch (err) {
+    return {
+      platform: "GitHub",
+      status: "Sync Failed",
+      error:
+        err instanceof Error
+          ? `GitHub sync error: ${err.message}`
+          : "Network failure while connecting to GitHub public REST API.",
+    };
+  }
+}
+
+function buildCodingSyncEdgeUrl(
+  edgeUrl: string,
+  params: {
+    mode: "manual" | "read";
+    platform?: CodingPlatform;
+    username?: string;
+  }
+): string {
+  const base = edgeUrl.trim().replace(/\/+$/, "");
+  const search = new URLSearchParams();
+  if (params.platform) search.set("platform", params.platform);
+  if (params.username) search.set("username", params.username);
+  search.set("mode", params.mode);
+  return `${base}?${search.toString()}`;
+}
+
+interface EdgeCodingProfileRow {
+  platform?: string;
+  username?: string;
+  profile_url?: string;
+  sync_status?: string;
+  snapshot_data?: Record<string, unknown> | null;
+  last_error?: string | null;
+  last_successful_sync_at?: string | null;
+}
+
+interface EdgeSyncEnvelope {
+  ok?: boolean;
+  cachedOnly?: boolean;
+  profiles?: EdgeCodingProfileRow[];
+  error?: string;
+  platform?: string;
+  status?: ProviderSyncResult["status"];
+  leetcode?: LeetCodeProfileSnapshot;
+  hackerrank?: HackerRankProfileSnapshot;
+}
+
+function mapEdgeResponseToProviderResult(
+  platform: "LeetCode" | "HackerRank",
+  username: string,
+  profileUrl: string,
+  res: { ok: boolean; status: number; data: EdgeSyncEnvelope | null }
+): ProviderSyncResult | null {
+  const payload = res.data;
+  if (!payload) return null;
+
+  if (res.ok) {
+    if (platform === "LeetCode" && payload.leetcode) {
+      return {
+        platform: "LeetCode",
+        status: payload.status ?? "Synced",
+        leetcode: payload.leetcode,
+        error: payload.error,
+      };
+    }
+    if (platform === "HackerRank" && payload.hackerrank) {
+      return {
+        platform: "HackerRank",
+        status: payload.status ?? "Synced",
+        hackerrank: payload.hackerrank,
+        error: payload.error,
+      };
+    }
+    if (payload.status) {
+      return {
+        platform,
+        status: payload.status,
+        leetcode: payload.leetcode,
+        hackerrank: payload.hackerrank,
+        error: payload.error,
+      };
+    }
+    if (Array.isArray(payload.profiles)) {
+      const matched = payload.profiles.find(
+        (p) =>
+          p.platform === platform &&
+          (!p.username || p.username.toLowerCase() === username.toLowerCase())
+      );
+      if (matched) {
+        const mappedStatus: ProviderSyncResult["status"] =
+          matched.sync_status === "Synced"
+            ? "Synced"
+            : matched.sync_status === "Sync Failed"
+              ? "Sync Failed"
+              : "Data Unavailable";
+        const snap =
+          matched.snapshot_data && typeof matched.snapshot_data === "object"
+            ? matched.snapshot_data
+            : null;
+        return {
+          platform,
+          status: mappedStatus,
+          error: matched.last_error ?? undefined,
+          ...(platform === "LeetCode" && snap
+            ? {
+                leetcode: {
+                  username: String(snap.username ?? matched.username ?? username),
+                  profileUrl: String(snap.profileUrl ?? matched.profile_url ?? profileUrl),
+                  totalSolved: typeof snap.totalSolved === "number" ? snap.totalSolved : null,
+                  easySolved: typeof snap.easySolved === "number" ? snap.easySolved : null,
+                  mediumSolved: typeof snap.mediumSolved === "number" ? snap.mediumSolved : null,
+                  hardSolved: typeof snap.hardSolved === "number" ? snap.hardSolved : null,
+                  contestRating: typeof snap.contestRating === "number" ? snap.contestRating : null,
+                  activeStreakDays:
+                    typeof snap.activeStreakDays === "number" ? snap.activeStreakDays : null,
+                  recentHighlights: Array.isArray(snap.recentHighlights)
+                    ? (snap.recentHighlights as LeetCodeProfileSnapshot["recentHighlights"])
+                    : [],
+                },
+              }
+            : {}),
+          ...(platform === "HackerRank" && snap
+            ? {
+                hackerrank: {
+                  username: String(snap.username ?? matched.username ?? username),
+                  profileUrl: String(snap.profileUrl ?? matched.profile_url ?? profileUrl),
+                  totalBadges: typeof snap.totalBadges === "number" ? snap.totalBadges : null,
+                  badges: Array.isArray(snap.badges)
+                    ? (snap.badges as HackerRankProfileSnapshot["badges"])
+                    : [],
+                  problemSolvingStars:
+                    typeof snap.problemSolvingStars === "number" ? snap.problemSolvingStars : null,
+                  skillBadges: Array.isArray(snap.skillBadges)
+                    ? (snap.skillBadges as string[])
+                    : [],
+                  challengeHighlights: Array.isArray(snap.challengeHighlights)
+                    ? (snap.challengeHighlights as string[])
+                    : [],
+                },
+              }
+            : {}),
+        };
+      }
+    }
+  }
+
+  if (payload.status) {
+    return {
+      platform,
+      status: payload.status,
+      leetcode: payload.leetcode,
+      hackerrank: payload.hackerrank,
+      error: payload.error,
+    };
+  }
+
+  if (!res.ok && payload.error) {
+    return {
+      platform,
+      status: res.status === 429 || res.status >= 500 ? "Sync Failed" : "Data Unavailable",
+      error: payload.error,
+    };
+  }
+
+  return null;
+}
+
+export async function fetchCachedCodingProfilesFromEdge(deps?: {
+  platform?: CodingPlatform;
+  getAuthHeaders?: () => Promise<Record<string, string> | null>;
+  edgeUrlOverride?: string | null;
+}): Promise<{ ok: boolean; cachedOnly: true; profiles: EdgeCodingProfileRow[] } | null> {
+  const edgeUrl =
+    deps?.edgeUrlOverride !== undefined ? deps.edgeUrlOverride : getConfiguredEdgeSyncEndpoint();
+  if (!edgeUrl) return null;
+
+  const headers = await (deps?.getAuthHeaders?.() ?? resolveCodingEdgeAuthHeaders());
+  if (!headers) return null;
+
+  const url = buildCodingSyncEdgeUrl(edgeUrl, {
+    mode: "read",
+    platform: deps?.platform,
+  });
+  const res = await fetchJsonWithTimeout<EdgeSyncEnvelope>(url, {
+    method: "GET",
+    headers,
+  });
+  if (!res.ok || !res.data || !Array.isArray(res.data.profiles)) {
+    return null;
+  }
+  return {
+    ok: true,
+    cachedOnly: true,
+    profiles: res.data.profiles,
+  };
+}
+
+export async function defaultFetchLeetCodeProfile(
+  username: string,
+  profileUrl: string,
+  deps?: {
+    mode?: "manual" | "read";
+    getAuthHeaders?: () => Promise<Record<string, string> | null>;
+    edgeUrlOverride?: string | null;
+  }
+): Promise<ProviderSyncResult> {
+  const edgeUrl =
+    deps?.edgeUrlOverride !== undefined ? deps.edgeUrlOverride : getConfiguredEdgeSyncEndpoint();
+  if (edgeUrl) {
+    try {
+      const headers = await (deps?.getAuthHeaders?.() ?? resolveCodingEdgeAuthHeaders());
+      if (headers) {
+        const res = await fetchJsonWithTimeout<EdgeSyncEnvelope>(
+          buildCodingSyncEdgeUrl(edgeUrl, {
+            mode: deps?.mode ?? "manual",
+            platform: "LeetCode",
+            username,
+          }),
+          { method: "GET", headers }
+        );
+        const mapped = mapEdgeResponseToProviderResult("LeetCode", username, profileUrl, res);
+        if (mapped) return mapped;
+      }
+    } catch {
+      // Fallback transparently below
+    }
+  }
+
+  return {
+    platform: "LeetCode",
+    status: "Data Unavailable",
+    error:
+      "LeetCode public GraphQL blocks direct cross-origin browser requests. Connect your profile URL to queue server-side Edge Function sync, or submit Mentor-verified evidence below.",
+    leetcode: {
+      username,
+      profileUrl,
+      totalSolved: null,
+      easySolved: null,
+      mediumSolved: null,
+      hardSolved: null,
+      contestRating: null,
+      activeStreakDays: null,
+      recentHighlights: [],
+      availabilityNote:
+        "Automatic statistics require backend Edge Function proxy (CORS restricted in browser).",
+    },
+  };
+}
+
+export async function defaultFetchHackerRankProfile(
+  username: string,
+  profileUrl: string,
+  deps?: {
+    mode?: "manual" | "read";
+    getAuthHeaders?: () => Promise<Record<string, string> | null>;
+    edgeUrlOverride?: string | null;
+  }
+): Promise<ProviderSyncResult> {
+  const edgeUrl =
+    deps?.edgeUrlOverride !== undefined ? deps.edgeUrlOverride : getConfiguredEdgeSyncEndpoint();
+  if (edgeUrl) {
+    try {
+      const headers = await (deps?.getAuthHeaders?.() ?? resolveCodingEdgeAuthHeaders());
+      if (headers) {
+        const res = await fetchJsonWithTimeout<EdgeSyncEnvelope>(
+          buildCodingSyncEdgeUrl(edgeUrl, {
+            mode: deps?.mode ?? "manual",
+            platform: "HackerRank",
+            username,
+          }),
+          { method: "GET", headers }
+        );
+        const mapped = mapEdgeResponseToProviderResult("HackerRank", username, profileUrl, res);
+        if (mapped) return mapped;
+      }
+    } catch {
+      // Fallback transparently below
+    }
+  }
+
+  return {
+    platform: "HackerRank",
+    status: "Data Unavailable",
+    error:
+      "HackerRank restricts direct cross-origin access and some badge/challenge statistics. Submit screenshots or Google Drive links below for Mentor verification.",
+    hackerrank: {
+      username,
+      profileUrl,
+      totalBadges: null,
+      badges: [],
+      problemSolvingStars: null,
+      skillBadges: [],
+      challengeHighlights: [],
+      availabilityNote:
+        "HackerRank statistics unavailable directly from browser; submit achievement proof for Mentor verification.",
+    },
+  };
+}
+
+let activeRegistry: CodingPlatformProviderRegistry = {
+  fetchLeetCode: defaultFetchLeetCodeProfile,
+  fetchHackerRank: defaultFetchHackerRankProfile,
+  fetchGitHub: defaultFetchGitHubProfile,
+};
+
+export function getCodingPlatformProviders(): CodingPlatformProviderRegistry {
+  return activeRegistry;
+}
+
+export function setCodingPlatformProviders(
+  override: Partial<CodingPlatformProviderRegistry>
+): void {
+  activeRegistry = {
+    ...activeRegistry,
+    ...override,
+  };
+}
+
+export function resetCodingPlatformProviders(): void {
+  activeRegistry = {
+    fetchLeetCode: defaultFetchLeetCodeProfile,
+    fetchHackerRank: defaultFetchHackerRankProfile,
+    fetchGitHub: defaultFetchGitHubProfile,
+  };
+}
+
+export async function fetchPlatformPublicSnapshot(
+  platform: CodingPlatform,
+  username: string,
+  profileUrl: string
+): Promise<ProviderSyncResult> {
+  if (platform === "LeetCode") {
+    return activeRegistry.fetchLeetCode(username, profileUrl);
+  }
+  if (platform === "HackerRank") {
+    return activeRegistry.fetchHackerRank(username, profileUrl);
+  }
+  return activeRegistry.fetchGitHub(username, profileUrl);
+}

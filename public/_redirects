@@ -1,0 +1,6 @@
+# SPA Fallback & Static Asset Preservation (Cloudflare Pages / Netlify)
+/sw.js /sw.js 200
+/manifest.webmanifest /manifest.webmanifest 200
+/SGI.pdf /SGI.pdf 200
+/assets/* /assets/:splat 200
+/* /index.html 200

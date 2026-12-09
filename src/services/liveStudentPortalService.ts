@@ -1,0 +1,1365 @@
+import { getSupabaseClient } from "@/lib/supabase";
+import { computeStudentSapSemesterSummary } from "@/domain/sapRules";
+import {
+  getSgiGradeLabel,
+} from "@/domain/sgiRules";
+import { fetchLiveStudentAndMentorIdentity } from "@/services/profileMediaService";
+import {
+  mapHistoricalAcademicSnapshots,
+  resolveAcademicResultState,
+  supabaseSemesterWorkflowApi,
+} from "@/services/semesterWorkflowService";
+import { uploadPrivateStorageFile } from "@/services/supabaseStorage";
+import type { ConnectedCodingPlatformRecord, CodingManualClaim } from "@/types/coding";
+import type { SapSemesterConfig, SapSubmission } from "@/types/sap";
+import type {
+  ApprovalItem,
+  AttendanceSubjectSummary,
+  CatExamSummary,
+  DailyAttendanceRecord,
+  DailyPeriodStatus,
+  LeapApplicationHistoryEntry,
+  LeapEditableField,
+  LeapModificationRequest,
+  LeapRegistrationAuditEntry,
+  LeapRegistrationWindow,
+  LeapStudentApplicationRecord,
+  MentorAnnouncementItem,
+  MockUserSession,
+  OdRequestRecord,
+  SemesterRecord,
+  SemesterSubjectRecord,
+  SemesterTrendPoint,
+  SgiPillarBreakdown,
+  UpcomingMilestone,
+} from "@/types/sgi";
+
+function requireLiveClient() {
+  const client = getSupabaseClient();
+  if (!client) {
+    throw new Error("Supabase backend is not configured for live portal queries.");
+  }
+  return client;
+}
+
+function asNumOrNull(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function mapSubjectCategory(
+  raw: string | null | undefined
+): SemesterSubjectRecord["category"] {
+  const s = String(raw ?? "").toLowerCase();
+  if (s.includes("lab")) return "Lab / Practical";
+  if (s.includes("open")) return "Open Elective";
+  if (s.includes("elective")) return "Professional Elective";
+  if (s.includes("audit") || s.includes("seminar")) return "Audit / Seminar";
+  return "Core Theory";
+}
+
+function mapMarkCell(
+  stateRaw: unknown,
+  marksRaw: unknown,
+  maxMarks: number
+): SemesterSubjectRecord["cat1"] {
+  const state = String(stateRaw ?? "NOT_PUBLISHED").toUpperCase();
+  if (state === "PUBLISHED") {
+    const score = asNumOrNull(marksRaw);
+    return score !== null
+      ? { state: "published", score, maxScore: maxMarks }
+      : { state: "not_published" };
+  }
+  if (state === "ABSENT" || state === "AB") return { state: "absent" };
+  if (state === "NIL") return { state: "nil" };
+  if (state === "NOT_ATTEMPTED") return { state: "not_attempted" };
+  if (state === "NOT_APPLICABLE") return { state: "not_applicable" };
+  return { state: "not_published" };
+}
+
+export interface LiveStudentAcademicsOverview {
+  semesters: SemesterRecord[];
+  trends: SemesterTrendPoint[];
+  catSummaries: CatExamSummary[];
+  approvals: ApprovalItem[];
+  assignedMentorName: string | null;
+  assignedMentorCode: string | null;
+}
+
+export async function fetchLiveStudentAcademicsOverview(
+  session: MockUserSession | null | undefined
+): Promise<LiveStudentAcademicsOverview> {
+  const client = requireLiveClient();
+  const studentId = session?.userId;
+  if (!studentId) {
+    throw new Error("Authenticated student user ID is missing.");
+  }
+
+  const [wfRes, subjRes, acadRes, reqRes, identity, activeRuleRes] = await Promise.all([
+    client
+      .from("student_semester_workflows")
+      .select(
+        "id, academic_year_label, semester_no, workflow_status, registration_approved, credit_subjects_approved, verification_approved, final_ca_approved, sgi_submitted, sgi_approved, cat1_max_marks, cat2_max_marks, cat3_max_marks, ca_max_marks, last_reopened_reason"
+      )
+      .eq("student_id", studentId)
+      .order("semester_no", { ascending: true }),
+    client
+      .from("student_subject_records")
+      .select(
+        "id, workflow_id, semester_no, subject_code, subject_name, subject_category, credits, is_internal, faculty_name, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_state, final_ca_marks, subject_grade"
+      )
+      .eq("student_id", studentId)
+      .eq("is_active", true)
+      .order("semester_no", { ascending: true }),
+    client
+      .from("student_academics")
+      .select(
+        "id, semester_no, academic_year_label, cat1_avg, cat2_avg, cat3_avg, gpa, cgpa, attendance_pct, academic_score, skills_score, projects_score, activities_score, discipline_score, final_sgi, sgi_grade, approval_status, projects_approval_status, is_current, invalidated_at, historical_snapshots"
+      )
+      .eq("student_id", studentId)
+      .order("semester_no", { ascending: true }),
+    client
+      .from("academic_approval_requests")
+      .select(
+        "id, workflow_id, semester_no, step_type, status, student_remarks, reviewer_remarks, submitted_at, decided_at"
+      )
+      .eq("student_id", studentId)
+      .order("submitted_at", { ascending: false }),
+    fetchLiveStudentAndMentorIdentity(session),
+    client
+      .from("sgi_rule_versions")
+      .select("cat1_max_marks, cat2_max_marks, cat3_max_marks, ca_max_marks")
+      .eq("is_active", true)
+      .maybeSingle(),
+  ]);
+
+  if (wfRes.error) throw new Error(wfRes.error.message);
+  if (subjRes.error) throw new Error(subjRes.error.message);
+  if (acadRes.error) throw new Error(acadRes.error.message);
+  if (reqRes.error) throw new Error(reqRes.error.message);
+
+  const workflows = (wfRes.data ?? []) as Array<Record<string, any>>;
+  const subjectRows = (subjRes.data ?? []) as Array<Record<string, any>>;
+  const acadRows = (acadRes.data ?? []) as Array<Record<string, any>>;
+  const reqRows = (reqRes.data ?? []) as Array<Record<string, any>>;
+  const defaultRule = (activeRuleRes.data ?? {}) as Record<string, any>;
+
+  const acadBySem = new Map<number, Record<string, any>>();
+  for (const row of acadRows) {
+    acadBySem.set(Number(row.semester_no), row);
+  }
+
+  const mentorLabel = identity?.mentor?.name
+    ? `${identity.mentor.name} (${identity.mentor.mentorCode})`
+    : identity?.mentor?.mentorCode || session?.mentorCode || "Assigned Mentor";
+
+  const semesters: SemesterRecord[] = workflows.map((wf) => {
+    const semNo = Number(wf.semester_no);
+    const acad = acadBySem.get(semNo);
+    const cat1Max = Number(wf.cat1_max_marks ?? defaultRule.cat1_max_marks ?? 50);
+    const cat2Max = Number(wf.cat2_max_marks ?? defaultRule.cat2_max_marks ?? 50);
+    const cat3Max = Number(wf.cat3_max_marks ?? defaultRule.cat3_max_marks ?? 100);
+    const caMax = Number(wf.ca_max_marks ?? defaultRule.ca_max_marks ?? 100);
+
+    const semSubjs: SemesterSubjectRecord[] = subjectRows
+      .filter((s) => String(s.workflow_id) === String(wf.id))
+      .map((s) => ({
+        id: String(s.id),
+        semesterNumber: semNo,
+        code: String(s.subject_code),
+        name: String(s.subject_name),
+        category: mapSubjectCategory(s.subject_category),
+        credits: Number(s.credits ?? 0),
+        isInternal: Boolean(s.is_internal ?? true),
+        facultyName: String(s.faculty_name ?? "Department Faculty"),
+        cat1: mapMarkCell(s.cat1_state, s.cat1_marks, cat1Max),
+        cat2: mapMarkCell(s.cat2_state, s.cat2_marks, cat2Max),
+        cat3: mapMarkCell(s.cat3_state, s.cat3_marks, cat3Max),
+        assignmentOrPractical: { state: "not_applicable" },
+        finalCa: mapMarkCell(s.final_ca_state, s.final_ca_marks, caMax),
+        endSemExam: { state: "not_applicable" },
+        grade: s.subject_grade ? String(s.subject_grade) : null,
+        resultStatus: wf.sgi_approved
+          ? "Approved"
+          : wf.final_ca_approved
+            ? "Published"
+            : wf.workflow_status === "ACTIVE"
+              ? "Pending Approval"
+              : "Upcoming",
+      }));
+
+    const plannedCredits = semSubjs.reduce((sum, s) => sum + s.credits, 0);
+    const earnedCredits = wf.final_ca_approved
+      ? semSubjs.filter((s) => s.grade && s.grade !== "U" && s.grade !== "RA").reduce((sum, s) => sum + s.credits, 0)
+      : 0;
+
+    const resolvedState = acad
+      ? resolveAcademicResultState({
+          finalSgi: asNumOrNull(acad.final_sgi),
+          sgiGrade: acad.sgi_grade ? String(acad.sgi_grade) : null,
+          approvalStatus: acad.approval_status ? String(acad.approval_status) : null,
+          projectsApprovalStatus: acad.projects_approval_status
+            ? String(acad.projects_approval_status)
+            : null,
+          isCurrent: acad.is_current !== false,
+          invalidatedAt: acad.invalidated_at ? String(acad.invalidated_at) : null,
+        })
+      : null;
+
+    const semRequests = reqRows.filter((r) => String(r.workflow_id) === String(wf.id));
+    const latestReq = semRequests[0];
+
+    let approvalStatus: SemesterRecord["approvalStatus"] = "Not Started";
+    if (wf.sgi_approved && resolvedState?.isCurrentVerified) {
+      approvalStatus = "Approved";
+    } else if (latestReq?.status === "REJECTED" || wf.last_reopened_reason) {
+      approvalStatus = "Returned";
+    } else if (semRequests.some((r) => r.status === "PENDING")) {
+      approvalStatus = "Pending Review";
+    }
+
+    const status: SemesterRecord["status"] =
+      wf.workflow_status === "FINALIZED" && resolvedState?.isCurrentVerified
+        ? "Finalized"
+        : wf.workflow_status === "ACTIVE"
+          ? "In Progress"
+          : "Upcoming";
+
+    return {
+      id: String(wf.id),
+      semesterNumber: semNo,
+      academicYear: String(wf.academic_year_label),
+      status,
+      startDate: "",
+      endDate: "",
+      gpa: resolvedState?.isCurrentVerified ? asNumOrNull(acad?.gpa) : asNumOrNull(acad?.gpa),
+      cgpa: resolvedState?.isCurrentVerified ? asNumOrNull(acad?.cgpa) : asNumOrNull(acad?.cgpa),
+      sgiScore: resolvedState?.isCurrentVerified ? resolvedState.verifiedSgi : null,
+      attendancePct: asNumOrNull(acad?.attendance_pct),
+      earnedCredits,
+      plannedCredits,
+      approvalStatus,
+      mentorRemarks:
+        String(latestReq?.reviewer_remarks ?? wf.last_reopened_reason ?? "").trim() ||
+        (approvalStatus === "Approved"
+          ? "Verified by assigned faculty mentor."
+          : "Progress synced with live semester workflow."),
+      subjects: semSubjs,
+    };
+  });
+
+  const trends: SemesterTrendPoint[] = acadRows
+    .map((a) => {
+      const state = resolveAcademicResultState({
+        finalSgi: asNumOrNull(a.final_sgi),
+        sgiGrade: a.sgi_grade ? String(a.sgi_grade) : null,
+        approvalStatus: a.approval_status ? String(a.approval_status) : null,
+        projectsApprovalStatus: a.projects_approval_status
+          ? String(a.projects_approval_status)
+          : null,
+        isCurrent: a.is_current !== false,
+        invalidatedAt: a.invalidated_at ? String(a.invalidated_at) : null,
+      });
+      const semRec = semesters.find((s) => s.semesterNumber === Number(a.semester_no));
+      if (!state.isCurrentVerified || state.verifiedSgi === null) {
+        return null;
+      }
+      return {
+        semester: `Sem ${a.semester_no}`,
+        semesterNumber: Number(a.semester_no),
+        sgi: state.verifiedSgi,
+        gpa: asNumOrNull(a.gpa) ?? 0,
+        cgpa: asNumOrNull(a.cgpa) ?? 0,
+        attendancePct: asNumOrNull(a.attendance_pct) ?? 0,
+        credits: semRec?.plannedCredits ?? 0,
+      };
+    })
+    .filter((pt): pt is SemesterTrendPoint => pt !== null);
+
+  const latestSem = semesters[semesters.length - 1];
+  const latestAcad = latestSem ? acadBySem.get(latestSem.semesterNumber) : undefined;
+  const internalSubjects = latestSem?.subjects.filter((s) => s.isInternal) ?? [];
+
+  const buildCatSummary = (
+    exam: CatExamSummary["exam"],
+    key: "cat1" | "cat2" | "cat3",
+    fallbackAvg: number | null
+  ): CatExamSummary => {
+    const scores = internalSubjects
+      .map((s) => s[key])
+      .filter((c): c is { state: "published"; score: number; maxScore: number } => c.state === "published");
+    const avg =
+      scores.length > 0
+        ? Math.round((scores.reduce((sum, c) => sum + c.score, 0) / scores.length) * 100) / 100
+        : fallbackAvg ?? 0;
+    const highest = scores.length > 0 ? Math.max(...scores.map((c) => c.score)) : 0;
+    return {
+      exam,
+      averageScore: avg,
+      conductedCount: scores.length,
+      totalInternalCount: internalSubjects.length,
+      highestScore: highest,
+      note:
+        scores.length > 0
+          ? `Live workflow marks across ${scores.length} subject(s)`
+          : "No published marks recorded yet.",
+    };
+  };
+
+  const catSummaries: CatExamSummary[] = [
+    buildCatSummary("CAT 1", "cat1", asNumOrNull(latestAcad?.cat1_avg)),
+    buildCatSummary("CAT 2", "cat2", asNumOrNull(latestAcad?.cat2_avg)),
+    buildCatSummary("CAT 3", "cat3", asNumOrNull(latestAcad?.cat3_avg)),
+  ];
+
+  const approvals: ApprovalItem[] = reqRows.map((r) => {
+    const rawStatus = String(r.status ?? "PENDING").toUpperCase();
+    const mappedStatus: ApprovalItem["status"] =
+      rawStatus === "APPROVED"
+        ? "approved"
+        : rawStatus === "REJECTED" || rawStatus === "WITHDRAWN"
+          ? "rejected"
+          : "pending";
+    return {
+      id: String(r.id).slice(0, 8).toUpperCase(),
+      type: String(r.step_type ?? "WORKFLOW").replace(/_/g, " "),
+      semester: Number(r.semester_no ?? 1),
+      submittedAt: r.submitted_at ? new Date(String(r.submitted_at)).toLocaleDateString() : "",
+      status: mappedStatus,
+      reviewer: mentorLabel,
+      remarks: r.reviewer_remarks
+        ? String(r.reviewer_remarks)
+        : r.student_remarks
+          ? String(r.student_remarks)
+          : undefined,
+    };
+  });
+
+  return {
+    semesters,
+    trends,
+    catSummaries,
+    approvals,
+    assignedMentorName: identity?.mentor?.name ?? null,
+    assignedMentorCode: identity?.mentor?.mentorCode ?? session?.mentorCode ?? null,
+  };
+}
+
+export async function fetchLiveStudentSgiGrowth(studentId: string): Promise<{
+  trends: SemesterTrendPoint[];
+  verifiedLatest: {
+    sgi: number;
+    gpa: number | null;
+    cgpa: number | null;
+    gradeLabel: string;
+    semesterNumber: number;
+  } | null;
+  invalidatedCount: number;
+  historicalCyclesCount: number;
+  pillars: SgiPillarBreakdown[];
+}> {
+  const client = requireLiveClient();
+  const [summary, acadRes] = await Promise.all([
+    supabaseSemesterWorkflowApi.fetchStudentDashboardSummary(studentId),
+    client
+      .from("student_academics")
+      .select(
+        "semester_no, gpa, cgpa, final_sgi, sgi_grade, approval_status, projects_approval_status, is_current, invalidated_at, historical_snapshots"
+      )
+      .eq("student_id", studentId)
+      .order("semester_no", { ascending: true }),
+  ]);
+  if (acadRes.error) throw new Error(acadRes.error.message);
+
+  const acadRows = (acadRes.data ?? []) as Array<Record<string, any>>;
+  let invalidatedCount = 0;
+  let historicalCyclesCount = 0;
+  for (const row of acadRows) {
+    const state = resolveAcademicResultState({
+      finalSgi: asNumOrNull(row.final_sgi),
+      sgiGrade: row.sgi_grade ? String(row.sgi_grade) : null,
+      approvalStatus: row.approval_status ? String(row.approval_status) : null,
+      projectsApprovalStatus: row.projects_approval_status
+        ? String(row.projects_approval_status)
+        : null,
+      isCurrent: row.is_current !== false,
+      invalidatedAt: row.invalidated_at ? String(row.invalidated_at) : null,
+    });
+    if (state.kind === "INVALIDATED") invalidatedCount += 1;
+    historicalCyclesCount += mapHistoricalAcademicSnapshots(row.historical_snapshots).length;
+  }
+
+  const latestTrend =
+    summary.semesterTrends.length > 0
+      ? summary.semesterTrends[summary.semesterTrends.length - 1]
+      : null;
+
+  return {
+    trends: summary.semesterTrends,
+    verifiedLatest:
+      summary.resultState.isCurrentVerified && summary.resultState.verifiedSgi !== null
+        ? {
+            sgi: summary.resultState.verifiedSgi,
+            gpa: summary.gpa,
+            cgpa: summary.cgpa,
+            gradeLabel: getSgiGradeLabel(summary.resultState.verifiedSgi),
+            semesterNumber: summary.activeSemesterNo ?? latestTrend?.semesterNumber ?? 1,
+          }
+        : latestTrend
+          ? {
+              sgi: latestTrend.sgi,
+              gpa: latestTrend.gpa,
+              cgpa: latestTrend.cgpa,
+              gradeLabel: getSgiGradeLabel(latestTrend.sgi),
+              semesterNumber: latestTrend.semesterNumber,
+            }
+          : null,
+    invalidatedCount,
+    historicalCyclesCount,
+    pillars: summary.sgiPillars,
+  };
+}
+
+export interface LiveStudentDashboardExtras {
+  codingConnectedCount: number;
+  codingSyncedCount: number;
+  totalSolved: number | null;
+  totalPublicRepos: number | null;
+  streakDays: number | null;
+  sapApprovedPoints: number;
+  sapPendingPoints: number;
+  sapTotalSubmissions: number;
+  upcomingEvents: UpcomingMilestone[];
+}
+
+export async function fetchLiveStudentDashboardExtras(
+  studentId: string
+): Promise<LiveStudentDashboardExtras> {
+  const client = requireLiveClient();
+  const [codingRes, sapRes, annRes, leapWinRes] = await Promise.all([
+    client
+      .from("coding_profiles")
+      .select("platform, profile_url, sync_status, snapshot_data")
+      .eq("student_id", studentId),
+    client
+      .from("sap_submissions")
+      .select("status, claimed_points, awarded_points")
+      .eq("student_id", studentId),
+    client
+      .from("announcements")
+      .select("id, title, category_type, publish_at, expires_at, created_at")
+      .eq("status", "PUBLISHED")
+      .order("created_at", { ascending: false })
+      .limit(4),
+    client
+      .from("leap_registration_windows")
+      .select("id, title, target_type, batch_no, opening_at, closing_at, manually_closed_at")
+      .is("manually_closed_at", null)
+      .order("closing_at", { ascending: true })
+      .limit(3),
+  ]);
+
+  const codingRows = codingRes.error ? [] : ((codingRes.data ?? []) as Array<Record<string, any>>);
+  const connected = codingRows.filter((r) => Boolean(String(r.profile_url ?? "").trim()));
+  const lcRow = connected.find((r) => r.platform === "LeetCode");
+  const ghRow = connected.find((r) => r.platform === "GitHub");
+  const lcSnap = (lcRow?.snapshot_data ?? {}) as Record<string, any>;
+  const ghSnap = (ghRow?.snapshot_data ?? {}) as Record<string, any>;
+
+  const sapRows = sapRes.error ? [] : ((sapRes.data ?? []) as Array<Record<string, any>>);
+  const sapApprovedPoints = sapRows
+    .filter((r) => r.status === "APPROVED")
+    .reduce((sum, r) => sum + Number(r.awarded_points ?? r.claimed_points ?? 0), 0);
+  const sapPendingPoints = sapRows
+    .filter((r) => r.status === "PENDING" || r.status === "CLARIFICATION_REQUESTED")
+    .reduce((sum, r) => sum + Number(r.claimed_points ?? 0), 0);
+
+  const upcomingEvents: UpcomingMilestone[] = [];
+  if (!leapWinRes.error) {
+    for (const w of (leapWinRes.data ?? []) as Array<Record<string, any>>) {
+      const closingMs = Date.parse(String(w.closing_at ?? ""));
+      if (Number.isNaN(closingMs) || closingMs >= Date.now()) {
+        upcomingEvents.push({
+          id: `leap-${w.id}`,
+          title: String(w.title ?? "LEAP Registration Window"),
+          category: "LEAP",
+          dateLabel: w.closing_at
+            ? `Closes ${new Date(String(w.closing_at)).toLocaleDateString()}`
+            : "Open",
+          detail: `Batch ${String(w.batch_no ?? "Cohort")} · ${String(w.target_type ?? "ENROLLMENT")}`,
+          targetPath: "/placement",
+        });
+      }
+    }
+  }
+  if (!annRes.error) {
+    for (const ann of (annRes.data ?? []) as Array<Record<string, any>>) {
+      upcomingEvents.push({
+        id: `ann-${ann.id}`,
+        title: String(ann.title ?? "Institutional Notice"),
+        category: "Announcement",
+        dateLabel: new Date(String(ann.publish_at ?? ann.created_at)).toLocaleDateString(),
+        detail: String(ann.category_type ?? "Notice"),
+        targetPath: "/announcements",
+      });
+    }
+  }
+
+  return {
+    codingConnectedCount: connected.length,
+    codingSyncedCount: connected.filter((r) => r.sync_status === "Synced").length,
+    totalSolved: asNumOrNull(lcSnap.totalSolved),
+    totalPublicRepos: asNumOrNull(ghSnap.publicRepoCount),
+    streakDays: asNumOrNull(lcSnap.activeStreakDays),
+    sapApprovedPoints: Math.min(5, Math.round(sapApprovedPoints * 100) / 100),
+    sapPendingPoints: Math.round(sapPendingPoints * 100) / 100,
+    sapTotalSubmissions: sapRows.length,
+    upcomingEvents: upcomingEvents.slice(0, 5),
+  };
+}
+
+export interface LiveMonthlyAttendanceReport {
+  id: string;
+  studentRoll: string;
+  studentName: string;
+  reportingMonth: string;
+  semesterNumber: number;
+  overallPct: number;
+  thresholdTier: "NORMAL" | "WARNING_LT_75" | "CRITICAL_LT_65";
+  generatedAt: string;
+  summaryMarkdown: string;
+}
+
+export interface LiveStudentAttendanceBundle {
+  subjects: AttendanceSubjectSummary[];
+  dailyRecords: DailyAttendanceRecord[];
+  odRequests: Array<
+    OdRequestRecord & {
+      proofPath: string | null;
+      sessionScope: "MORNING" | "AFTERNOON" | "FULL_DAY";
+      category: string;
+    }
+  >;
+  monthlyReports: LiveMonthlyAttendanceReport[];
+}
+
+export async function fetchLiveStudentAttendanceBundle(
+  session: MockUserSession | null | undefined
+): Promise<LiveStudentAttendanceBundle> {
+  const client = requireLiveClient();
+  const studentId = session?.userId;
+  if (!studentId) throw new Error("Authenticated student session required.");
+
+  const { data: prof } = await client
+    .from("profiles")
+    .select("batch_no, current_semester")
+    .eq("id", studentId)
+    .maybeSingle();
+  const batchNo = String(prof?.batch_no ?? "");
+  const semesterNo = Number(prof?.current_semester ?? 5);
+
+  const [sessRes, recRes, subjRes, odRes, repRes] = await Promise.all([
+    batchNo
+      ? client
+          .from("attendance_sessions")
+          .select("id, session_date, period_no, half_day_slot, subject_code, status")
+          .eq("batch_no", batchNo)
+          .eq("semester_no", semesterNo)
+          .order("session_date", { ascending: false })
+      : Promise.resolve({ data: [], error: null }),
+    client
+      .from("attendance_records")
+      .select("id, session_id, mark_status")
+      .eq("student_id", studentId),
+    batchNo
+      ? client
+          .from("subjects")
+          .select("code, full_name, is_active")
+          .eq("batch_no", batchNo)
+          .eq("semester_no", semesterNo)
+      : Promise.resolve({ data: [], error: null }),
+    client
+      .from("od_requests")
+      .select("id, from_date, to_date, session_scope, category, reason, proof_url, status, mentor_remarks, created_at")
+      .eq("student_id", studentId)
+      .order("created_at", { ascending: false }),
+    client
+      .from("monthly_attendance_reports")
+      .select("id, student_id, student_roll, semester_no, reporting_month, overall_pct, status_tier, report_markdown, delivery_status, generated_at")
+      .eq("student_id", studentId)
+      .order("reporting_month", { ascending: false }),
+  ]);
+
+  if (sessRes.error) throw new Error(sessRes.error.message);
+  if (recRes.error) throw new Error(recRes.error.message);
+  if (subjRes.error) throw new Error(subjRes.error.message);
+  if (odRes.error) throw new Error(odRes.error.message);
+
+  const sessions = (sessRes.data ?? []) as Array<Record<string, any>>;
+  const records = (recRes.data ?? []) as Array<Record<string, any>>;
+  const subjectCatalog = (subjRes.data ?? []) as Array<Record<string, any>>;
+  const recBySession = new Map<string, string>();
+  for (const r of records) {
+    recBySession.set(String(r.session_id), String(r.mark_status));
+  }
+
+  const subjectNameMap = new Map<string, string>();
+  for (const s of subjectCatalog) {
+    subjectNameMap.set(String(s.code), String(s.full_name));
+  }
+
+  const bySubject = new Map<
+    string,
+    { conducted: number; present: number; absent: number; od: number }
+  >();
+  for (const s of subjectCatalog) {
+    bySubject.set(String(s.code), { conducted: 0, present: 0, absent: 0, od: 0 });
+  }
+
+  const byDate = new Map<
+    string,
+    { am: DailyPeriodStatus; pm: DailyPeriodStatus; holidays: number; subjects: string[] }
+  >();
+
+  for (const sess of sessions) {
+    const code = String(sess.subject_code ?? "GENERAL");
+    const status = String(sess.status ?? "");
+    const dateIso = String(sess.session_date ?? "");
+    const slot = String(sess.half_day_slot ?? "");
+    const mark = recBySession.get(String(sess.id));
+
+    if (!byDate.has(dateIso)) {
+      byDate.set(dateIso, { am: "NOT_MARKED", pm: "NOT_MARKED", holidays: 0, subjects: [] });
+    }
+    const dayEntry = byDate.get(dateIso)!;
+
+    if (status === "HOLIDAY") {
+      dayEntry.holidays += 1;
+      dayEntry.am = "HOLIDAY";
+      dayEntry.pm = "HOLIDAY";
+      continue;
+    }
+    if (status !== "CONDUCTED") continue;
+
+    if (!bySubject.has(code)) {
+      bySubject.set(code, { conducted: 0, present: 0, absent: 0, od: 0 });
+    }
+    const bucket = bySubject.get(code)!;
+    bucket.conducted += 1;
+    if (mark === "PRESENT") bucket.present += 1;
+    else if (mark === "OD") bucket.od += 1;
+    else if (mark === "ABSENT") bucket.absent += 1;
+
+    if (mark) {
+      dayEntry.subjects.push(`${code}:${mark}`);
+      const mappedMark = mark as DailyPeriodStatus;
+      if (slot.startsWith("AM")) dayEntry.am = mappedMark;
+      if (slot.startsWith("PM")) dayEntry.pm = mappedMark;
+    }
+  }
+
+  const subjects: AttendanceSubjectSummary[] = Array.from(bySubject.entries()).map(
+    ([code, counts]) => {
+      const attended = counts.present + counts.od;
+      const pct = counts.conducted > 0 ? Math.round((attended / counts.conducted) * 1000) / 10 : 0;
+      return {
+        id: code,
+        code,
+        subject: subjectNameMap.get(code) ?? code,
+        conducted: counts.conducted,
+        present: counts.present,
+        absent: counts.absent,
+        odApproved: counts.od,
+        percentage: pct,
+        publishState: counts.conducted > 0 ? "Published" : "Pending Sync",
+      };
+    }
+  );
+
+  const dailyRecords: DailyAttendanceRecord[] = Array.from(byDate.entries())
+    .sort(([a], [b]) => b.localeCompare(a))
+    .map(([dateIso, d]) => {
+      const dt = new Date(`${dateIso}T00:00:00Z`);
+      const dayLabel = Number.isNaN(dt.getTime())
+        ? ""
+        : dt.toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
+      let summaryStatus: DailyAttendanceRecord["summaryStatus"] = "Not Marked";
+      let unitCredit = "0.0 / 1.0";
+      if (d.holidays > 0 || (d.am === "HOLIDAY" && d.pm === "HOLIDAY")) {
+        summaryStatus = "Holiday";
+        unitCredit = "Excluded";
+      } else {
+        const amCredit = d.am === "PRESENT" || d.am === "OD" ? 0.5 : 0;
+        const pmCredit = d.pm === "PRESENT" || d.pm === "OD" ? 0.5 : 0;
+        const total = amCredit + pmCredit;
+        unitCredit = `${total.toFixed(1)} / 1.0`;
+        if (d.am === "NOT_MARKED" && d.pm === "NOT_MARKED") summaryStatus = "Not Marked";
+        else if (d.am === "OD" && d.pm === "OD") summaryStatus = "OD";
+        else if (total === 1) summaryStatus = "Present";
+        else if (total === 0.5) summaryStatus = "Half Day";
+        else summaryStatus = "Absent";
+      }
+      return {
+        id: dateIso,
+        date: dateIso,
+        dateLabel: dateIso,
+        dayLabel,
+        morningH1: d.am,
+        afternoonH5: d.pm,
+        summaryStatus,
+        unitCredit,
+        subjectBreakdown: d.subjects.join(", ") || "No conducted sessions marked",
+      };
+    });
+
+  const odRequests = ((odRes.data ?? []) as Array<Record<string, any>>).map((row) => ({
+    id: String(row.id),
+    type: "OD Request" as const,
+    dateFrom: String(row.from_date ?? ""),
+    dateTo: String(row.to_date ?? ""),
+    hoursLabel:
+      row.session_scope === "MORNING"
+        ? "Morning (Half Day)"
+        : row.session_scope === "AFTERNOON"
+          ? "Afternoon (Half Day)"
+          : "Full Day",
+    reason: String(row.reason ?? ""),
+    attachmentName: row.proof_url ? String(row.proof_url).split("/").pop() : undefined,
+    proofPath: row.proof_url ? String(row.proof_url) : null,
+    sessionScope: (row.session_scope ?? "FULL_DAY") as "MORNING" | "AFTERNOON" | "FULL_DAY",
+    category: String(row.category ?? "Institutional Event"),
+    status:
+      row.status === "APPROVED"
+        ? ("approved" as const)
+        : row.status === "REJECTED"
+          ? ("rejected" as const)
+          : ("pending" as const),
+    mentorRemarks: row.mentor_remarks ? String(row.mentor_remarks) : undefined,
+    submittedAt: row.created_at ? new Date(String(row.created_at)).toLocaleDateString() : "",
+  }));
+
+  const monthlyReports: LiveMonthlyAttendanceReport[] = (
+    repRes.error ? [] : ((repRes.data ?? []) as Array<Record<string, any>>)
+  ).map((r) => ({
+    id: String(r.id),
+    studentRoll: String(r.student_roll),
+    studentName: session?.name ?? String(r.student_roll),
+    reportingMonth: String(r.reporting_month),
+    semesterNumber: Number(r.semester_no ?? semesterNo),
+    overallPct: Number(r.overall_pct ?? 0),
+    thresholdTier:
+      r.status_tier === "CRITICAL_LT_65"
+        ? "CRITICAL_LT_65"
+        : r.status_tier === "WARNING_LT_75"
+          ? "WARNING_LT_75"
+          : "NORMAL",
+    generatedAt: String(r.generated_at ?? ""),
+    summaryMarkdown: String(r.report_markdown ?? ""),
+  }));
+
+  return { subjects, dailyRecords, odRequests, monthlyReports };
+}
+
+export async function submitLiveOdRequest(params: {
+  session: MockUserSession;
+  fromDate: string;
+  toDate: string;
+  sessionScope: "MORNING" | "AFTERNOON" | "FULL_DAY";
+  category: string;
+  reason: string;
+  proofFile?: File | null;
+}): Promise<void> {
+  const client = requireLiveClient();
+  const studentId = params.session.userId;
+  if (!studentId) throw new Error("Authenticated student user ID required.");
+
+  const { data: prof, error: profErr } = await client
+    .from("profiles")
+    .select("roll_no, identifier, assigned_mentor_code")
+    .eq("id", studentId)
+    .single();
+  if (profErr || !prof) throw new Error(profErr?.message ?? "Unable to load student profile.");
+
+  let proofUrl: string | null = null;
+  if (params.proofFile) {
+    const uploaded = await uploadPrivateStorageFile({
+      file: params.proofFile,
+      bucket: "sgi-attachments",
+      folderPrefix: `${studentId}/od`,
+      maxBytes: 5 * 1024 * 1024,
+      previewEnabled: false,
+    });
+    if (!uploaded.storedInSupabase) {
+      throw new Error("Supporting OD document failed to persist in private storage.");
+    }
+    proofUrl = uploaded.storagePath;
+  }
+
+  const rollNo = String(prof.roll_no || prof.identifier || params.session.identifier).trim();
+  const assignedMentor = String(prof.assigned_mentor_code || params.session.mentorCode || "UNASSIGNED");
+
+  const { error } = await client.from("od_requests").insert({
+    student_id: studentId,
+    roll_no: rollNo,
+    assigned_mentor: assignedMentor,
+    from_date: params.fromDate,
+    to_date: params.toDate,
+    session_scope: params.sessionScope,
+    category: params.category,
+    reason: params.reason.trim(),
+    proof_url: proofUrl,
+    status: "PENDING",
+  });
+  if (error) {
+    throw new Error(error.message || "Failed to submit OD request.");
+  }
+}
+
+export async function resolveLiveAttachmentSignedUrl(
+  storagePath: string | null | undefined,
+  bucket: "sgi-attachments" | "sgi-support-attachments" = "sgi-attachments"
+): Promise<string | null> {
+  const clean = String(storagePath ?? "").trim();
+  if (!clean || clean.includes("..") || /^https?:\/\//i.test(clean) || clean.startsWith("data:")) {
+    return null;
+  }
+  const client = getSupabaseClient();
+  if (!client) return null;
+  const { data, error } = await client.storage.from(bucket).createSignedUrl(clean, 300);
+  if (error || !data?.signedUrl) return null;
+  return data.signedUrl;
+}
+
+export async function fetchLiveStudentCodingBundle(
+  session: MockUserSession
+): Promise<{
+  records: ConnectedCodingPlatformRecord[];
+  claims: CodingManualClaim[];
+}> {
+  const client = requireLiveClient();
+  const studentId = session.userId;
+  if (!studentId) throw new Error("Authenticated student session required.");
+
+  const [profRes, claimsRes] = await Promise.all([
+    client.from("coding_profiles").select("*").eq("student_id", studentId),
+    client
+      .from("coding_manual_claims")
+      .select("*")
+      .eq("student_id", studentId)
+      .order("created_at", { ascending: false }),
+  ]);
+  if (profRes.error) throw new Error(profRes.error.message);
+  if (claimsRes.error) throw new Error(claimsRes.error.message);
+
+  const byPlatform = new Map<string, Record<string, any>>();
+  for (const r of (profRes.data ?? []) as Array<Record<string, any>>) {
+    byPlatform.set(String(r.platform), r);
+  }
+
+  const platforms = ["LeetCode", "HackerRank", "GitHub"] as const;
+  const records: ConnectedCodingPlatformRecord[] = platforms.map((platform) => {
+    const row = byPlatform.get(platform);
+    if (!row) {
+      return {
+        studentRollNo: session.identifier,
+        platform,
+        profileUrl: null,
+        username: null,
+        syncStatus: "Not Connected",
+        lastAttemptedSyncAt: null,
+        lastSuccessfulSyncAt: null,
+        nextScheduledSyncAt: null,
+        lastError: null,
+        snapshotSource: "none",
+        leetcode: null,
+        hackerrank: null,
+        github: null,
+      };
+    }
+    const snap = (row.snapshot_data ?? {}) as Record<string, any>;
+    return {
+      studentRollNo: String(row.student_roll ?? session.identifier),
+      platform,
+      profileUrl: String(row.profile_url ?? ""),
+      username: String(row.username ?? ""),
+      syncStatus: row.sync_status ?? "Connected",
+      lastAttemptedSyncAt: row.last_attempted_sync_at ? String(row.last_attempted_sync_at) : null,
+      lastSuccessfulSyncAt: row.last_successful_sync_at ? String(row.last_successful_sync_at) : null,
+      nextScheduledSyncAt: row.next_scheduled_sync_at ? String(row.next_scheduled_sync_at) : null,
+      lastError: row.last_error ? String(row.last_error) : null,
+      snapshotSource: row.profile_url ? "live_public_api" : "none",
+      leetcode: platform === "LeetCode" && snap.totalSolved !== undefined ? (snap as any) : null,
+      hackerrank: platform === "HackerRank" && snap.totalBadges !== undefined ? (snap as any) : null,
+      github: platform === "GitHub" && snap.publicRepoCount !== undefined ? (snap as any) : null,
+    };
+  });
+
+  const claims: CodingManualClaim[] = ((claimsRes.data ?? []) as Array<Record<string, any>>).map((c) => ({
+    id: String(c.id),
+    studentRollNo: String(c.student_roll),
+    studentName: session.name,
+    assignedMentorId: String(c.assigned_mentor),
+    platform: c.platform,
+    profileUrl: String(c.profile_url ?? ""),
+    statisticLabel: String(c.statistic_label ?? ""),
+    claimedValue: String(c.claimed_value ?? ""),
+    evidenceName: String(c.evidence_url ?? "").split("/").pop() || "evidence",
+    evidenceUrl: String(c.evidence_url ?? ""),
+    explanation: String(c.explanation ?? ""),
+    submittedAt: c.created_at ? String(c.created_at) : new Date().toISOString(),
+    status: c.status,
+    mentorRemarks: c.mentor_remarks ? String(c.mentor_remarks) : undefined,
+    reviewedBy: c.reviewed_by ? String(c.reviewed_by) : undefined,
+    reviewedAt: c.reviewed_at ? String(c.reviewed_at) : undefined,
+  }));
+
+  return { records, claims };
+}
+
+export async function triggerLiveCodingProfileSync(platform?: "LeetCode" | "HackerRank" | "GitHub"): Promise<void> {
+  const client = requireLiveClient();
+  const { error, data } = await client.functions.invoke("sync-coding-profiles", {
+    body: {
+      mode: "manual",
+      ...(platform ? { platform } : {}),
+    },
+  });
+  if (error) {
+    throw new Error(error.message || "Unable to refresh coding profile via sync-coding-profiles.");
+  }
+  if (data && typeof data === "object" && "error" in data && (data as { error?: string }).error) {
+    throw new Error(String((data as { error: string }).error));
+  }
+}
+
+export async function submitLiveCodingManualClaim(params: {
+  session: MockUserSession;
+  platform: "LeetCode" | "HackerRank" | "GitHub";
+  profileUrl: string;
+  statisticLabel: string;
+  claimedValue: string;
+  explanation: string;
+  evidenceFile: File;
+}): Promise<void> {
+  const client = requireLiveClient();
+  const studentId = params.session.userId;
+  if (!studentId) throw new Error("Authenticated student session required.");
+
+  const { data: prof, error: profErr } = await client
+    .from("profiles")
+    .select("roll_no, identifier, assigned_mentor_code")
+    .eq("id", studentId)
+    .single();
+  if (profErr || !prof) throw new Error(profErr?.message ?? "Unable to load student profile.");
+
+  const uploaded = await uploadPrivateStorageFile({
+    file: params.evidenceFile,
+    bucket: "sgi-attachments",
+    folderPrefix: `${studentId}/coding-claims`,
+    maxBytes: 5 * 1024 * 1024,
+    previewEnabled: false,
+  });
+  if (!uploaded.storedInSupabase) {
+    throw new Error("Evidence upload failed to persist in private storage.");
+  }
+
+  const { error } = await client.from("coding_manual_claims").insert({
+    student_id: studentId,
+    student_roll: String(prof.roll_no || prof.identifier || params.session.identifier),
+    assigned_mentor: String(prof.assigned_mentor_code || params.session.mentorCode || "UNASSIGNED"),
+    platform: params.platform,
+    profile_url: params.profileUrl.trim(),
+    statistic_label: params.statisticLabel.trim(),
+    claimed_value: params.claimedValue.trim(),
+    evidence_url: uploaded.storagePath,
+    explanation: params.explanation.trim(),
+    status: "Student Submitted",
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function fetchLiveStudentSapBundle(
+  session: MockUserSession
+): Promise<{
+  semesters: SapSemesterConfig[];
+  submissions: SapSubmission[];
+  summaries: ReturnType<typeof computeStudentSapSemesterSummary>[];
+}> {
+  const client = requireLiveClient();
+  const studentId = session.userId;
+  if (!studentId) throw new Error("Authenticated student session required.");
+
+  const { data: prof } = await client
+    .from("profiles")
+    .select("roll_no, identifier, batch_no, assigned_mentor_code")
+    .eq("id", studentId)
+    .maybeSingle();
+
+  const [semRes, subRes] = await Promise.all([
+    prof?.batch_no
+      ? client
+          .from("semesters")
+          .select("id, academic_year_label, semester_no, status")
+          .eq("batch_no", String(prof.batch_no))
+          .order("semester_no", { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+    client
+      .from("sap_submissions")
+      .select("*")
+      .eq("student_id", studentId)
+      .order("created_at", { ascending: false }),
+  ]);
+
+  if (semRes.error) throw new Error(semRes.error.message);
+  if (subRes.error) throw new Error(subRes.error.message);
+
+  const rollNo = String(prof?.roll_no || prof?.identifier || session.identifier);
+  const semesters: SapSemesterConfig[] = ((semRes.data ?? []) as Array<Record<string, any>>).map((s) => ({
+    id: String(s.id),
+    academicYear: String(s.academic_year_label),
+    semesterNumber: Number(s.semester_no),
+    startDate: "",
+    endDate: "",
+    status: s.status === "OPEN" ? "OPEN" : s.status === "LOCKED" ? "LOCKED" : "FINALIZED",
+    openedBy: "system",
+    openedAt: "",
+  }));
+
+  const submissions: SapSubmission[] = ((subRes.data ?? []) as Array<Record<string, any>>).map((r) => {
+    const awarded = asNumOrNull(r.awarded_points);
+    const createdAt = String(r.created_at ?? "");
+    return {
+      id: String(r.id),
+      studentRoll: String(r.student_roll),
+      studentName: session.name,
+      department: session.department ?? "",
+      batchCode: String(prof?.batch_no ?? ""),
+      classSection: "",
+      assignedMentorId: String(r.assigned_mentor ?? ""),
+      assignedMentorName: session.mentorName ?? "",
+      degreeProgram: "BE/BTech",
+      academicYear: String(r.academic_year),
+      semesterNumber: Number(r.semester_no),
+      categoryNumber: Number(r.category_number) as SapSubmission["categoryNumber"],
+      categoryTitle: `Category ${r.category_number}`,
+      eventTitle: String(r.event_title),
+      isMultiDay: false,
+      startDate: createdAt.slice(0, 10),
+      endDate: createdAt.slice(0, 10),
+      durationDays: 1,
+      description: String(r.description ?? ""),
+      suggestedPoints: null,
+      claimedPoints: Number(r.claimed_points ?? 0),
+      evidence: {
+        fileName: String(r.proof_url ?? "Proof").split("/").pop() || "Proof",
+        fileUrl: r.proof_url ? String(r.proof_url) : null,
+        uploadedAt: createdAt,
+      },
+      status: r.status,
+      submittedAt: createdAt,
+      ...(awarded !== null
+        ? {
+            mentorReview: {
+              reviewedByMentorId: String(r.assigned_mentor ?? ""),
+              reviewedByMentorName: session.mentorName ?? "Mentor",
+              reviewedAt: String(r.updated_at ?? createdAt),
+              decision: r.status,
+              awardedPoints: awarded,
+              remarks: String(r.mentor_remarks ?? ""),
+            },
+          }
+        : {}),
+      correctionHistory: [],
+    };
+  });
+
+  const summaries = semesters.map((sem) =>
+    computeStudentSapSemesterSummary({
+      studentRoll: rollNo,
+      academicYear: sem.academicYear,
+      semesterNumber: sem.semesterNumber,
+      semesterStatus: sem.status,
+      degreeProgram: "BE/BTech",
+      submissions,
+    })
+  );
+
+  return { semesters, submissions, summaries };
+}
+
+export async function fetchLiveStudentLeapBundle(
+  session: MockUserSession
+): Promise<{
+  windows: LeapRegistrationWindow[];
+  application: LeapStudentApplicationRecord | null;
+  registeredActivityIds: string[];
+  assignedMentorUuid: string | null;
+  assignedMentorName: string;
+  batchNo: string;
+}> {
+  const client = requireLiveClient();
+  const studentId = session.userId;
+  if (!studentId) throw new Error("Authenticated student session required.");
+
+  const [identity, profRes] = await Promise.all([
+    fetchLiveStudentAndMentorIdentity(session),
+    client.from("profiles").select("batch_no, assigned_mentor_id").eq("id", studentId).single(),
+  ]);
+  if (profRes.error) throw new Error(profRes.error.message);
+
+  const batchNo = String(profRes.data?.batch_no ?? "");
+  const assignedMentorUuid = profRes.data?.assigned_mentor_id ? String(profRes.data.assigned_mentor_id) : null;
+  const assignedMentorName = identity?.mentor?.name ?? session.mentorName ?? "Assigned Mentor";
+
+  const [winRes, appRes, actRes] = await Promise.all([
+    batchNo
+      ? client
+          .from("leap_registration_windows")
+          .select("*")
+          .eq("batch_no", batchNo)
+          .order("opening_at", { ascending: false })
+      : Promise.resolve({ data: [], error: null }),
+    client
+      .from("leap_applications")
+      .select("*")
+      .eq("student_id", studentId)
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    client
+      .from("leap_activity_registrations")
+      .select("activity_id")
+      .eq("student_id", studentId),
+  ]);
+
+  if (winRes.error) throw new Error(winRes.error.message);
+  if (appRes.error) throw new Error(appRes.error.message);
+  if (actRes.error) throw new Error(actRes.error.message);
+
+  const windowRows = (winRes.data ?? []) as Array<Record<string, any>>;
+  const windowIds = windowRows.map((w) => String(w.id));
+
+  let auditByWindow = new Map<string, LeapRegistrationAuditEntry[]>();
+  if (windowIds.length > 0) {
+    const auditRes = await client
+      .from("leap_registration_audit_logs")
+      .select("*")
+      .in("window_id", windowIds)
+      .order("created_at", { ascending: false });
+    if (!auditRes.error) {
+      for (const a of (auditRes.data ?? []) as Array<Record<string, any>>) {
+        const key = String(a.window_id);
+        const list = auditByWindow.get(key) ?? [];
+        list.push({
+          id: String(a.id),
+          windowId: key,
+          action: a.action,
+          actorId: String(a.actor_id ?? "system"),
+          actorRole: a.actor_role,
+          timestamp: String(a.created_at),
+          previousClosingAt: a.previous_closing_at ? String(a.previous_closing_at) : undefined,
+          newClosingAt: a.new_closing_at ? String(a.new_closing_at) : undefined,
+          reason: String(a.reason ?? ""),
+        });
+        auditByWindow.set(key, list);
+      }
+    }
+  }
+
+  const windows: LeapRegistrationWindow[] = windowRows.map((w) => ({
+    id: String(w.id),
+    title: String(w.title),
+    targetType: w.target_type,
+    activityId: w.activity_id ? String(w.activity_id) : undefined,
+    batchNo: String(w.batch_no),
+    openingAt: String(w.opening_at),
+    closingAt: String(w.closing_at),
+    manuallyClosedAt: w.manually_closed_at ? String(w.manually_closed_at) : undefined,
+    manuallyClosedBy: w.manually_closed_by ? String(w.manually_closed_by) : undefined,
+    createdBy: String(w.created_by),
+    createdRole: w.created_role,
+    createdAt: String(w.created_at),
+    reopenedCount: Number(w.reopened_count ?? 0),
+    auditHistory: auditByWindow.get(String(w.id)) ?? [],
+  }));
+
+  let application: LeapStudentApplicationRecord | null = null;
+  if (appRes.data) {
+    const app = appRes.data as Record<string, any>;
+    const [modRes, histRes] = await Promise.all([
+      client
+        .from("leap_application_modification_requests")
+        .select("*")
+        .eq("application_id", String(app.id))
+        .order("request_date", { ascending: false }),
+      client
+        .from("leap_application_history")
+        .select("*")
+        .eq("application_id", String(app.id))
+        .order("created_at", { ascending: false }),
+    ]);
+
+    const modificationRequests: LeapModificationRequest[] = (
+      modRes.error ? [] : ((modRes.data ?? []) as Array<Record<string, any>>)
+    ).map((m) => ({
+      id: String(m.id),
+      applicationId: String(m.application_id),
+      studentRoll: String(app.student_roll),
+      studentName: session.name,
+      requestDate: String(m.request_date),
+      reason: String(m.reason ?? ""),
+      originalValues: (m.original_values ?? {}) as any,
+      requestedChanges: (m.requested_changes ?? {}) as any,
+      allowedFields: (m.allowed_fields ?? []) as LeapEditableField[],
+      decision: m.decision,
+      mentorId: m.decided_by_mentor_id ? String(m.decided_by_mentor_id) : undefined,
+      mentorName: assignedMentorName,
+      decisionDate: m.decision_date ? String(m.decision_date) : undefined,
+      remarks: m.remarks ? String(m.remarks) : undefined,
+    }));
+
+    const history: LeapApplicationHistoryEntry[] = (
+      histRes.error ? [] : ((histRes.data ?? []) as Array<Record<string, any>>)
+    ).map((h) => ({
+      id: String(h.id),
+      timestamp: String(h.created_at),
+      actorId: String(h.actor_id ?? "system"),
+      actorRole: h.actor_role,
+      action: h.action,
+      stateAfter: h.state_after,
+      snapshot: (h.snapshot ?? {}) as any,
+      remarks: h.remarks ? String(h.remarks) : undefined,
+    }));
+
+    application = {
+      id: String(app.id),
+      studentRoll: String(app.student_roll),
+      studentName: session.name,
+      batchNo,
+      windowId: String(app.window_id),
+      enrollmentDecision: app.enrollment_decision,
+      lifecycleState: app.lifecycle_state,
+      isLocked: Boolean(app.is_locked),
+      editableFieldsUnlocked: (app.editable_fields_unlocked ?? []) as LeapEditableField[],
+      fields: {
+        willing: app.willing === "NO" ? "NO" : "YES",
+        mentorId: String(app.mentor_id ?? assignedMentorUuid ?? ""),
+        mentorName: assignedMentorName,
+        leetcodeUrl: String(app.leetcode_url ?? ""),
+        hackerrankUrl: String(app.hackerrank_url ?? ""),
+      },
+      declarationAccepted: Boolean(app.declaration_accepted),
+      submittedAt: app.submitted_at ? String(app.submitted_at) : undefined,
+      reviewedByMentorId: app.reviewed_by ? String(app.reviewed_by) : undefined,
+      reviewedAt: app.reviewed_at ? String(app.reviewed_at) : undefined,
+      mentorRemarks: app.mentor_remarks ? String(app.mentor_remarks) : undefined,
+      modificationRequests,
+      history,
+    };
+  }
+
+  return {
+    windows,
+    application,
+    registeredActivityIds: ((actRes.data ?? []) as Array<Record<string, any>>).map((a) =>
+      String(a.activity_id)
+    ),
+    assignedMentorUuid,
+    assignedMentorName,
+    batchNo,
+  };
+}
+
+export async function submitLiveLeapApplication(params: {
+  windowId: string;
+  willing: "YES" | "NO";
+  mentorId: string;
+  leetcodeUrl: string;
+  hackerrankUrl: string;
+  declaration: boolean;
+}): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("submit_leap_application", {
+    p_window_id: params.windowId,
+    p_willing: params.willing,
+    p_mentor_id: params.mentorId,
+    p_leetcode_url: params.leetcodeUrl,
+    p_hackerrank_url: params.hackerrankUrl,
+    p_declaration: params.declaration,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function requestLiveLeapModification(params: {
+  applicationId: string;
+  reason: string;
+  requestedChanges: Record<string, unknown>;
+  allowedFields: LeapEditableField[];
+}): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("request_leap_modification", {
+    p_application_id: params.applicationId,
+    p_reason: params.reason,
+    p_requested_changes: params.requestedChanges,
+    p_allowed_fields: params.allowedFields,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function fetchLiveAnnouncementsForViewer(): Promise<MentorAnnouncementItem[]> {
+  const client = requireLiveClient();
+  const { data, error } = await client
+    .from("announcements")
+    .select("*")
+    .order("created_at", { ascending: false });
+  if (error) throw new Error(error.message);
+
+  return ((data ?? []) as Array<Record<string, any>>).map((row) => {
+    const depts = Array.isArray(row.target_departments) ? row.target_departments : ["All"];
+    const batches = Array.isArray(row.target_batches) ? row.target_batches : ["All"];
+    const years = Array.isArray(row.target_years) ? row.target_years : ["All"];
+    const sections = Array.isArray(row.target_sections) ? row.target_sections : ["All"];
+    const rolls = Array.isArray(row.recipient_rolls) ? row.recipient_rolls : [];
+    const attachments = Array.isArray(row.attachments) ? row.attachments : [];
+
+    return {
+      id: String(row.id),
+      title: String(row.title ?? ""),
+      body: String(row.body_sanitized ?? ""),
+      type: String(row.category_type ?? "General Notice"),
+      color: String(row.badge_color ?? "#3B82F6"),
+      recipientScope:
+        row.target_role === "Mentors"
+          ? "Mentors Only"
+          : row.target_role === "Students"
+            ? "Students"
+            : "Institutional",
+      attachmentsCount: attachments.length,
+      createdAtLabel: row.created_at
+        ? new Date(String(row.created_at)).toLocaleString()
+        : "",
+      status: row.status === "DRAFT" ? "DRAFT" : "PUBLISHED",
+      priority: row.priority ?? "Normal",
+      targetRole: row.target_role ?? "All",
+      targetDepartment: String(depts[0] ?? "All"),
+      targetBatch: String(batches[0] ?? "All"),
+      targetYear: String(years[0] ?? "All"),
+      targetSection: String(sections[0] ?? "All"),
+      recipientRolls: rolls.map(String),
+      publishAt: row.publish_at ? String(row.publish_at) : undefined,
+      expiresAt: row.expires_at ? String(row.expires_at) : undefined,
+      attachments: attachments.map((att: Record<string, any>, idx: number) => ({
+        id: String(att.id ?? idx),
+        name: String(att.name ?? "Attachment"),
+        type: att.type === "image" ? "image" : "document",
+        previewUrl: String(att.storagePath ?? att.previewUrl ?? ""),
+        sizeBytes: asNumOrNull(att.sizeBytes) ?? undefined,
+        mimeType: att.mimeType ? String(att.mimeType) : undefined,
+      })),
+      authorId: row.author_id ? String(row.author_id) : undefined,
+      authorRole: row.author_role === "mentor" ? "mentor" : "admin",
+      updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    };
+  });
+}

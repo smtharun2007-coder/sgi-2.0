@@ -1,0 +1,348 @@
+import { describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+
+const ROOT = path.resolve(__dirname, "../..");
+
+describe("SGI 2.0 — Frontend Cleanup, Mock Removal & GitHub Readiness", () => {
+  it("contains zero hardcoded 'Preview Only' placeholders or service-role keys in frontend source", () => {
+    const srcDir = path.join(ROOT, "src");
+    const files: string[] = [];
+
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (/\.(ts|tsx)$/.test(entry.name) && !entry.name.endsWith(".test.ts")) {
+          files.push(full);
+        }
+      }
+    };
+    walk(srcDir);
+
+    const previewOnlyHits: string[] = [];
+    const secretHits: string[] = [];
+
+    for (const file of files) {
+      const content = fs.readFileSync(file, "utf8");
+      if (file.includes(`${path.sep}features${path.sep}`) && content.includes("Preview Only")) {
+        previewOnlyHits.push(path.relative(ROOT, file));
+      }
+      if (
+        content.includes("SUPABASE_SERVICE_ROLE_KEY") ||
+        content.includes("sb_secret_") ||
+        content.includes("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9")
+      ) {
+        secretHits.push(path.relative(ROOT, file));
+      }
+    }
+
+    expect(previewOnlyHits).toEqual([]);
+    expect(secretHits).toEqual([]);
+  });
+
+  it("wires live Supabase services across Student, Mentor, Admin, and Signup portals", () => {
+    const expectedContracts: Array<{ file: string; tokens: string[] }> = [
+      {
+        file: "src/features/auth/SignupPage.tsx",
+        tokens: ["submitLiveStudentRegistration", "checkLiveStudentRegistrationStatus"],
+      },
+      {
+        file: "src/features/student/dashboard/StudentDashboardPage.tsx",
+        tokens: ["fetchStudentDashboardSummary", "fetchLiveStudentDashboardExtras"],
+      },
+      {
+        file: "src/features/student/academics/AcademicsPage.tsx",
+        tokens: ["fetchLiveStudentAcademicsOverview", "registerSemester"],
+      },
+      {
+        file: "src/features/student/sgi-growth/SgiGrowthPage.tsx",
+        tokens: ["fetchLiveStudentSgiGrowth"],
+      },
+      {
+        file: "src/features/student/reports/ReportsPage.tsx",
+        tokens: ["fetchLiveStudentAcademicsOverview", "fetchLiveStudentAttendanceBundle"],
+      },
+      {
+        file: "src/features/student/calendar/CalendarPage.tsx",
+        tokens: ["fetchLiveAnnouncementsForViewer", "fetchLiveStudentLeapBundle"],
+      },
+      {
+        file: "src/features/student/attendance/AttendancePage.tsx",
+        tokens: ["fetchLiveStudentAttendanceBundle", "submitLiveOdRequest", "resolveLiveAttachmentSignedUrl"],
+      },
+      {
+        file: "src/features/student/achievements/AchievementsCodingPage.tsx",
+        tokens: ["fetchLiveStudentCodingBundle", "triggerLiveCodingProfileSync", "submitLiveCodingManualClaim"],
+      },
+      {
+        file: "src/features/student/achievements/SapStudentSection.tsx",
+        tokens: ["fetchLiveStudentSapBundle"],
+      },
+      {
+        file: "src/features/student/placement/LeapPlacementPage.tsx",
+        tokens: ["fetchLiveStudentLeapBundle", "submitLiveLeapApplication", "requestLiveLeapModification"],
+      },
+      {
+        file: "src/features/student/notifications/NotificationsPage.tsx",
+        tokens: ["fetchLiveAnnouncementsForViewer", "fetchLiveMonthlyReportsForRole"],
+      },
+      {
+        file: "src/features/mentor/dashboard/MentorDashboardPage.tsx",
+        tokens: ["fetchLiveMentorDashboardBundle"],
+      },
+      {
+        file: "src/features/mentor/approvals/MentorApprovalsPage.tsx",
+        tokens: ["fetchLiveStudentRegistrations", "reviewLiveStudentRegistration"],
+      },
+      {
+        file: "src/features/mentor/attendance/MentorAttendancePage.tsx",
+        tokens: ["fetchLiveRoleAttendanceBundle", "markLiveAttendanceSessionRpc", "decideLiveOdRequest"],
+      },
+      {
+        file: "src/features/mentor/coding/MentorCodingProfilesPage.tsx",
+        tokens: ["fetchLiveRoleCodingBundle", "decideLiveCodingManualClaim"],
+      },
+      {
+        file: "src/features/mentor/leap/MentorLeapPage.tsx",
+        tokens: ["fetchLiveRoleLeapBundle", "createLiveLeapWindowRpc", "decideLiveLeapEnrollmentRpc"],
+      },
+      {
+        file: "src/features/mentor/profile/MentorProfileSupportPage.tsx",
+        tokens: ["fetchLiveOwnProfileDetails", "updateLiveOwnProfileFields"],
+      },
+      {
+        file: "src/features/admin/dashboard/AdminDashboardPage.tsx",
+        tokens: ["get_admin_dashboard_summary", "fetchLiveAdminInstitutionalBundle"],
+      },
+      {
+        file: "src/features/admin/reports/AdminReportsPage.tsx",
+        tokens: ["fetchLiveAdminInstitutionalBundle"],
+      },
+      {
+        file: "src/features/admin/attendance/AdminAttendancePage.tsx",
+        tokens: ["fetchLiveRoleAttendanceBundle", "decideLiveOdRequest"],
+      },
+      {
+        file: "src/features/admin/coding/AdminCodingProfilesPage.tsx",
+        tokens: ["fetchLiveRoleCodingBundle", "triggerLiveAdminCodingSync"],
+      },
+      {
+        file: "src/features/admin/users/AdminUsersPage.tsx",
+        tokens: ["fetchLiveStudentRegistrations", "reviewLiveStudentRegistration"],
+      },
+      {
+        file: "src/features/shared/AnnouncementManager.tsx",
+        tokens: ["fetchLiveAnnouncementsForViewer", "PUBLISH_ANNOUNCEMENT_NOTIFICATIONS"],
+      },
+    ];
+
+    for (const item of expectedContracts) {
+      const content = fs.readFileSync(path.join(ROOT, item.file), "utf8");
+      for (const tok of item.tokens) {
+        expect(content, `${item.file} missing ${tok}`).toContain(tok);
+      }
+    }
+  });
+
+  it("renders honest empty states with zero mock student leakage in authenticated live mode", async () => {
+    vi.resetModules();
+    vi.doMock("@/context/MockAuthContext", () => ({
+      useMockAuth: () => ({
+        session: {
+          userId: "live-stu-uuid",
+          role: "student",
+          authMode: "supabase",
+          identifier: "99LIVE001",
+          name: "Live Verified Student",
+          email: "live@institution.edu",
+          department: "Computer Science & Engineering",
+          batch: "2026-2030",
+        },
+        loading: false,
+        previewAuthEnabled: false,
+        updateSessionProfile: vi.fn(),
+        changePassword: vi.fn(),
+        signOutMock: vi.fn(),
+      }),
+    }));
+    vi.doMock("@/context/NotificationContext", () => ({
+      useNotifications: () => ({
+        items: [],
+        totalCount: 0,
+        unreadCount: 0,
+        hasMore: false,
+        loading: false,
+        loadingMore: false,
+        error: null,
+        actionError: null,
+        realtimeStatus: "SUBSCRIBED",
+        isLiveBackendActive: true,
+        preferences: {
+          pushEnabled: false,
+          websiteSoundEnabled: false,
+          pushCategories: {},
+        },
+        preferencesLoading: false,
+        preferencesSaving: false,
+        preferencesError: null,
+        refresh: vi.fn(),
+        loadMore: vi.fn(),
+        markRead: vi.fn(),
+        markAllRead: vi.fn(),
+        savePreferences: vi.fn(),
+        clearActionError: vi.fn(),
+        resolveTargetPath: () => "/notifications",
+        pushSupport: { supported: false, reason: "Test" },
+        pushDevices: [],
+        pushDevicesLoading: false,
+        pushActionBusy: false,
+        pushError: null,
+        pushStatusMessage: null,
+        currentDeviceRegistered: false,
+        currentDeviceSubscriptionId: null,
+        refreshPushDevices: vi.fn(),
+        enableThisDevicePush: vi.fn(),
+        disableThisDevicePush: vi.fn(),
+        deactivateDeviceSubscription: vi.fn(),
+      }),
+    }));
+    vi.doMock("@/hooks/usePortalQuery", () => ({
+      usePortalQuery: () => ({
+        data: null,
+        loading: false,
+        error: null,
+        reload: vi.fn(),
+      }),
+    }));
+    vi.doMock("@/lib/supabase", () => ({
+      isPreviewAuthEnabled: () => false,
+      isSupabaseConfigured: () => true,
+      getSupabaseClient: () => null,
+      checkSupabaseConnectivity: async () => ({
+        configured: true,
+        reachable: true,
+        message: "OK",
+      }),
+    }));
+
+    const { ThemeProvider } = await import("@/context/ThemeContext");
+    const { SgiGrowthPage } = await import("@/features/student/sgi-growth/SgiGrowthPage");
+    const { CalendarPage } = await import("@/features/student/calendar/CalendarPage");
+    const { AttendancePage } = await import("@/features/student/attendance/AttendancePage");
+
+    const renderPage = (el: React.ReactElement) =>
+      renderToStaticMarkup(
+        React.createElement(
+          ThemeProvider,
+          null,
+          React.createElement(MemoryRouter, null, el)
+        )
+      );
+
+    for (const PageComponent of [SgiGrowthPage, CalendarPage, AttendancePage]) {
+      const html = renderPage(React.createElement(PageComponent));
+      expect(html).not.toContain("22CSE048");
+      expect(html).not.toContain("Dr. Rajeshwari");
+      expect(html).not.toContain("MTR-CSE-014");
+      expect(html).not.toContain("Mock Placement Drive");
+    }
+
+    vi.resetModules();
+  }, 15000);
+
+  it("ensures GitHub readiness files (.gitignore and README.md) protect local secrets and temp CLI metadata", () => {
+    const gitignore = fs.readFileSync(path.join(ROOT, ".gitignore"), "utf8");
+    expect(gitignore).toContain(".env");
+    expect(gitignore).toContain(".env.*");
+    expect(gitignore).toContain("*.local");
+    expect(gitignore).toContain("supabase/.temp/");
+    expect(gitignore).toContain("sgi-local-migrations.zip");
+
+    const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+    expect(readme).toContain("VITE_SUPABASE_URL");
+    expect(readme).toContain("VITE_SUPABASE_PUBLISHABLE_KEY");
+    expect(readme).not.toContain("bvfpgystfrrpivjishza"); // Keep README generic/template-safe unless documented elsewhere
+  });
+
+  it("removes Sample login buttons, Development Preview divider, and Preview signup labels from LoginPage and MockAuthContext", async () => {
+    const loginSrc = fs.readFileSync(path.join(ROOT, "src/features/auth/LoginPage.tsx"), "utf8");
+    const mockAuthSrc = fs.readFileSync(path.join(ROOT, "src/context/MockAuthContext.tsx"), "utf8");
+    const signupSrc = fs.readFileSync(path.join(ROOT, "src/features/auth/SignupPage.tsx"), "utf8");
+
+    for (const forbidden of [
+      "Sample Student",
+      "Sample Mentor",
+      "Sample Admin",
+      "Development Preview",
+      "handleDemoRole",
+      "signInDemoStudent",
+      "signInDemoMentor",
+      "signInDemoAdmin",
+      "Account (Preview)",
+    ]) {
+      expect(loginSrc).not.toContain(forbidden);
+      expect(mockAuthSrc).not.toContain(forbidden);
+      expect(signupSrc).not.toContain(forbidden);
+    }
+
+    expect(loginSrc).toContain("Create Student Account");
+    expect(loginSrc).toContain('to="/signup"');
+    expect(signupSrc).toContain("submitLiveStudentRegistration");
+
+    vi.resetModules();
+    vi.doMock("@/context/MockAuthContext", () => ({
+      AuthBrokerError: class AuthBrokerError extends Error {
+        challengeRequired = false;
+      },
+      useMockAuth: () => ({
+        session: null,
+        authLoading: false,
+        previewAuthEnabled: false,
+        signInWithCredentials: vi.fn(),
+        signInMock: vi.fn(),
+        updateSessionProfile: vi.fn(),
+        changePassword: vi.fn(),
+        signOutMock: vi.fn(),
+      }),
+    }));
+
+    const { ThemeProvider } = await import("@/context/ThemeContext");
+    const { LoginPage } = await import("@/features/auth/LoginPage");
+
+    const studentHtml = renderToStaticMarkup(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(MemoryRouter, null, React.createElement(LoginPage, { defaultRole: "student" }))
+      )
+    );
+    expect(studentHtml).toContain("Sign in as Student");
+    expect(studentHtml).toContain("Forgot password?");
+    expect(studentHtml).toContain("Keep me signed in");
+    expect(studentHtml).toContain("Create Student Account");
+    expect(studentHtml).toContain('href="/signup"');
+    expect(studentHtml).not.toContain("Sample Student");
+    expect(studentHtml).not.toContain("Sample Mentor");
+    expect(studentHtml).not.toContain("Sample Admin");
+    expect(studentHtml).not.toContain("Development Preview");
+    expect(studentHtml).not.toContain("(Preview)");
+
+    const mentorHtml = renderToStaticMarkup(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(MemoryRouter, null, React.createElement(LoginPage, { defaultRole: "mentor" }))
+      )
+    );
+    expect(mentorHtml).toContain("Sign in as Mentor");
+    expect(mentorHtml).not.toContain("Sample Mentor");
+    expect(mentorHtml).not.toContain("Create Mentor Account");
+
+    vi.resetModules();
+  });
+});
