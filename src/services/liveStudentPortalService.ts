@@ -5,7 +5,10 @@ import { computeStudentSapSemesterSummary } from "@/domain/sapRules";
 import {
   getSgiGradeLabel,
 } from "@/domain/sgiRules";
-import { fetchLiveStudentAndMentorIdentity } from "@/services/profileMediaService";
+import {
+  fetchLiveStudentAndMentorIdentity,
+  resolveActiveBatchSemester,
+} from "@/services/profileMediaService";
 import {
   mapHistoricalAcademicSnapshots,
   resolveAcademicResultState,
@@ -574,11 +577,17 @@ export async function fetchLiveStudentAttendanceBundle(
 
   const { data: prof } = await client
     .from("profiles")
-    .select("batch_no, current_semester")
+    .select("batch_no, department, current_semester")
     .eq("id", studentId)
     .maybeSingle();
   const batchNo = String(prof?.batch_no ?? "");
-  const semesterNo = Number(prof?.current_semester ?? 5);
+  const activeBatchSem = await resolveActiveBatchSemester(client, {
+    batchNo,
+    department: prof?.department ? String(prof.department) : null,
+    fallbackSemester: Number(prof?.current_semester ?? 5),
+    fallbackAcademicYear: "",
+  });
+  const semesterNo = activeBatchSem.semesterNo;
 
   const [sessRes, recRes, subjRes, odRes, repRes] = await Promise.all([
     batchNo
@@ -1196,6 +1205,7 @@ export async function fetchLiveStudentLeapBundle(
   assignedMentorUuid: string | null;
   assignedMentorName: string;
   batchNo: string;
+  leapTier: string | null;
   modulesAvailable: boolean;
   programmes: LeapProgramme[];
   sessions: LeapTrainingSessionItem[];
@@ -1499,6 +1509,7 @@ export async function fetchLiveStudentLeapBundle(
     assignedMentorUuid,
     assignedMentorName,
     batchNo,
+    leapTier: identity?.student?.leapTier?.trim() ? identity.student.leapTier.trim() : null,
     modulesAvailable,
     programmes,
     sessions,

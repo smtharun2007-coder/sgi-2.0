@@ -45,11 +45,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
+import { updateSemesterStatusInDb } from "@/services/adminSupabaseService";
 import {
   decideLiveOdRequest,
   fetchLiveRoleAttendanceBundle,
 } from "@/services/liveRolePortalService";
 import { resolveLiveAttachmentSignedUrl } from "@/services/liveStudentPortalService";
+import type { InstitutionalSemesterConfig } from "@/types/admin";
 import { MarkStatusBadge, SessionStatusBadge } from "@/features/shared/AttendanceWidgets";
 import {
   canMutatePreviewModule,
@@ -131,6 +133,11 @@ export function AdminAttendancePage() {
   const [semReopenTarget, setSemReopenTarget] =
     React.useState<BatchSemesterLifecycleRow | null>(null);
   const [semReopenReason, setSemReopenReason] = React.useState("");
+  const [liveSemModal, setLiveSemModal] = React.useState<{
+    sem: InstitutionalSemesterConfig;
+    nextStatus: InstitutionalSemesterConfig["status"];
+  } | null>(null);
+  const [liveSemReason, setLiveSemReason] = React.useState("");
 
   // Session Lock / Reopen modal
   const [sessionLockTarget, setSessionLockTarget] = React.useState<{
@@ -463,9 +470,34 @@ export function AdminAttendancePage() {
 
     const liveSessions = liveBundle?.sessions ?? [];
     const liveBatches = liveBundle?.batches ?? [];
+    const liveSemesters = liveBundle?.semesters ?? [];
     const liveOds = liveBundle?.odRequests ?? [];
     const liveStudents = liveBundle?.students ?? [];
     const pendingOds = liveOds.filter((o) => o.status === "PENDING");
+
+    const handleLiveSemStatusConfirm = async () => {
+      if (!liveSemModal) return;
+      if (liveSemReason.trim().length < 3) {
+        showToast("Provide an audit reason (minimum 3 characters).", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        const updated = await updateSemesterStatusInDb(
+          liveSemModal.sem,
+          liveSemModal.nextStatus,
+          liveSemReason.trim()
+        );
+        setLiveSemModal(null);
+        setLiveSemReason("");
+        await reloadLive();
+        showToast(`Semester ${updated.semesterNo} (${updated.batchNo}) marked ${updated.status} manually.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to update semester status.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
 
     const handleLiveOdDecision = async (odId: string, decision: "APPROVED" | "REJECTED") => {
       const rem = (liveOdRemarks[odId] ?? "").trim();
@@ -536,6 +568,7 @@ export function AdminAttendancePage() {
             <TabsList className="flex-wrap">
               <TabsTrigger value="sessions">Marked Sessions ({liveSessions.length})</TabsTrigger>
               <TabsTrigger value="od">OD Queue ({pendingOds.length} pending)</TabsTrigger>
+              <TabsTrigger value="semesters">Semesters &amp; Manual Close ({liveSemesters.length})</TabsTrigger>
               <TabsTrigger value="batches">Configured Batches ({liveBatches.length})</TabsTrigger>
             </TabsList>
 
@@ -619,6 +652,115 @@ export function AdminAttendancePage() {
               )}
             </TabsContent>
 
+            <TabsContent value="semesters" className="mt-4">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-base">
+                    Manual Semester Lifecycle Controls ({liveSemesters.length})
+                  </CardTitle>
+                  <p className="text-[11px] text-muted-foreground">
+                    Tentative end dates are informational only — semesters stay OPEN until Admin manually closes or locks them. Opening a semester sets it as that batch&apos;s active displayed semester.
+                  </p>
+                </CardHeader>
+                <CardContent className="pt-2">
+                  {liveSemesters.length === 0 ? (
+                    <EmptyState
+                      title="No semesters provisioned"
+                      description="Provision semesters under Admin Academics & Rules to manage manual open/close lifecycle here."
+                    />
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Academic Year</TableHead>
+                          <TableHead>Batch &amp; Semester</TableHead>
+                          <TableHead>Start → Tentative End</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="text-right">Manual Actions</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {liveSemesters.map((s) => (
+                          <TableRow key={s.id}>
+                            <TableCell className="text-xs">{s.academicYearLabel}</TableCell>
+                            <TableCell className="font-mono text-xs font-semibold">
+                              {s.batchNo} · Sem {s.semesterNo} ({s.department})
+                            </TableCell>
+                            <TableCell className="font-mono text-[11px] text-muted-foreground">
+                              {s.startDate} → {s.endDate} (Tentative)
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                variant={
+                                  s.status === "OPEN"
+                                    ? "success"
+                                    : s.status === "CLOSED"
+                                      ? "secondary"
+                                      : "destructive"
+                                }
+                                className="text-[10px]"
+                              >
+                                {s.status}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="space-x-1 text-right">
+                              {s.status !== "OPEN" && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={liveBusy}
+                                  className="h-7 gap-1 px-2 text-xs"
+                                  onClick={() => {
+                                    setLiveSemReason("");
+                                    setLiveSemModal({ sem: s, nextStatus: "OPEN" });
+                                  }}
+                                >
+                                  <LockOpen className="h-3 w-3" />
+                                  Open / Reopen
+                                </Button>
+                              )}
+                              {s.status === "OPEN" && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  disabled={liveBusy}
+                                  className="h-7 px-2 text-xs"
+                                  onClick={() => {
+                                    setLiveSemReason("");
+                                    setLiveSemModal({ sem: s, nextStatus: "CLOSED" });
+                                  }}
+                                >
+                                  Close Semester
+                                </Button>
+                              )}
+                              {s.status !== "LOCKED" && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={liveBusy}
+                                  className="h-7 gap-1 px-2 text-xs"
+                                  onClick={() => {
+                                    setLiveSemReason("");
+                                    setLiveSemModal({ sem: s, nextStatus: "LOCKED" });
+                                  }}
+                                >
+                                  <Lock className="h-3 w-3" />
+                                  Lock
+                                </Button>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
             <TabsContent value="batches" className="mt-4">
               {liveBatches.length === 0 ? (
                 <EmptyState title="No batches configured" description="Batches created under Admin Users will appear here." />
@@ -653,6 +795,46 @@ export function AdminAttendancePage() {
             </TabsContent>
           </Tabs>
           <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+          <Dialog
+            open={Boolean(liveSemModal)}
+            onOpenChange={(open) => !open && setLiveSemModal(null)}
+            title={
+              liveSemModal
+                ? `Confirm Manual Semester ${liveSemModal.nextStatus}`
+                : "Update Semester"
+            }
+            footer={
+              <>
+                <Button type="button" variant="outline" size="sm" disabled={liveBusy} onClick={() => setLiveSemModal(null)}>
+                  Cancel
+                </Button>
+                <Button type="button" size="sm" disabled={liveBusy} onClick={() => void handleLiveSemStatusConfirm()}>
+                  {liveBusy ? "Updating..." : "Confirm Change"}
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-3 text-xs">
+              <p className="text-muted-foreground">
+                Change <strong className="font-mono text-foreground">{liveSemModal?.sem.batchNo} Sem {liveSemModal?.sem.semesterNo}</strong> from {liveSemModal?.sem.status} to{" "}
+                <strong className="text-foreground">{liveSemModal?.nextStatus}</strong>.
+              </p>
+              <p className="rounded-lg border border-border bg-muted/30 px-2.5 py-2 text-[11px] text-muted-foreground">
+                Tentative End Date: <strong className="font-mono text-foreground">{liveSemModal?.sem.endDate}</strong>. Manual closure takes effect immediately without waiting for the tentative end date.
+              </p>
+              <div className="space-y-1">
+                <Label htmlFor="live-sem-reason" className="text-xs">
+                  Mandatory Governance Reason *
+                </Label>
+                <Input
+                  id="live-sem-reason"
+                  value={liveSemReason}
+                  onChange={(e) => setLiveSemReason(e.target.value)}
+                  placeholder="e.g. Semester completed after end-sem exams..."
+                />
+              </div>
+            </div>
+          </Dialog>
         </div>
       </AppShell>
     );

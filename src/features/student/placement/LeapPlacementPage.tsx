@@ -403,13 +403,19 @@ export function LeapPlacementPage() {
             <KpiCard
               label="Enrollment Decision"
               value={liveApp?.enrollmentDecision ?? "PENDING"}
-              subtext={liveApp?.submittedAt ? `Submitted ${new Date(liveApp.submittedAt).toLocaleDateString()}` : "Not submitted yet"}
+              subtext={
+                liveLeapBundle?.leapTier
+                  ? `PACC Tier: ${liveLeapBundle.leapTier}`
+                  : liveApp?.submittedAt
+                    ? `Submitted ${new Date(liveApp.submittedAt).toLocaleDateString()}`
+                    : "Not submitted yet"
+              }
               icon={Award}
             />
             <KpiCard
-              label="Lifecycle State"
-              value={liveApp?.lifecycleState ?? "DRAFT"}
-              subtext={liveApp?.isLocked ? "Locked under governance rules" : "Editable while open"}
+              label="PACC Tier &amp; Lifecycle"
+              value={liveLeapBundle?.leapTier ?? "UNASSIGNED"}
+              subtext={`${liveApp?.lifecycleState ?? "DRAFT"}${liveApp?.isLocked ? " · Locked" : ""}`}
               icon={Lock}
             />
             <KpiCard

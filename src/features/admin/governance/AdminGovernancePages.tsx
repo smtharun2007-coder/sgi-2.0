@@ -3,6 +3,7 @@ import {
   Award,
   CalendarClock,
   CheckCircle2,
+  Eye,
   History,
   RotateCcw,
   XCircle,
@@ -29,12 +30,14 @@ import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
+  assignLiveLeapPaccTierRpc,
   closeLiveLeapWindowRpc,
   createLiveLeapWindowRpc,
   decideLiveLeapEnrollmentRpc,
   decideLiveLeapModificationRpc,
   fetchLiveRoleLeapBundle,
   reopenLiveLeapWindowRpc,
+  type LeapPaccTier,
 } from "@/services/liveRolePortalService";
 import { computeRegistrationWindowStatus } from "@/domain/leapRules";
 import {
@@ -134,6 +137,7 @@ export function AdminLeapPage() {
     decision: "APPROVED" | "REJECTED";
   } | null>(null);
   const [modRemarks, setModRemarks] = React.useState("");
+  const [liveDrillStudentId, setLiveDrillStudentId] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<{ text: string; tone: "ok" | "err" } | null>(null);
 
   const showToast = (text: string, tone: "ok" | "err" = "ok") => {
@@ -237,6 +241,16 @@ export function AdminLeapPage() {
     const liveWindows = liveLeapBundle?.windows ?? [];
     const liveApps = liveLeapBundle?.applications ?? [];
     const liveBatches = liveLeapBundle?.batches ?? [];
+    const liveCohortStudents = liveLeapBundle?.cohortStudents ?? [];
+    const livePaccAvailable = liveLeapBundle?.paccAvailable ?? true;
+    const liveDrillStudent =
+      liveCohortStudents.find((s) => s.id === liveDrillStudentId) ?? null;
+    const liveTiers = [
+      { tier: "ELITE", count: liveCohortStudents.filter((s) => s.leapTier === "ELITE").length },
+      { tier: "SUPER", count: liveCohortStudents.filter((s) => s.leapTier === "SUPER").length },
+      { tier: "ADVANCE", count: liveCohortStudents.filter((s) => s.leapTier === "ADVANCE").length },
+      { tier: "UNASSIGNED", count: liveCohortStudents.filter((s) => !s.leapTier).length },
+    ];
     const pendingLiveMods = liveApps.flatMap((a) =>
       a.modificationRequests
         .filter((m) => m.decision === "PENDING")
@@ -582,6 +596,171 @@ export function AdminLeapPage() {
               </CardContent>
             </Card>
           )}
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">
+                PACC Tier Allocation &amp; LEAP Student Details ({liveCohortStudents.length})
+              </CardTitle>
+              <div className="grid grid-cols-2 gap-2 pt-2 sm:grid-cols-4">
+                {liveTiers.map((t) => (
+                  <div key={t.tier} className="rounded-lg border border-border/80 bg-muted/20 px-3 py-2 text-xs">
+                    <div className="text-[10px] font-semibold text-muted-foreground">{t.tier}</div>
+                    <div className="font-mono text-lg font-bold text-foreground">{t.count}</div>
+                  </div>
+                ))}
+              </div>
+            </CardHeader>
+            <CardContent className="px-0 pb-2 text-xs">
+              {liveCohortStudents.length === 0 ? (
+                <div className="px-6 py-4">
+                  <EmptyState
+                    title="No active students found"
+                    description="Student PACC tier allocation and LEAP details will appear here once student profiles exist."
+                  />
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Roll No</TableHead>
+                      <TableHead>Student &amp; Batch</TableHead>
+                      <TableHead>SGI / CGPA</TableHead>
+                      <TableHead className="text-center">PACC Tier</TableHead>
+                      <TableHead className="text-right">Details</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {liveCohortStudents.map((st) => (
+                      <TableRow key={st.id}>
+                        <TableCell className="font-mono text-xs font-semibold">{st.rollNo}</TableCell>
+                        <TableCell className="text-xs">
+                          <div className="font-medium text-foreground">{st.name}</div>
+                          <div className="font-mono text-[10px] text-muted-foreground">
+                            Batch {st.batchNo} · {st.department} · Sem {st.currentSemester}
+                          </div>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">
+                          SGI {st.latestSgi !== null ? st.latestSgi.toFixed(2) : "—"} · CGPA{" "}
+                          {st.latestCgpa !== null ? st.latestCgpa.toFixed(2) : "—"}
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <select
+                            aria-label={`Admin assign PACC tier for ${st.name}`}
+                            disabled={liveBusy || !livePaccAvailable}
+                            value={st.leapTier ?? ""}
+                            onChange={async (e) => {
+                              const nextTier = (e.target.value || null) as LeapPaccTier | null;
+                              setLiveBusy(true);
+                              try {
+                                await assignLiveLeapPaccTierRpc(st.id, nextTier, "Updated by Admin");
+                                await reloadLiveLeap();
+                                showToast(
+                                  nextTier
+                                    ? `Assigned PACC tier ${nextTier} to ${st.rollNo}.`
+                                    : `Cleared PACC tier for ${st.rollNo}.`
+                                );
+                              } catch (err) {
+                                showToast(
+                                  err instanceof Error ? err.message : "Failed to update PACC tier.",
+                                  "err"
+                                );
+                              } finally {
+                                setLiveBusy(false);
+                              }
+                            }}
+                            className="h-8 rounded-md border border-input bg-card px-2 font-mono text-xs"
+                          >
+                            <option value="">Unassigned</option>
+                            <option value="ELITE">ELITE</option>
+                            <option value="SUPER">SUPER</option>
+                            <option value="ADVANCE">ADVANCE</option>
+                          </select>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 gap-1 text-[11px]"
+                            onClick={() => setLiveDrillStudentId(st.id)}
+                          >
+                            <Eye className="h-3 w-3" />
+                            View Details
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+
+          <Dialog
+            open={Boolean(liveDrillStudent)}
+            onOpenChange={(o) => !o && setLiveDrillStudentId(null)}
+            maxWidthClass="max-w-lg"
+            title={
+              liveDrillStudent
+                ? `${liveDrillStudent.name} (${liveDrillStudent.rollNo}) — LEAP Student Details`
+                : "LEAP Student Details"
+            }
+            footer={
+              <Button type="button" size="sm" onClick={() => setLiveDrillStudentId(null)}>
+                Close
+              </Button>
+            }
+          >
+            {liveDrillStudent && (() => {
+              const stuApp = liveApps.find(
+                (a) => a.studentRoll.toUpperCase() === liveDrillStudent.rollNo.toUpperCase()
+              );
+              return (
+                <div className="space-y-3 text-xs">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="rounded-lg border border-border bg-muted/20 p-2 text-center">
+                      <div className="text-muted-foreground">SGI</div>
+                      <div className="font-mono font-bold text-primary">
+                        {liveDrillStudent.latestSgi !== null ? liveDrillStudent.latestSgi.toFixed(2) : "—"}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-border bg-muted/20 p-2 text-center">
+                      <div className="text-muted-foreground">CGPA</div>
+                      <div className="font-mono font-bold">
+                        {liveDrillStudent.latestCgpa !== null ? liveDrillStudent.latestCgpa.toFixed(2) : "—"}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-border bg-muted/20 p-2 text-center">
+                      <div className="text-muted-foreground">PACC Tier</div>
+                      <div className="font-mono font-bold text-primary">
+                        {liveDrillStudent.leapTier ?? "Unassigned"}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-border p-3 space-y-1">
+                    <div className="font-semibold">
+                      {liveDrillStudent.department} · Batch {liveDrillStudent.batchNo} · Sem {liveDrillStudent.currentSemester}
+                    </div>
+                    <div className="text-muted-foreground">{liveDrillStudent.email || "Email unavailable"}</div>
+                    <div className="text-muted-foreground">
+                      LEAP Enrollment: <strong className="text-foreground">{stuApp?.enrollmentDecision ?? "NOT SUBMITTED"}</strong>
+                    </div>
+                    {stuApp?.fields.leetcodeUrl && (
+                      <div className="truncate font-mono text-[11px] text-primary">
+                        LeetCode: {stuApp.fields.leetcodeUrl}
+                      </div>
+                    )}
+                    {stuApp?.fields.hackerrankUrl && (
+                      <div className="truncate font-mono text-[11px] text-primary">
+                        HackerRank: {stuApp.fields.hackerrankUrl}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </Dialog>
         </div>
       </AppShell>
     );

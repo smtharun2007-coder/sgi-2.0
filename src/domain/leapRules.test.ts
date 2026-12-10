@@ -654,3 +654,207 @@ describe("LEAP Programme-Session Grouping & Calendar /leap Routing", () => {
     expect(mentorCalSrc).not.toMatch(/map\(\(dayNum\)[\s\S]*useEffect/i);
   });
 });
+
+describe("Migration 0024 — Active Batch Semester, LEAP Notifications, PACC Allocation & Manual Semester Close", () => {
+  it("enforces Migration 0024 SQL security, PACC tier RPC, LEAP notifications, and batch OPEN semester sync", () => {
+    const sql0024 = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        "supabase/migrations/202612060024_active_semester_leap_notifications_and_pacc.sql"
+      ),
+      "utf8"
+    );
+
+    expect(sql0024).toContain("ADD COLUMN IF NOT EXISTS leap_tier text");
+    expect(sql0024).toContain("IN ('ELITE', 'SUPER', 'ADVANCE')");
+    expect(sql0024).toContain("CREATE OR REPLACE FUNCTION public.assign_leap_pacc_tier");
+    expect(sql0024).toContain("v_stu.assigned_mentor_id IS DISTINCT FROM v_uid");
+    expect(sql0024).toContain("LEAP_PACC_TIER_ASSIGNED");
+    expect(sql0024).toContain("GRANT EXECUTE ON FUNCTION public.assign_leap_pacc_tier(uuid, text, text)");
+
+    expect(sql0024).toContain("CREATE OR REPLACE FUNCTION public.tg_semesters_sync_batch_active");
+    expect(sql0024).toContain("CREATE TRIGGER trg_semesters_sync_batch_active");
+
+    expect(sql0024).toContain("REVOKE ALL ON FUNCTION public.notify_leap_batch_students");
+    expect(sql0024).toContain("'LEAP Updates'");
+    expect(sql0024).toContain("'/leap'");
+    expect(sql0024).toContain("perform public.notify_leap_batch_students".toLowerCase().replace("perform", "PERFORM"));
+    expect(sql0024).toContain("set_config('sgi.bypass_app_lock_rpc', 'false', true)");
+  });
+
+  it("resolves student active semester from batch OPEN rows in public.semesters", async () => {
+    const { pickActiveBatchSemesterRow } = await import("@/services/profileMediaService");
+
+    const rows = [
+      { batch_no: "11TCS20", department: "CSE", semester_no: 4, academic_year_label: "2025 – 2026", status: "CLOSED" },
+      { batch_no: "11TCS20", department: "CSE", semester_no: 5, academic_year_label: "2026 – 2027", status: "OPEN" },
+      { batch_no: "11TCS20", department: "ECE", semester_no: 6, academic_year_label: "2026 – 2027", status: "OPEN" },
+      { batch_no: "22CSE", department: "CSE", semester_no: 3, academic_year_label: "2026 – 2027", status: "OPEN" },
+    ];
+
+    expect(pickActiveBatchSemesterRow(rows, "11tcs20", "CSE")).toEqual({
+      semesterNo: 5,
+      academicYearLabel: "2026 – 2027",
+    });
+    expect(pickActiveBatchSemesterRow(rows, "22CSE", "CSE")).toEqual({
+      semesterNo: 3,
+      academicYearLabel: "2026 – 2027",
+    });
+    expect(pickActiveBatchSemesterRow(rows, "UNKNOWN", "CSE")).toBeNull();
+  });
+
+  it("allows Admin to close a semester manually even when tentative endDate is still in the future", async () => {
+    const academicsPageSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/admin/academics/AdminAcademicsPage.tsx"),
+      "utf8"
+    );
+    const attendancePageSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/admin/attendance/AdminAttendancePage.tsx"),
+      "utf8"
+    );
+    expect(academicsPageSrc).toContain("Tentative End Date");
+    expect(attendancePageSrc).toContain("Manual Semester Lifecycle Controls");
+    expect(attendancePageSrc).toContain("Close Semester");
+  });
+
+  it("loads live student SGI, CGPA, coding links & PACC tier, assigns tier via RPC, and degrades cleanly if 0024 is pending", async () => {
+    vi.resetModules();
+    const rpcCalls: Array<{ fn: string; params?: Record<string, unknown> }> = [];
+    let simulatePending0024 = false;
+
+    const fakeTables: Record<string, any[]> = {
+      profiles: [
+        {
+          id: "stu-1",
+          roll_no: "25CSR000",
+          identifier: "25CSR000",
+          name: "Student One",
+          email: "stu1@edu.test",
+          department: "CSE",
+          section: "A",
+          class_section: "CSE-A",
+          batch_no: "11TCS20",
+          current_semester: 5,
+          leap_tier: "SUPER",
+        },
+      ],
+      student_academics: [
+        {
+          student_id: "stu-1",
+          semester_no: 5,
+          cgpa: 8.75,
+          attendance_pct: 91.2,
+          final_sgi: 8.64,
+          sgi_grade: "A+",
+          approval_status: "VERIFIED",
+          projects_approval_status: "APPROVED",
+          is_current: true,
+          invalidated_at: null,
+        },
+      ],
+      coding_profiles: [
+        {
+          student_id: "stu-1",
+          platform: "LeetCode",
+          profile_url: "https://leetcode.com/u/stu1",
+          sync_status: "Synced",
+        },
+      ],
+      batches: [{ batch_no: "11TCS20" }],
+      leap_registration_windows: [],
+      leap_registration_audit_logs: [],
+      leap_applications: [],
+      leap_application_modification_requests: [],
+      leap_application_history: [],
+      leap_programmes: [],
+      leap_training_sessions: [],
+      leap_session_attendance: [],
+      leap_activities: [],
+      leap_activity_registrations: [],
+      leap_mock_tests: [],
+      leap_mock_test_results: [],
+    };
+
+    const makeBuilder = (table: string, cols?: string) => {
+      const builder: any = {
+        select(selectedCols?: string) {
+          return makeBuilder(table, selectedCols ?? cols);
+        },
+        eq() {
+          return builder;
+        },
+        in() {
+          return builder;
+        },
+        order() {
+          return builder;
+        },
+        then(resolve: any) {
+          if (simulatePending0024 && table === "profiles" && cols === "id, leap_tier") {
+            return resolve({ data: null, error: { code: "42703", message: "column profiles.leap_tier does not exist" } });
+          }
+          return resolve({ data: fakeTables[table] ?? [], error: null });
+        },
+      };
+      return builder;
+    };
+
+    vi.doMock("@/lib/supabase", () => ({
+      isSupabaseConfigured: () => true,
+      isPreviewAuthEnabled: () => false,
+      getSupabaseClient: () => ({
+        from: (table: string) => makeBuilder(table),
+        rpc: async (fn: string, params?: Record<string, unknown>) => {
+          rpcCalls.push({ fn, params });
+          return { data: { leap_tier: params?.p_tier ?? null }, error: null };
+        },
+      }),
+    }));
+
+    try {
+      const roleSvc = await import("@/services/liveRolePortalService");
+      const bundle = await roleSvc.fetchLiveRoleLeapBundle({
+        userId: "mentor-1",
+        role: "mentor",
+        identifier: "MTG000",
+        name: "Dr. Karthik",
+        department: "CSE",
+        batch: "11TCS20",
+        authMode: "supabase",
+      });
+
+      expect(bundle.paccAvailable).toBe(true);
+      expect(bundle.cohortStudents[0]).toMatchObject({
+        id: "stu-1",
+        rollNo: "25CSR000",
+        leapTier: "SUPER",
+        latestSgi: 8.64,
+        latestCgpa: 8.75,
+        attendancePct: 91.2,
+      });
+      expect(bundle.cohortStudents[0].codingLinks).toHaveLength(1);
+
+      await roleSvc.assignLiveLeapPaccTierRpc("stu-1", "ELITE", "Top coding rank");
+      expect(rpcCalls[0]).toEqual({
+        fn: "assign_leap_pacc_tier",
+        params: { p_student_id: "stu-1", p_tier: "ELITE", p_reason: "Top coding rank" },
+      });
+
+      simulatePending0024 = true;
+      const pendingBundle = await roleSvc.fetchLiveRoleLeapBundle({
+        userId: "mentor-1",
+        role: "mentor",
+        identifier: "MTG000",
+        name: "Dr. Karthik",
+        department: "CSE",
+        batch: "11TCS20",
+        authMode: "supabase",
+      });
+      expect(pendingBundle.paccAvailable).toBe(false);
+      expect(pendingBundle.cohortStudents[0].leapTier).toBeNull();
+    } finally {
+      vi.doUnmock("@/lib/supabase");
+      vi.resetModules();
+    }
+  });
+});

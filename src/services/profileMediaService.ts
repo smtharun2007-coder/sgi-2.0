@@ -1,4 +1,5 @@
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { MOCK_MENTOR_PROFILE } from "@/services/mockRoleDatabase";
 import {
   getResolvedStudentProfile,
@@ -60,6 +61,96 @@ export interface StudentAndMentorIdentityResult {
 
 const STUDENT_SELF_PROFILE_COLUMNS =
   "id, role, identifier, roll_no, reg_no, name, email, phone, department, programme, year_label, section, class_section, batch_no, academic_years, current_semester, dob, father_name, mother_name, assigned_mentor_id, assigned_mentor_code, avatar_url, signature_path";
+
+export interface BatchSemesterRow {
+  semester_no: number | string;
+  academic_year_label?: string | null;
+  batch_no?: string | null;
+  department?: string | null;
+  status?: string | null;
+}
+
+export function pickActiveBatchSemesterRow(
+  rows: BatchSemesterRow[],
+  batchNo: string,
+  department?: string | null
+): { semesterNo: number; academicYearLabel: string } | null {
+  const normBatch = batchNo.trim().toUpperCase();
+  if (!normBatch) return null;
+  const normDept = String(department ?? "").trim().toUpperCase();
+
+  const openMatches = rows
+    .filter(
+      (r) =>
+        String(r.status ?? "").trim().toUpperCase() === "OPEN" &&
+        String(r.batch_no ?? "").trim().toUpperCase() === normBatch &&
+        Number.isFinite(Number(r.semester_no))
+    )
+    .sort((a, b) => Number(b.semester_no) - Number(a.semester_no));
+
+  if (openMatches.length === 0) return null;
+  const deptPreferred = normDept
+    ? openMatches.find(
+        (r) => String(r.department ?? "").trim().toUpperCase() === normDept
+      )
+    : undefined;
+  const winner = deptPreferred ?? openMatches[0];
+  return {
+    semesterNo: Number(winner.semester_no),
+    academicYearLabel: String(winner.academic_year_label ?? "").trim(),
+  };
+}
+
+export async function resolveActiveBatchSemester(
+  client: SupabaseClient,
+  params: {
+    batchNo: string;
+    department?: string | null;
+    fallbackSemester: number;
+    fallbackAcademicYear: string;
+  }
+): Promise<{
+  semesterNo: number;
+  academicYearLabel: string;
+  fromOpenSemester: boolean;
+}> {
+  const cleanBatch = params.batchNo.trim();
+  if (!cleanBatch) {
+    return {
+      semesterNo: params.fallbackSemester,
+      academicYearLabel: params.fallbackAcademicYear,
+      fromOpenSemester: false,
+    };
+  }
+  try {
+    const { data, error } = await client
+      .from("semesters")
+      .select("semester_no, academic_year_label, batch_no, department, status")
+      .eq("status", "OPEN")
+      .order("semester_no", { ascending: false });
+    if (!error && Array.isArray(data)) {
+      const picked = pickActiveBatchSemesterRow(
+        data as BatchSemesterRow[],
+        cleanBatch,
+        params.department
+      );
+      if (picked) {
+        return {
+          semesterNo: picked.semesterNo,
+          academicYearLabel: picked.academicYearLabel || params.fallbackAcademicYear,
+          fromOpenSemester: true,
+        };
+      }
+    }
+  } catch {
+    // Non-fatal fallback for mocked tests or transient schema unavailability
+  }
+  return {
+    semesterNo: params.fallbackSemester,
+    academicYearLabel: params.fallbackAcademicYear,
+    fromOpenSemester: false,
+  };
+}
 
 export async function fetchLiveStudentAndMentorIdentity(
   session: MockUserSession | null | undefined
@@ -125,11 +216,32 @@ export async function fetchLiveStudentAndMentorIdentity(
     }
 
     const row = profileRow as Record<string, any>;
-    const [photoRes, sigRes, mentorRpcRes] = await Promise.all([
+    const batchNoStr = String(row.batch_no ?? session.batch ?? "");
+    const deptStr = String(row.department ?? session.department ?? "");
+    const fallbackSem = Number(row.current_semester ?? 5) || 5;
+    const fallbackYear = String(row.year_label ?? "");
+
+    const [photoRes, sigRes, mentorRpcRes, activeBatchSem, leapTierRes] = await Promise.all([
       resolvePrivateStorageImageUrl("sgi-avatars", row.avatar_url),
       resolvePrivateStorageImageUrl("sgi-avatars", row.signature_path),
       client.rpc("get_my_assigned_mentor_card"),
+      resolveActiveBatchSemester(client, {
+        batchNo: batchNoStr,
+        department: deptStr,
+        fallbackSemester: fallbackSem,
+        fallbackAcademicYear: fallbackYear,
+      }),
+      Promise.resolve(
+        client.from("profiles").select("leap_tier").eq("id", session.userId).maybeSingle()
+      ).catch(() => ({ data: null, error: null })),
     ]);
+
+    const resolvedLeapTier =
+      !leapTierRes.error &&
+      leapTierRes.data &&
+      typeof (leapTierRes.data as Record<string, unknown>).leap_tier === "string"
+        ? String((leapTierRes.data as Record<string, unknown>).leap_tier)
+        : "";
 
     let mentorCard: ResolvedMentorCard | null = null;
     if (mentorRpcRes.error) {
@@ -210,16 +322,18 @@ export async function fetchLiveStudentAndMentorIdentity(
         department: String(row.department ?? session.department),
         programme: String(row.programme ?? "B.E. / B.Tech"),
         classSection: String(row.class_section ?? row.section ?? "A"),
-        batchNo: String(row.batch_no ?? session.batch),
+        batchNo: batchNoStr,
         academicYears: String(row.academic_years ?? ""),
-        currentAcademicYear: String(row.year_label ?? ""),
-        currentSemester: Number(row.current_semester ?? 5) || 5,
+        currentAcademicYear: activeBatchSem.fromOpenSemester
+          ? activeBatchSem.academicYearLabel || fallbackYear
+          : fallbackYear,
+        currentSemester: activeBatchSem.semesterNo,
         dob: String(row.dob ?? ""),
         fatherName: String(row.father_name ?? ""),
         motherName: String(row.mother_name ?? ""),
         email: String(row.email ?? session.email ?? ""),
         phone: String(row.phone ?? ""),
-        leapTier: "",
+        leapTier: resolvedLeapTier,
         photoUrl: photoRes.url,
         signatureUrl: sigRes.url,
         signatureName: sigBaseName,

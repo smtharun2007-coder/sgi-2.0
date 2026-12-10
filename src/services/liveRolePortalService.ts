@@ -12,6 +12,7 @@ import {
   resolvePrivateStorageImageUrl,
   uploadPrivateStorageFile,
 } from "@/services/supabaseStorage";
+import type { InstitutionalSemesterConfig } from "@/types/admin";
 import type { CodingManualClaim, ConnectedCodingPlatformRecord } from "@/types/coding";
 import type { SapSemesterConfig, SapSubmission } from "@/types/sap";
 import type {
@@ -288,6 +289,7 @@ export interface LiveRoleAttendanceBundle {
     assignedMentorCode: string;
     status: string;
   }>;
+  semesters: InstitutionalSemesterConfig[];
   students: Array<{
     id: string;
     rollNo: string;
@@ -360,8 +362,11 @@ export async function fetchLiveRoleAttendanceBundle(
     studentsQuery = studentsQuery.eq("assigned_mentor_id", uid);
   }
 
-  const [batchRes, stuRes, subjRes, sessRes, recRes, odRes] = await Promise.all([
+  const [batchRes, semRes, stuRes, subjRes, sessRes, recRes, odRes] = await Promise.all([
     client.from("batches").select("batch_no, department, academic_year_label, semester_no, assigned_mentor_code, status").eq("status", "ACTIVE"),
+    isAdmin
+      ? client.from("semesters").select("id, academic_year_id, academic_year_label, semester_no, department, batch_no, start_date, end_date, status, reopen_count, updated_by, updated_at").order("academic_year_label", { ascending: false }).order("semester_no", { ascending: false })
+      : Promise.resolve({ data: [], error: null }),
     studentsQuery,
     client.from("subjects").select("code, full_name, batch_no, semester_no").eq("is_active", true),
     client.from("attendance_sessions").select("*").order("session_date", { ascending: false }).limit(250),
@@ -394,6 +399,20 @@ export async function fetchLiveRoleAttendanceBundle(
       semesterNo: Number(b.semester_no),
       assignedMentorCode: String(b.assigned_mentor_code),
       status: String(b.status),
+    })),
+    semesters: ((semRes.error ? [] : (semRes.data ?? [])) as Array<Record<string, any>>).map((s) => ({
+      id: String(s.id),
+      academicYearId: s.academic_year_id ? String(s.academic_year_id) : null,
+      academicYearLabel: String(s.academic_year_label ?? ""),
+      semesterNo: Number(s.semester_no ?? 1),
+      department: String(s.department ?? ""),
+      batchNo: String(s.batch_no ?? ""),
+      startDate: String(s.start_date ?? ""),
+      endDate: String(s.end_date ?? ""),
+      status: (s.status as InstitutionalSemesterConfig["status"]) ?? "OPEN",
+      reopenCount: Number(s.reopen_count ?? 0),
+      updatedBy: s.updated_by ? String(s.updated_by) : "admin",
+      updatedAt: s.updated_at ? String(s.updated_at) : "",
     })),
     students,
     subjects: ((subjRes.data ?? []) as Array<Record<string, any>>).map((s) => ({
@@ -733,11 +752,36 @@ function isMissingTableOrSchemaError(err: { code?: string | null; message?: stri
   );
 }
 
+function isMissingColumnOrSchemaError(
+  err: { code?: string | null; message?: string | null } | null | undefined
+): boolean {
+  if (!err) return false;
+  const code = String(err.code ?? "").trim();
+  const msg = String(err.message ?? "").toLowerCase();
+  return (
+    code === "42703" ||
+    code === "PGRST204" ||
+    isMissingTableOrSchemaError(err) ||
+    msg.includes("column")
+  );
+}
+
+export type LeapPaccTier = "ELITE" | "SUPER" | "ADVANCE";
+
 export interface LiveLeapCohortStudent {
   id: string;
   rollNo: string;
   name: string;
+  email: string;
+  department: string;
+  classSection: string;
   batchNo: string;
+  currentSemester: number;
+  leapTier: LeapPaccTier | null;
+  latestSgi: number | null;
+  latestCgpa: number | null;
+  attendancePct: number | null;
+  codingLinks: Array<{ platform: string; profileUrl: string; syncStatus: string }>;
 }
 
 export interface LiveLeapProgrammeItem {
@@ -807,6 +851,7 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
   applications: LeapStudentApplicationRecord[];
   batches: string[];
   modulesAvailable: boolean;
+  paccAvailable: boolean;
   cohortStudents: LiveLeapCohortStudent[];
   programmes: LiveLeapProgrammeItem[];
   sessions: LiveLeapTrainingSessionItem[];
@@ -819,13 +864,23 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
 
   let stuQ = client
     .from("profiles")
-    .select("id, roll_no, identifier, name, batch_no")
+    .select("id, roll_no, identifier, name, email, department, section, class_section, batch_no, current_semester")
     .eq("role", "student")
     .eq("account_status", "Active");
   if (session.role === "mentor") stuQ = stuQ.eq("assigned_mentor_id", uid);
 
+  let tierQ = client
+    .from("profiles")
+    .select("id, leap_tier")
+    .eq("role", "student")
+    .eq("account_status", "Active");
+  if (session.role === "mentor") tierQ = tierQ.eq("assigned_mentor_id", uid);
+
   const [
     stuRes,
+    tierRes,
+    acadRes,
+    codingRes,
     batchRes,
     winRes,
     auditRes,
@@ -841,6 +896,14 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
     testResultRes,
   ] = await Promise.all([
     stuQ,
+    Promise.resolve(tierQ).catch(() => ({ data: null, error: { code: "42703", message: "missing" } })),
+    client
+      .from("student_academics")
+      .select("student_id, semester_no, cgpa, attendance_pct, final_sgi, sgi_grade, approval_status, projects_approval_status, is_current, invalidated_at")
+      .order("semester_no", { ascending: false }),
+    client
+      .from("coding_profiles")
+      .select("student_id, platform, profile_url, sync_status"),
     client.from("batches").select("batch_no").eq("status", "ACTIVE"),
     client.from("leap_registration_windows").select("*").order("opening_at", { ascending: false }),
     client.from("leap_registration_audit_logs").select("*").order("created_at", { ascending: false }),
@@ -863,14 +926,82 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
   if (winRes.error) throw new Error(winRes.error.message);
   if (appRes.error) throw new Error(appRes.error.message);
 
+  const paccAvailable = !tierRes.error || !isMissingColumnOrSchemaError(tierRes.error);
+  const tierByStudentId = new Map<string, LeapPaccTier | null>();
+  if (!tierRes.error) {
+    for (const row of (tierRes.data ?? []) as Array<Record<string, any>>) {
+      const rawTier = row.leap_tier ? String(row.leap_tier).toUpperCase() : "";
+      tierByStudentId.set(
+        String(row.id),
+        rawTier === "ELITE" || rawTier === "SUPER" || rawTier === "ADVANCE" ? rawTier : null
+      );
+    }
+  }
+
+  const acadByStudentId = new Map<
+    string,
+    { latestSgi: number | null; latestCgpa: number | null; attendancePct: number | null }
+  >();
+  if (!acadRes.error) {
+    for (const row of (acadRes.data ?? []) as Array<Record<string, any>>) {
+      const sid = String(row.student_id);
+      if (acadByStudentId.has(sid)) continue;
+      const state = resolveAcademicResultState({
+        finalSgi: asNumOrNull(row.final_sgi),
+        sgiGrade: row.sgi_grade ? String(row.sgi_grade) : null,
+        approvalStatus: row.approval_status ? String(row.approval_status) : null,
+        projectsApprovalStatus: row.projects_approval_status
+          ? String(row.projects_approval_status)
+          : null,
+        isCurrent: row.is_current !== false,
+        invalidatedAt: row.invalidated_at ? String(row.invalidated_at) : null,
+      });
+      acadByStudentId.set(sid, {
+        latestSgi: state.isCurrentVerified ? state.verifiedSgi : null,
+        latestCgpa: state.kind === "INVALIDATED" ? null : asNumOrNull(row.cgpa),
+        attendancePct: state.kind === "INVALIDATED" ? null : asNumOrNull(row.attendance_pct),
+      });
+    }
+  }
+
+  const codingByStudentId = new Map<
+    string,
+    Array<{ platform: string; profileUrl: string; syncStatus: string }>
+  >();
+  if (!codingRes.error) {
+    for (const c of (codingRes.data ?? []) as Array<Record<string, any>>) {
+      const sid = String(c.student_id);
+      const list = codingByStudentId.get(sid) ?? [];
+      list.push({
+        platform: String(c.platform ?? ""),
+        profileUrl: String(c.profile_url ?? ""),
+        syncStatus: String(c.sync_status ?? "Connected"),
+      });
+      codingByStudentId.set(sid, list);
+    }
+  }
+
   const students = (stuRes.error ? [] : (stuRes.data ?? [])) as Array<Record<string, any>>;
   const stuMap = new Map(students.map((s) => [String(s.id), s]));
-  const cohortStudents: LiveLeapCohortStudent[] = students.map((s) => ({
-    id: String(s.id),
-    rollNo: String(s.roll_no || s.identifier || ""),
-    name: String(s.name ?? ""),
-    batchNo: String(s.batch_no ?? ""),
-  }));
+  const cohortStudents: LiveLeapCohortStudent[] = students.map((s) => {
+    const sid = String(s.id);
+    const acad = acadByStudentId.get(sid);
+    return {
+      id: sid,
+      rollNo: String(s.roll_no || s.identifier || ""),
+      name: String(s.name ?? ""),
+      email: String(s.email ?? ""),
+      department: String(s.department ?? ""),
+      classSection: String(s.class_section ?? s.section ?? "A"),
+      batchNo: String(s.batch_no ?? ""),
+      currentSemester: Number(s.current_semester ?? 1) || 1,
+      leapTier: tierByStudentId.get(sid) ?? null,
+      latestSgi: acad?.latestSgi ?? null,
+      latestCgpa: acad?.latestCgpa ?? null,
+      attendancePct: acad?.attendancePct ?? null,
+      codingLinks: codingByStudentId.get(sid) ?? [],
+    };
+  });
 
   const moduleErrors = [
     progRes.error,
@@ -1107,12 +1238,27 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
     applications,
     batches,
     modulesAvailable,
+    paccAvailable,
     cohortStudents,
     programmes,
     sessions,
     activities,
     mockTests,
   };
+}
+
+export async function assignLiveLeapPaccTierRpc(
+  studentId: string,
+  tier: LeapPaccTier | null,
+  reason?: string
+): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("assign_leap_pacc_tier", {
+    p_student_id: studentId,
+    p_tier: tier,
+    p_reason: reason ?? null,
+  });
+  if (error) throw new Error(error.message);
 }
 
 export async function createLiveLeapProgrammeRpc(params: {

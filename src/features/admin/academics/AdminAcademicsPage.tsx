@@ -891,6 +891,9 @@ export function AdminAcademicsPage() {
                   <CalendarClock className="h-4 w-4 text-primary" />
                   Provision Institutional Semester
                 </CardTitle>
+                <p className="text-[11px] text-muted-foreground">
+                  End dates are tentative — semesters never auto-close by date. Admin closes, reopens, or locks semesters manually anytime below, and an OPEN semester automatically becomes that batch&apos;s active displayed semester.
+                </p>
               </CardHeader>
               <CardContent>
                 <form onSubmit={(e) => void handleCreateSemester(e)} className="grid gap-3 sm:grid-cols-3 lg:grid-cols-7">
@@ -936,6 +939,8 @@ export function AdminAcademicsPage() {
                   />
                   <Input
                     type="date"
+                    aria-label="Semester start date"
+                    title="Semester Start Date"
                     value={semStart}
                     onChange={(e) => setSemStart(e.target.value)}
                     className="text-xs"
@@ -943,6 +948,8 @@ export function AdminAcademicsPage() {
                   />
                   <Input
                     type="date"
+                    aria-label="Tentative semester end date"
+                    title="Tentative End Date (closing is manual by Admin)"
                     value={semEnd}
                     onChange={(e) => setSemEnd(e.target.value)}
                     className="text-xs"
@@ -976,7 +983,7 @@ export function AdminAcademicsPage() {
                       <TableRow>
                         <TableHead>Academic Year</TableHead>
                         <TableHead>Semester &amp; Batch</TableHead>
-                        <TableHead>Dates</TableHead>
+                        <TableHead>Start → Tentative End</TableHead>
                         <TableHead>Status</TableHead>
                         <TableHead className="text-center">Reopens</TableHead>
                         <TableHead className="text-right">Lifecycle Actions</TableHead>
@@ -1246,6 +1253,10 @@ export function AdminAcademicsPage() {
             Change Semester <strong className="text-foreground">{semModal?.sem.semesterNo}</strong> (
             {semModal?.sem.batchNo}) from {semModal?.sem.status} to{" "}
             <strong className="text-foreground">{semModal?.nextStatus}</strong>.
+          </p>
+          <p className="rounded-lg border border-border bg-muted/30 px-2.5 py-2 text-[11px] text-muted-foreground">
+            Tentative End Date: <strong className="font-mono text-foreground">{semModal?.sem.endDate}</strong>.
+            Closing takes effect immediately upon Admin confirmation and does not depend on the tentative end date.
           </p>
           <div className="space-y-1">
             <Label htmlFor="sem-status-reason" className="text-xs">

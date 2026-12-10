@@ -11,6 +11,7 @@ import {
   mapStudentSemesterDocumentRow,
   type StudentSemesterDocumentRecord,
 } from "@/services/academicDocumentService";
+import { resolveActiveBatchSemester } from "@/services/profileMediaService";
 import { getSupabaseClient, isPreviewAuthEnabled } from "@/lib/supabase";
 import type { MockUserSession, SemesterSubjectRecord } from "@/types/sgi";
 
@@ -2794,7 +2795,35 @@ export const supabaseSemesterWorkflowApi = {
     if (reqRes.error) throw new Error(reqRes.error.message);
 
     const workflows = (wfRes.data ?? []) as Array<Record<string, any>>;
-    const latestWf = workflows[0] ?? null;
+    let resolvedOpenBatchSem: {
+      semesterNo: number;
+      academicYearLabel: string;
+      fromOpenSemester: boolean;
+    } | null = null;
+    try {
+      const { data: stuProf } = await client
+        .from("profiles")
+        .select("batch_no, department, current_semester")
+        .eq("id", studentId)
+        .maybeSingle();
+      if (stuProf?.batch_no) {
+        resolvedOpenBatchSem = await resolveActiveBatchSemester(client, {
+          batchNo: String(stuProf.batch_no),
+          department: stuProf.department ? String(stuProf.department) : null,
+          fallbackSemester: Number(stuProf.current_semester ?? 1),
+          fallbackAcademicYear: "",
+        });
+      }
+    } catch {
+      resolvedOpenBatchSem = null;
+    }
+
+    const latestWf =
+      (resolvedOpenBatchSem?.fromOpenSemester
+        ? workflows.find((w) => Number(w.semester_no) === resolvedOpenBatchSem!.semesterNo)
+        : undefined) ??
+      workflows[0] ??
+      null;
     const academicRows = (acadRes.data ?? []) as Array<Record<string, any>>;
 
     const latestAcad =
@@ -2976,10 +3005,16 @@ export const supabaseSemesterWorkflowApi = {
     }));
 
     return {
-      activeSemesterNo: latestWf ? Number(latestWf.semester_no) : null,
-      activeAcademicYear: latestWf?.academic_year_label
-        ? String(latestWf.academic_year_label)
-        : null,
+      activeSemesterNo: resolvedOpenBatchSem?.fromOpenSemester
+        ? resolvedOpenBatchSem.semesterNo
+        : latestWf
+          ? Number(latestWf.semester_no)
+          : null,
+      activeAcademicYear: resolvedOpenBatchSem?.fromOpenSemester && resolvedOpenBatchSem.academicYearLabel
+        ? resolvedOpenBatchSem.academicYearLabel
+        : latestWf?.academic_year_label
+          ? String(latestWf.academic_year_label)
+          : null,
       workflowStatus: latestWf?.workflow_status ? String(latestWf.workflow_status) : null,
       resultState,
       gpa:
