@@ -1620,4 +1620,64 @@ describe("SGI 2.0 auth-login broker, rate-limiter, and Migration 0008 security",
     expect(cronSql).toMatch(/sgi-daily-auth-rate-limit-cleanup/);
     expect(cronSql).toMatch(/30 21 \* \* \*/);
   });
+
+  it("verifies forward-only Migration 0020 fixes CHR(0) while preserving security, grants, and returned broker fields", () => {
+    const migrationFiles = fs
+      .readdirSync(path.resolve(process.cwd(), "supabase/migrations"))
+      .filter((f) => f.endsWith(".sql"))
+      .sort();
+    const idx0019 = migrationFiles.indexOf("202612060019_stage51k_audit_remediation.sql");
+    const idx0020 = migrationFiles.indexOf("202612060020_fix_resolve_login_profile_null_char.sql");
+    expect(idx0019).toBeGreaterThanOrEqual(0);
+    expect(idx0020).toBe(idx0019 + 1);
+
+    const m020 = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        "supabase/migrations/202612060020_fix_resolve_login_profile_null_char.sql"
+      ),
+      "utf8"
+    );
+    const fnSection = m020.slice(m020.indexOf("CREATE OR REPLACE FUNCTION"));
+
+    expect(fnSection).toContain("CREATE OR REPLACE FUNCTION public.resolve_login_profile_for_broker(p_identifier text)");
+    expect(fnSection).toContain("RETURNS jsonb");
+    expect(fnSection).toContain("SECURITY DEFINER");
+    expect(fnSection).toMatch(/SET search_path TO 'pg_catalog',\s*'public',\s*'pg_temp'/i);
+    expect(fnSection).toContain("LOWER(TRIM(COALESCE(p_identifier, '')))");
+    expect(fnSection).toContain("IF POSITION('%' IN v_clean) > 0 THEN");
+    expect(fnSection).not.toMatch(/CHR\s*\(\s*0\s*\)/i);
+    expect(fnSection).toMatch(
+      /REVOKE ALL ON FUNCTION public\.resolve_login_profile_for_broker\(text\)\s+FROM PUBLIC, anon, authenticated, service_role;/i
+    );
+    expect(fnSection).toMatch(
+      /GRANT EXECUTE ON FUNCTION public\.resolve_login_profile_for_broker\(text\)\s+TO service_role;/i
+    );
+
+    for (const field of [
+      "id",
+      "role",
+      "identifier",
+      "roll_no",
+      "reg_no",
+      "mentor_code",
+      "name",
+      "email",
+      "phone",
+      "department",
+      "year_label",
+      "section",
+      "batch_no",
+      "current_semester",
+      "assigned_mentor_id",
+      "assigned_mentor_code",
+      "account_status",
+      "avatar_url",
+      "profile_completed",
+      "registration_status",
+      "registration_activation_state",
+    ]) {
+      expect(fnSection).toContain(`'${field}'`);
+    }
+  });
 });
