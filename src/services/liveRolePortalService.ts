@@ -1109,6 +1109,12 @@ export async function fetchLiveStudentRegistrations(
   }));
 }
 
+export function needsRegistrationActivationRetry(
+  reg: Pick<LivePendingRegistrationItem, "status" | "authActivationState">
+): boolean {
+  return reg.status === "APPROVED" && reg.authActivationState !== "UNBANNED";
+}
+
 export async function reviewLiveStudentRegistration(params: {
   applicationId: string;
   decision: "APPROVE" | "REJECT";

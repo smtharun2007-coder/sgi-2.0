@@ -18,6 +18,11 @@ Deno.serve(async (req: Request) => {
     return missingConfigCorsResponse(req, "Missing Supabase server configuration.", allowedOrigins);
   }
 
-  const adminClient = createClient(supabaseUrl, serviceKey);
+  const adminClient = createClient(supabaseUrl, serviceKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
   return handleAdminManageUsers(req, adminClient, { allowedOrigins });
 });

@@ -46,6 +46,7 @@ import {
   buildHistoricalAcademicEntries,
 } from "@/features/shared/HistoricalAcademicResultsPanel";
 import { SignedAcademicDocumentCard } from "@/features/shared/SignedAcademicDocumentCard";
+import { StudentRegistrationApplicationsList } from "@/features/shared/StudentRegistrationApplicationsList";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { type StudentSemesterDocumentRecord } from "@/services/academicDocumentService";
 import {
@@ -90,10 +91,6 @@ export function AdminUsersPage() {
   const { session } = useMockAuth();
   const [activeTab, setActiveTab] = React.useState<"directory" | "batches" | "registrations">("directory");
   const [registrations, setRegistrations] = React.useState<LivePendingRegistrationItem[]>([]);
-  const [regBusyId, setRegBusyId] = React.useState<string | null>(null);
-  const [regRejectTarget, setRegRejectTarget] =
-    React.useState<LivePendingRegistrationItem | null>(null);
-  const [regRejectReason, setRegRejectReason] = React.useState("");
 
   const loadRegistrations = React.useCallback(async () => {
     if (!session || session.authMode !== "supabase") return;
@@ -880,161 +877,21 @@ export function AdminUsersPage() {
 
           {session?.authMode === "supabase" && (
             <TabsContent value="registrations" className="mt-4">
-              <Card>
-                <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
-                  <CardTitle className="text-base">
-                    Student Self-Registration Applications ({registrations.length})
-                  </CardTitle>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void loadRegistrations()}
-                    className="h-8 gap-1.5 text-xs"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Refresh
-                  </Button>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  {registrations.length === 0 ? (
-                    <EmptyState
-                      title="No self-registration applications"
-                      description="Public student registration applications queued via student-register will appear here."
-                    />
-                  ) : (
-                    registrations.map((reg) => (
-                      <div
-                        key={reg.id}
-                        className="flex flex-col justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 p-4 text-xs sm:flex-row sm:items-center"
-                      >
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono font-bold text-primary">{reg.rollNo}</span>
-                            <span className="font-semibold text-foreground">{reg.name}</span>
-                            <Badge
-                              variant={
-                                reg.status === "APPROVED"
-                                  ? "success"
-                                  : reg.status === "REJECTED"
-                                    ? "destructive"
-                                    : "warning"
-                              }
-                            >
-                              {reg.status}
-                            </Badge>
-                          </div>
-                          <p className="text-muted-foreground">
-                            {reg.department} · Batch {reg.batchNo} · Sec {reg.section} · Sem{" "}
-                            {reg.currentSemester} · {reg.email}
-                          </p>
-                          {reg.rejectionReason && (
-                            <p className="text-destructive">Reason: {reg.rejectionReason}</p>
-                          )}
-                        </div>
-                        {reg.status === "PENDING" && (
-                          <div className="flex shrink-0 gap-2">
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={regBusyId === reg.id}
-                              onClick={async () => {
-                                setActionError("");
-                                setRegBusyId(reg.id);
-                                try {
-                                  await reviewLiveStudentRegistration({
-                                    applicationId: reg.id,
-                                    decision: "APPROVE",
-                                  });
-                                  await Promise.all([loadRegistrations(), loadProfiles()]);
-                                  setFeedback(`Approved student registration for ${reg.rollNo}.`);
-                                } catch (err) {
-                                  setActionError(
-                                    err instanceof Error ? err.message : "Approval failed."
-                                  );
-                                } finally {
-                                  setRegBusyId(null);
-                                }
-                              }}
-                              className="h-8 text-xs"
-                            >
-                              Approve
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="destructive"
-                              disabled={regBusyId === reg.id}
-                              onClick={() => {
-                                setRegRejectReason("");
-                                setRegRejectTarget(reg);
-                              }}
-                              className="h-8 text-xs"
-                            >
-                              Reject
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    ))
-                  )}
-                </CardContent>
-              </Card>
+              <StudentRegistrationApplicationsList
+                title={`Student Self-Registration Applications (${registrations.length})`}
+                emptyTitle="No self-registration applications"
+                emptyDescription="Public student registration applications queued via student-register will appear here."
+                registrations={registrations}
+                onRefresh={async () => {
+                  await Promise.all([loadRegistrations(), loadProfiles()]);
+                }}
+                onReviewDecision={(params) => reviewLiveStudentRegistration(params)}
+                onSuccessMessage={(msg) => setFeedback(msg)}
+                onErrorMessage={(msg) => setActionError(msg)}
+              />
             </TabsContent>
           )}
         </Tabs>
-
-        <Dialog
-          open={Boolean(regRejectTarget)}
-          onOpenChange={(o) => !o && setRegRejectTarget(null)}
-          title={regRejectTarget ? `Reject Registration — ${regRejectTarget.rollNo}` : "Reject Registration"}
-          footer={
-            <>
-              <Button type="button" variant="outline" size="sm" onClick={() => setRegRejectTarget(null)}>
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                disabled={!regRejectTarget || regRejectReason.trim().length < 5 || Boolean(regBusyId)}
-                onClick={async () => {
-                  if (!regRejectTarget) return;
-                  setActionError("");
-                  setRegBusyId(regRejectTarget.id);
-                  try {
-                    await reviewLiveStudentRegistration({
-                      applicationId: regRejectTarget.id,
-                      decision: "REJECT",
-                      rejectionReason: regRejectReason.trim(),
-                    });
-                    setRegRejectTarget(null);
-                    await loadRegistrations();
-                    setFeedback(`Rejected registration for ${regRejectTarget.rollNo}.`);
-                  } catch (err) {
-                    setActionError(
-                      err instanceof Error ? err.message : "Rejection failed."
-                    );
-                  } finally {
-                    setRegBusyId(null);
-                  }
-                }}
-              >
-                Confirm Reject
-              </Button>
-            </>
-          }
-        >
-          <div className="space-y-2 text-xs">
-            <Label>Rejection Reason (min 5 chars) *</Label>
-            <Input
-              value={regRejectReason}
-              onChange={(e) => setRegRejectReason(e.target.value)}
-              placeholder="Explain why registration was rejected..."
-              className="h-9 text-xs"
-            />
-          </div>
-        </Dialog>
       </div>
 
       {/* Student 360 Inspector Dialog (On-Demand Live Query) */}

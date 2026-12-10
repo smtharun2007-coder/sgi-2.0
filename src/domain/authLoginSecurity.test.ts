@@ -1680,4 +1680,94 @@ describe("SGI 2.0 auth-login broker, rate-limiter, and Migration 0008 security",
       expect(fnSection).toContain(`'${field}'`);
     }
   });
+
+  it("authenticates Admin-provisioned Mentors without student registration rows and fails closed on role mismatch or banned/unconfirmed Auth state", async () => {
+    const h = makeBrokerHarness({
+      profiles: [
+        {
+          id: "u-mtr-admin-created",
+          role: "mentor",
+          identifier: "MTG000",
+          roll_no: null,
+          reg_no: null,
+          mentor_code: "MTG000",
+          name: "Dr. Karthik",
+          email: "karthik.mentor@kongu.edu",
+          department: "CSE",
+          account_status: "Active",
+          registration_status: null,
+          registration_activation_state: null,
+        },
+        {
+          id: "u-mtr-stale-reg-row",
+          role: "mentor",
+          identifier: "MTG001",
+          roll_no: null,
+          reg_no: null,
+          mentor_code: "MTG001",
+          name: "Dr. Priya",
+          email: "priya.mentor@kongu.edu",
+          department: "ECE",
+          account_status: "Active",
+          registration_status: "PENDING",
+          registration_activation_state: "PENDING_UNBAN",
+        },
+      ],
+    });
+
+    // Authenticates by mentor_code/identifier and email with requestedRole = "mentor"
+    for (const idInput of ["MTG000", "mtg000", "karthik.mentor@kongu.edu"]) {
+      const okRes = await h.invoke(
+        makeBrokerRequest({ identifier: idInput, password: "MentorPassword!1", requestedRole: "mentor" })
+      );
+      expect(okRes.status).toBe(200);
+      const okJson = await okRes.json();
+      expect(okJson.profile?.role).toBe("mentor");
+      expect(okJson.profile?.identifier).toBe("MTG000");
+      expect(okJson.profile?.mentor_code).toBe("MTG000");
+    }
+
+    // Mentor/Admin logins are never blocked by student self-registration activation checks
+    const nonStudentBypassRes = await h.invoke(
+      makeBrokerRequest({ identifier: "MTG001", password: "MentorPassword!1", requestedRole: "mentor" })
+    );
+    expect(nonStudentBypassRes.status).toBe(200);
+
+    // Role mismatch (attempting Student or Admin login with Mentor account) fails closed 401
+    for (const wrongRole of ["student", "admin"] as const) {
+      const wrongRoleRes = await h.invoke(
+        makeBrokerRequest({ identifier: "MTG000", password: "MentorPassword!1", requestedRole: wrongRole })
+      );
+      expect(wrongRoleRes.status).toBe(401);
+      expect((await wrongRoleRes.json()).code).toBe("INVALID_CREDENTIALS");
+    }
+
+    // GoTrue unconfirmed / banned errors map cleanly to 401 INVALID_CREDENTIALS
+    for (const authErrMsg of ["Email not confirmed", "User is banned", "Invalid login credentials"]) {
+      const hErr = makeBrokerHarness({
+        profiles: [
+          {
+            id: "u-mtr-admin-created",
+            role: "mentor",
+            identifier: "MTG000",
+            roll_no: null,
+            mentor_code: "MTG000",
+            name: "Dr. Karthik",
+            email: "karthik.mentor@kongu.edu",
+            department: "CSE",
+            account_status: "Active",
+          },
+        ],
+        signInResponse: {
+          data: { session: null, user: null },
+          error: { message: authErrMsg, status: 400 },
+        },
+      });
+      const errRes = await hErr.invoke(
+        makeBrokerRequest({ identifier: "MTG000", password: "MentorPassword!1", requestedRole: "mentor" })
+      );
+      expect(errRes.status).toBe(401);
+      expect((await errRes.json()).code).toBe("INVALID_CREDENTIALS");
+    }
+  });
 });

@@ -1479,4 +1479,221 @@ describe("Migration 0009 — Companion Edge Function Runtime Security", () => {
     expect(resLimited.status).toBe(429);
     expect(resLimited.headers.get("Retry-After")).toBe("120");
   });
+
+  it("preserves Auth Admin `this` receiver during GoTrue unban, supports Mentor/Admin retry of APPROVED pending/failed batch applications, and renders Retry Activation UI conditionally", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const React = await import("react");
+    const { StudentRegistrationApplicationsList } = await import(
+      "@/features/shared/StudentRegistrationApplicationsList"
+    );
+    const { needsRegistrationActivationRetry } = await import("@/services/liveRolePortalService");
+
+    // Simulate GoTrueAdminApi where `updateUserById` relies on `this.fetch`
+    let shouldFailUnban = false;
+    class StrictGoTrueAdmin {
+      public readonly fetchCalls: Array<{ uid: string; attrs: Record<string, unknown> }> = [];
+      private readonly fetch = async (uid: string, attrs: Record<string, unknown>) => {
+        this.fetchCalls.push({ uid, attrs });
+        if (shouldFailUnban) {
+          return { data: { user: null }, error: { message: "GoTrue gateway 503" } };
+        }
+        return { data: { user: { id: uid } }, error: null };
+      };
+
+      async updateUserById(uid: string, attrs: Record<string, unknown>) {
+        return await this.fetch(uid, attrs);
+      }
+    }
+
+    const strictAdmin = new StrictGoTrueAdmin();
+    const applications = [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        auth_user_id: "stu-batch-1",
+        assigned_mentor_id: "mentor-1",
+        status: "APPROVED",
+        auth_activation_state: "PENDING_UNBAN",
+      },
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        auth_user_id: "stu-batch-2",
+        assigned_mentor_id: "mentor-1",
+        status: "APPROVED",
+        auth_activation_state: "FAILED_UNBAN",
+      },
+    ];
+    const profilesDb = [
+      { id: "admin-1", role: "admin", identifier: "ADMIN-001", name: "Admin", email: "a@kec.edu", account_status: "Active" },
+      { id: "mentor-1", role: "mentor", identifier: "MTR-1", name: "Assigned Mentor", email: "m1@kec.edu", account_status: "Active" },
+      { id: "mentor-other", role: "mentor", identifier: "MTR-2", name: "Other Mentor", email: "m2@kec.edu", account_status: "Active" },
+      { id: "stu-1", role: "student", identifier: "25CSR001", name: "Student", email: "s@kec.edu", account_status: "Active" },
+    ];
+
+    const client: any = {
+      auth: {
+        getUser: async (token: string) => {
+          const p = profilesDb.find((row) => `jwt-${row.id}` === token);
+          return p ? { data: { user: { id: p.id, email: p.email } }, error: null } : { data: { user: null }, error: { message: "bad jwt" } };
+        },
+        admin: strictAdmin,
+      },
+      from: () => ({
+        select: () => ({
+          eq: (_col: string, val: unknown) => ({
+            single: async () => {
+              const p = profilesDb.find((row) => row.id === val) ?? null;
+              return { data: p, error: p ? null : { message: "not found" } };
+            },
+          }),
+        }),
+      }),
+      rpc: vi.fn(async (fn: string, params?: Record<string, unknown>) => {
+        if (fn === "decide_student_registration_application") {
+          const app = applications.find((a) => a.id === params?.p_application_id);
+          const actor = profilesDb.find((p) => p.id === params?.p_actor_id);
+          if (!app) return { data: null, error: { message: "Application not found." } };
+          if (!actor || (actor.role !== "admin" && actor.role !== "mentor")) {
+            return { data: null, error: { message: "Forbidden: Active Mentor or Admin required." } };
+          }
+          if (actor.role === "mentor" && app.assigned_mentor_id !== actor.id) {
+            return { data: null, error: { message: "Forbidden: Mentors may only review applications assigned to them." } };
+          }
+          return {
+            data: {
+              application_id: app.id,
+              auth_user_id: app.auth_user_id,
+              status: app.status,
+              auth_activation_state: app.auth_activation_state,
+              already_decided: true,
+              needs_unban: app.auth_activation_state !== "UNBANNED",
+            },
+            error: null,
+          };
+        }
+        if (fn === "mark_student_registration_auth_activated") {
+          const app = applications.find((a) => a.id === params?.p_application_id)!;
+          app.auth_activation_state = params?.p_success ? "UNBANNED" : "FAILED_UNBAN";
+          return {
+            data: {
+              application_id: app.id,
+              auth_activation_state: app.auth_activation_state,
+              activated: Boolean(params?.p_success),
+            },
+            error: null,
+          };
+        }
+        return { data: null, error: { message: "unknown" } };
+      }),
+    };
+
+    const callReview = (token: string, appId: string) =>
+      handleReviewStudentRegistration(
+        new Request("https://edge.local/review-student-registration", {
+          method: "POST",
+          headers: {
+            Origin: ALLOWED_ORIGIN,
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ applicationId: appId, decision: "APPROVE" }),
+        }),
+        { adminClient: client, env: { allowedOrigins: ALLOWED_ORIGIN } }
+      );
+
+    // Unauthorized Student & Unassigned Mentor rejected cleanly
+    expect((await callReview("jwt-stu-1", applications[0].id)).status).toBe(403);
+    expect((await callReview("jwt-mentor-other", applications[0].id)).status).toBe(403);
+
+    // Failed unban keeps retryable FAILED_UNBAN
+    shouldFailUnban = true;
+    const failRes = await callReview("jwt-mentor-1", applications[0].id);
+    expect(failRes.status).toBe(502);
+    expect(applications[0].auth_activation_state).toBe("FAILED_UNBAN");
+
+    // Assigned Mentor retries batch item #1 safely using StrictGoTrueAdmin (`this.fetch` bound!)
+    shouldFailUnban = false;
+    const mentorRetryRes = await callReview("jwt-mentor-1", applications[0].id);
+    expect(mentorRetryRes.status).toBe(200);
+    expect(((await mentorRetryRes.json()) as { authActivationState: string }).authActivationState).toBe("UNBANNED");
+    expect(applications).toHaveLength(2);
+
+    // Active Admin retries batch item #2 individually without creating duplicate applications
+    const adminRetryRes = await callReview("jwt-admin-1", applications[1].id);
+    expect(adminRetryRes.status).toBe(200);
+    expect(((await adminRetryRes.json()) as { authActivationState: string }).authActivationState).toBe("UNBANNED");
+    expect(applications).toHaveLength(2);
+    expect(strictAdmin.fetchCalls.map((c) => c.uid)).toEqual(["stu-batch-1", "stu-batch-1", "stu-batch-2"]);
+
+    // UI condition & rendered output: Retry Activation shown ONLY for APPROVED + non-UNBANNED
+    expect(needsRegistrationActivationRetry({ status: "APPROVED", authActivationState: "PENDING_UNBAN" })).toBe(true);
+    expect(needsRegistrationActivationRetry({ status: "APPROVED", authActivationState: "FAILED_UNBAN" })).toBe(true);
+    expect(needsRegistrationActivationRetry({ status: "APPROVED", authActivationState: "UNBANNED" })).toBe(false);
+    expect(needsRegistrationActivationRetry({ status: "PENDING", authActivationState: "PENDING_UNBAN" })).toBe(false);
+
+    const html = renderToStaticMarkup(
+      React.createElement(StudentRegistrationApplicationsList, {
+        title: "Registrations",
+        emptyTitle: "None",
+        emptyDescription: "Empty",
+        registrations: [
+          {
+            id: "r-retry-failed",
+            rollNo: "25CSR001",
+            regNo: "REG1",
+            name: "Retry Failed Student",
+            email: "s1@kec.edu",
+            phone: "999",
+            department: "CSE",
+            programme: "B.E.",
+            yearLabel: "I Year",
+            batchNo: "2025",
+            section: "A",
+            currentSemester: 1,
+            status: "APPROVED",
+            authActivationState: "FAILED_UNBAN",
+            attemptNumber: 1,
+            submittedAt: "2026-12-10T00:00:00Z",
+            rejectionReason: null,
+          },
+          {
+            id: "r-unbanned",
+            rollNo: "25CSR002",
+            regNo: "REG2",
+            name: "Active Student",
+            email: "s2@kec.edu",
+            phone: "999",
+            department: "CSE",
+            programme: "B.E.",
+            yearLabel: "I Year",
+            batchNo: "2025",
+            section: "A",
+            currentSemester: 1,
+            status: "APPROVED",
+            authActivationState: "UNBANNED",
+            attemptNumber: 1,
+            submittedAt: "2026-12-10T00:00:00Z",
+            rejectionReason: null,
+          },
+        ],
+        onRefresh: async () => {},
+        onReviewDecision: async () => ({ status: "APPROVED", authActivationState: "UNBANNED" }),
+        onSuccessMessage: () => {},
+        onErrorMessage: () => {},
+      })
+    );
+    expect(html).toContain("Retry Activation");
+    expect(html).toContain("Activation Failed · Retry Needed");
+    expect(html.match(/Retry Activation/g)?.length).toBe(1);
+
+    const adminUsersSrc = fs.readFileSync(
+      path.join(ROOT_DIR, "src/features/admin/users/AdminUsersPage.tsx"),
+      "utf8"
+    );
+    const mentorApprovalsSrc = fs.readFileSync(
+      path.join(ROOT_DIR, "src/features/mentor/approvals/MentorApprovalsPage.tsx"),
+      "utf8"
+    );
+    expect(adminUsersSrc).toContain("StudentRegistrationApplicationsList");
+    expect(mentorApprovalsSrc).toContain("StudentRegistrationApplicationsList");
+  });
 });

@@ -339,10 +339,16 @@ function parseBrokerLookupResult(
 }
 
 function isRegistrationActivationCleared(profile: {
+  role?: string | null;
   registration_status?: string | null;
   registration_activation_state?: string | null;
 } | null): boolean {
   if (!profile) return false;
+  // Mentor and Admin accounts are strictly Admin-provisioned and never gated by
+  // student self-registration approval workflows.
+  if (profile.role && profile.role !== "student") {
+    return true;
+  }
   if (profile.registration_status != null && profile.registration_status !== "APPROVED") {
     return false;
   }
@@ -425,6 +431,20 @@ function isGoTrueInfraError(error: { message?: string; status?: number; name?: s
     msg.includes("bad gateway") ||
     msg.includes("service unavailable")
   );
+}
+
+async function safeRevokeLoginSession(
+  adminClient: AuthBrokerAdminClient,
+  accessToken: string
+): Promise<void> {
+  try {
+    const authAdmin = adminClient.auth?.admin;
+    if (authAdmin && typeof authAdmin.signOut === "function") {
+      await authAdmin.signOut(accessToken, "local");
+    }
+  } catch {
+    // Best-effort revocation; failed TOCTOU checks still reject login cleanly.
+  }
 }
 
 async function safeCompleteReservation(
@@ -775,7 +795,7 @@ export async function handleAuthLogin(
     : { valid: false as const };
 
   if (freshBrokerRes.error || !parsedFreshLookup.valid) {
-    await deps.adminClient.auth.admin.signOut(session.access_token, "local").catch(() => undefined);
+    await safeRevokeLoginSession(deps.adminClient, session.access_token);
     await safeCompleteReservation(deps.adminClient, requestId, "CANCELLED");
     return brokerJson(
       { error: "Authentication service temporarily unavailable.", code: "AUTH_UNAVAILABLE" },
@@ -794,7 +814,7 @@ export async function handleAuthLogin(
     freshBrokerProfile.role !== requestedRole ||
     !isRegistrationActivationCleared(freshBrokerProfile)
   ) {
-    await deps.adminClient.auth.admin.signOut(session.access_token, "local").catch(() => undefined);
+    await safeRevokeLoginSession(deps.adminClient, session.access_token);
     await safeCompleteReservation(deps.adminClient, requestId, "FAILED");
     return brokerJson(
       { error: "Invalid credentials or account unavailable.", code: "INVALID_CREDENTIALS" },

@@ -1425,6 +1425,44 @@ describe("Supabase Edge Functions Deployment-Readiness Security & Telemetry", ()
       const throwLogRaw = String(errLogSpy.mock.calls[0][0]);
       expect(throwLogRaw).not.toContain("topsecret_refresh_val");
       expect(JSON.parse(throwLogRaw).rollbackSucceeded).toBe(false);
+
+      // Case D: Strict class-based Auth Admin (`this.fetch`) works for SET_STATUS primary + rollback
+      class ReceiverStrictAuthAdmin {
+        public readonly calls: Array<{ uid: string; attrs: Record<string, unknown> }> = [];
+        private readonly fetch = async (uid: string, attrs: Record<string, unknown>) => {
+          this.calls.push({ uid, attrs });
+          return { data: { user: { id: uid } }, error: null };
+        };
+        async updateUserById(uid: string, attrs: Record<string, unknown>) {
+          return await this.fetch(uid, attrs);
+        }
+        async createUser() {
+          return { data: { user: { id: "new-u" } }, error: null };
+        }
+        async deleteUser() {
+          return { error: null };
+        }
+      }
+      const strictAuthAdmin = new ReceiverStrictAuthAdmin();
+      const origAdmin = mock.auth.admin;
+      (mock.auth as any).admin = strictAuthAdmin;
+      try {
+        mock.setInjectedError("profiles:update", "Trigger strict rollback");
+        const strictRbRes = await handleAdminManageUsers(
+          makePost(
+            { action: "SET_STATUS", payload: { targetId: "stu-approved", account_status: "Suspended" } },
+            { bearerToken: "jwt-admin-active" }
+          ),
+          mock
+        );
+        expect(strictRbRes.status).toBe(400);
+        expect(strictAuthAdmin.calls).toEqual([
+          { uid: "stu-approved", attrs: { ban_duration: "876000h" } },
+          { uid: "stu-approved", attrs: { ban_duration: "none" } },
+        ]);
+      } finally {
+        (mock.auth as any).admin = origAdmin;
+      }
     } finally {
       mock.setInjectedError("profiles:update", null);
       errLogSpy.mockRestore();
@@ -2699,5 +2737,137 @@ describe("Supabase Edge Functions Deployment-Readiness Security & Telemetry", ()
     expect(json.telemetryRecorded).toBe(false);
     expect(json.status).toBe("PARTIAL");
     expect(json.closedCount).toBe(1);
+  });
+
+  it("Admin CREATE_USER provisions Active confirmed unbanned Mentors with mentor_code, preserves Auth receiver on status/rollback, and rejects whitespace identifiers", async () => {
+    const mock = createMockSupabase();
+    class ReceiverStrictMentorAuthAdmin {
+      public readonly createdPayloads: Array<Record<string, unknown>> = [];
+      public readonly updatedPayloads: Array<{ id: string; attrs: Record<string, unknown> }> = [];
+      private readonly fetch = async (
+        op: "create" | "update" | "delete",
+        payload: Record<string, unknown>
+      ) => {
+        if (op === "create") {
+          this.createdPayloads.push(payload);
+          return { data: { user: { id: "mtr-uuid-created" } }, error: null };
+        }
+        if (op === "update") {
+          this.updatedPayloads.push({
+            id: String(payload.id),
+            attrs: payload.attrs as Record<string, unknown>,
+          });
+          return { data: { user: { id: String(payload.id) } }, error: null };
+        }
+        return { error: null };
+      };
+      async createUser(attrs: Record<string, unknown>) {
+        return await this.fetch("create", attrs);
+      }
+      async updateUserById(id: string, attrs: Record<string, unknown>) {
+        return await this.fetch("update", { id, attrs });
+      }
+      async deleteUser(id: string) {
+        return await this.fetch("delete", { id });
+      }
+    }
+
+    const strictAdmin = new ReceiverStrictMentorAuthAdmin();
+    (mock.auth as any).admin = strictAdmin;
+
+    // Identifier with spaces / % is rejected before creating an un-loginable Auth user
+    const badIdRes = await handleAdminManageUsers(
+      makePost(
+        {
+          action: "CREATE_USER",
+          payload: {
+            role: "mentor",
+            identifier: "MTG 000",
+            name: "Dr. Karthik",
+            email: "karthik@kongu.edu",
+            password: "MentorPassword!1",
+            department: "CSE",
+          },
+        },
+        { bearerToken: "jwt-admin-active" }
+      ),
+      mock
+    );
+    expect(badIdRes.status).toBe(400);
+    expect(strictAdmin.createdPayloads).toHaveLength(0);
+
+    // Valid Mentor provisioning creates confirmed, explicitly unbanned Auth user and Active profile with mentor_code
+    const createRes = await handleAdminManageUsers(
+      makePost(
+        {
+          action: "CREATE_USER",
+          payload: {
+            role: "mentor",
+            identifier: "MTG000",
+            name: "Dr. Karthik",
+            email: "karthik@kongu.edu",
+            password: "MentorPassword!1",
+            department: "CSE",
+            reg_no: "IGNORED_FOR_MENTOR",
+            assigned_mentor_code: "MTR-CSE-014",
+          },
+        },
+        { bearerToken: "jwt-admin-active" }
+      ),
+      mock
+    );
+    expect(createRes.status).toBe(200);
+    const createdJson = await createRes.json();
+    expect(createdJson.user).toEqual(
+      expect.objectContaining({
+        id: "mtr-uuid-created",
+        role: "mentor",
+        identifier: "MTG000",
+        mentor_code: "MTG000",
+        roll_no: null,
+        reg_no: null,
+        assigned_mentor_id: null,
+        assigned_mentor_code: null,
+        account_status: "Active",
+      })
+    );
+    expect(strictAdmin.createdPayloads).toEqual([
+      expect.objectContaining({
+        email: "karthik@kongu.edu",
+        email_confirm: true,
+        ban_duration: "none",
+        user_metadata: { name: "Dr. Karthik", role: "mentor", identifier: "MTG000" },
+      }),
+    ]);
+
+    // Deactivate then Reactivate Mentor via SET_STATUS preserves GoTrue receiver (`this.fetch`)
+    const deactivateRes = await handleAdminManageUsers(
+      makePost(
+        { action: "SET_STATUS", payload: { targetId: "mtr-uuid-created", account_status: "Suspended" } },
+        { bearerToken: "jwt-admin-active" }
+      ),
+      mock
+    );
+    expect(deactivateRes.status).toBe(200);
+    const reactivateRes = await handleAdminManageUsers(
+      makePost(
+        { action: "SET_STATUS", payload: { targetId: "mtr-uuid-created", account_status: "Active" } },
+        { bearerToken: "jwt-admin-active" }
+      ),
+      mock
+    );
+    expect(reactivateRes.status).toBe(200);
+    expect(strictAdmin.updatedPayloads).toEqual([
+      { id: "mtr-uuid-created", attrs: { ban_duration: "876000h" } },
+      { id: "mtr-uuid-created", attrs: { ban_duration: "none", email_confirm: true } },
+    ]);
+
+    // admin-manage-users/index.ts keeps stateless service-role auth options
+    const indexSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "supabase/functions/admin-manage-users/index.ts"),
+      "utf8"
+    );
+    expect(indexSrc).toContain("autoRefreshToken: false");
+    expect(indexSrc).toContain("persistSession: false");
   });
 });

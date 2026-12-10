@@ -18,6 +18,7 @@ const PROTECTED_UPDATE_FIELDS = new Set([
   "created_at",
 ]);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const ASCII_IDENTIFIER_RE = /^[!-~]{1,254}$/;
 
 function sanitizeSafeRollbackLogText(raw: unknown): string {
   const cleaned = cleanHeaderText(raw)
@@ -118,12 +119,18 @@ export async function handleAdminManageUsers(
       if (!identifier || !name || !department) {
         return jsonResponse({ error: "identifier, name, and department are required." }, 400);
       }
+      if (!ASCII_IDENTIFIER_RE.test(identifier) || identifier.includes("%")) {
+        return jsonResponse(
+          { error: "identifier must use 1–254 non-space ASCII characters without '%'." },
+          400
+        );
+      }
       if (!Number.isInteger(currentSemester) || currentSemester < 1 || currentSemester > 8) {
         return jsonResponse({ error: "current_semester must be between 1 and 8." }, 400);
       }
 
       let resolvedMentor: { id: string; mentor_code: string } | null = null;
-      if (requestedMentorCode) {
+      if (role === "student" && requestedMentorCode) {
         resolvedMentor = await resolveActiveMentor(adminClient, requestedMentorCode);
         if (!resolvedMentor) {
           return jsonResponse(
@@ -133,14 +140,16 @@ export async function handleAdminManageUsers(
         }
       }
 
-      if (!adminClient.auth.admin) {
+      const authAdmin = adminClient.auth?.admin;
+      if (!authAdmin || typeof authAdmin.createUser !== "function") {
         return jsonResponse({ error: "Supabase Auth admin client unavailable." }, 500);
       }
 
-      const { data: createdAuth, error: createErr } = await adminClient.auth.admin.createUser({
+      const { data: createdAuth, error: createErr } = await authAdmin.createUser({
         email,
         password,
         email_confirm: true,
+        ban_duration: "none",
         user_metadata: { name, role, identifier },
       });
       if (createErr || !createdAuth.user) {
@@ -157,7 +166,7 @@ export async function handleAdminManageUsers(
           role,
           identifier,
           roll_no: role === "student" ? identifier : null,
-          reg_no: regNo,
+          reg_no: role === "student" ? regNo : null,
           mentor_code: role === "mentor" ? identifier : null,
           name,
           email,
@@ -167,15 +176,15 @@ export async function handleAdminManageUsers(
           year_label: yearLabel,
           section,
           current_semester: currentSemester,
-          assigned_mentor_id: resolvedMentor?.id ?? null,
-          assigned_mentor_code: resolvedMentor?.mentor_code ?? null,
+          assigned_mentor_id: role === "student" ? resolvedMentor?.id ?? null : null,
+          assigned_mentor_code: role === "student" ? resolvedMentor?.mentor_code ?? null : null,
           account_status: "Active",
         })
         .select()
         .single();
 
       if (profErr || !insertedProfile) {
-        const { error: rollbackErr } = await adminClient.auth.admin.deleteUser(createdAuth.user.id);
+        const { error: rollbackErr } = await authAdmin.deleteUser(createdAuth.user.id);
         return jsonResponse(
           {
             error: (profErr as { message?: string } | null)?.message ?? "Profile creation failed.",
@@ -375,8 +384,8 @@ export async function handleAdminManageUsers(
         );
       }
 
-      const updateUserById = adminClient.auth?.admin?.updateUserById;
-      if (typeof updateUserById !== "function") {
+      const authAdmin = adminClient.auth?.admin;
+      if (!authAdmin || typeof authAdmin.updateUserById !== "function") {
         return jsonResponse(
           { error: "Supabase Auth admin updateUserById capability is unavailable." },
           503
@@ -394,7 +403,7 @@ export async function handleAdminManageUsers(
 
       let authSyncError: string | null = null;
       try {
-        const authRes = await updateUserById(targetId, targetBanPayload);
+        const authRes = await authAdmin.updateUserById(targetId, targetBanPayload);
         if (authRes?.error) {
           authSyncError = authRes.error.message ?? "GoTrue account status sync failed.";
         }
@@ -425,7 +434,7 @@ export async function handleAdminManageUsers(
         let rollbackSucceeded = false;
         let rollbackErrorMessage: string | null = null;
         try {
-          const rollbackRes = await updateUserById(targetId, rollbackBanPayload);
+          const rollbackRes = await authAdmin.updateUserById(targetId, rollbackBanPayload);
           if (rollbackRes?.error) {
             rollbackErrorMessage =
               rollbackRes.error.message ?? "GoTrue compensating rollback returned an error.";

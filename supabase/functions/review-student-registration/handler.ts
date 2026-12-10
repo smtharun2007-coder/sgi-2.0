@@ -177,8 +177,8 @@ export async function handleReviewStudentRegistration(
     );
   }
 
-  const updateUserById = deps.adminClient.auth?.admin?.updateUserById;
-  if (!updateUserById) {
+  const authAdmin = deps.adminClient.auth?.admin;
+  if (!authAdmin || typeof authAdmin.updateUserById !== "function") {
     await deps.adminClient.rpc("mark_student_registration_auth_activated", {
       p_application_id: applicationId,
       p_actor_id: auth.profile.id,
@@ -199,7 +199,7 @@ export async function handleReviewStudentRegistration(
 
   let unbanErrorMsg: string | null = null;
   try {
-    const unbanRes = await updateUserById(decided.auth_user_id, {
+    const unbanRes = await authAdmin.updateUserById(decided.auth_user_id, {
       ban_duration: "none",
       email_confirm: true,
     });

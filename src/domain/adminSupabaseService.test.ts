@@ -433,6 +433,25 @@ describe("Phase 1 Admin live Supabase integration & security controls", () => {
     await expect(
       createUserAccount(
         {
+          role: "mentor",
+          identifier: "MTG 000",
+          name: "Dr. Karthik",
+          email: "karthik@thgroups.edu",
+          password: "StrongPassword!1",
+          department: "CSE",
+          yearLabel: "III Year",
+          section: "A",
+          batchNo: "All",
+          currentSemester: 5,
+        },
+        undefined,
+        fake.client
+      )
+    ).rejects.toThrow(/must not contain spaces/i);
+
+    await expect(
+      createUserAccount(
+        {
           role: "student",
           identifier: "23CSE101",
           name: "Kaviya Priya",

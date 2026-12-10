@@ -225,6 +225,7 @@ export const DEFAULT_SGI_RULE_DRAFT: SgiRuleValidationInput = {
 };
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const ASCII_IDENTIFIER_RE = /^[!-~]{1,254}$/;
 
 function sanitizePostgrestFilterTerm(raw: string): string {
   return raw.trim().replace(/[,()\\*%]/g, " ").replace(/\s+/g, " ").trim();
@@ -690,6 +691,9 @@ export async function createUserAccount(
 
   if (!cleanId || !cleanName || !cleanDept) {
     throw new Error("Identifier, full name, and department are required.");
+  }
+  if (!ASCII_IDENTIFIER_RE.test(cleanId) || cleanId.includes("%")) {
+    throw new Error("Identifier must not contain spaces, '%', or non-ASCII characters.");
   }
   if (!EMAIL_RE.test(cleanEmail)) {
     throw new Error("Enter a valid institutional email address.");
