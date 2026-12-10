@@ -406,6 +406,7 @@ export function App() {
               />
               <Route path="/sap" element={<StudentRoute element={<StudentSapPage />} />} />
               <Route path="/leap" element={<StudentRoute element={<LeapPlacementPage />} />} />
+              <Route path="/placement" element={<StudentRoute element={<Navigate to="/leap" replace />} />} />
               <Route path="/calendar" element={<StudentRoute element={<CalendarPage />} />} />
               <Route
                 path="/announcements"

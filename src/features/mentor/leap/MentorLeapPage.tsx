@@ -37,7 +37,10 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { computeRegistrationWindowStatus } from "@/domain/leapRules";
+import {
+  computeRegistrationWindowStatus,
+  groupLeapSessionsByProgramme,
+} from "@/domain/leapRules";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
@@ -262,6 +265,10 @@ export function MentorLeapPage() {
 
   // Live Supabase LEAP Programme / Session Attendance / Activity / Mock Test state
   const [liveFormBatch, setLiveFormBatch] = React.useState("");
+  const [liveSessionProgId, setLiveSessionProgId] = React.useState<string>("");
+  const [liveSelectedProgFilter, setLiveSelectedProgFilter] = React.useState<string>("ALL");
+  const [previewSessionProgId, setPreviewSessionProgId] = React.useState<string>("");
+  const [previewSelectedProgFilter, setPreviewSelectedProgFilter] = React.useState<string>("ALL");
   const [liveSessVenue, setLiveSessVenue] = React.useState("LEAP Training Hall");
   const [liveTestDuration, setLiveTestDuration] = React.useState("90 mins");
   const [liveAttSess, setLiveAttSess] = React.useState<LiveLeapTrainingSessionItem | null>(null);
@@ -473,13 +480,16 @@ export function MentorLeapPage() {
       title: progTitle.trim(),
       category: progCategory,
       coordinator: "Dr. Meenakshi Sundaram",
-      sessionsCount: 1,
+      sessionsCount: 0,
       eligibility: "Active Cohort",
       status: "Available",
     };
     setProgrammes([nextProg, ...programmes]);
+    setPreviewSessionProgId(nextProg.id);
+    setPreviewSelectedProgFilter(nextProg.id);
+    setSessTrack(nextProg.title);
     setProgTitle("");
-    showToast(`Created training programme "${nextProg.title}".`);
+    showToast(`Created training programme "${nextProg.title}" and selected it for sessions.`);
   };
 
   const handleCreateSession = (e: React.FormEvent) => {
@@ -489,10 +499,18 @@ export function MentorLeapPage() {
       return;
     }
     if (!sessTitle.trim()) return;
+    const effectivePreviewProgId =
+      previewSessionProgId ||
+      (previewSelectedProgFilter !== "ALL" ? previewSelectedProgFilter : programmes[0]?.id ?? "__custom");
+    const matchedProg =
+      effectivePreviewProgId !== "__custom"
+        ? programmes.find((p) => p.id === effectivePreviewProgId)
+        : undefined;
     const nextSess: LeapTrainingSessionItem = {
       id: `sess-${sessions.length + 10}`,
+      programmeId: matchedProg?.id ?? null,
       sessionNumber: sessions.length + 1,
-      track: sessTrack,
+      track: matchedProg ? matchedProg.title : sessTrack.trim() || "General Track",
       title: sessTitle.trim(),
       dateLabel: sessDate,
       timeLabel: sessTime,
@@ -500,8 +518,17 @@ export function MentorLeapPage() {
       attendance: undefined,
     };
     setSessions([nextSess, ...sessions]);
+    if (matchedProg) {
+      setProgrammes((prev) =>
+        prev.map((p) =>
+          p.id === matchedProg.id ? { ...p, sessionsCount: p.sessionsCount + 1 } : p
+        )
+      );
+    }
     setSessTitle("");
-    showToast(`Scheduled Session #${nextSess.sessionNumber}: "${nextSess.title}".`);
+    showToast(
+      `Scheduled Session #${nextSess.sessionNumber}: "${nextSess.title}"${matchedProg ? ` under ${matchedProg.title}` : ""}.`
+    );
   };
 
   const openAttendanceDialog = (sess: LeapTrainingSessionItem) => {
@@ -744,14 +771,20 @@ export function MentorLeapPage() {
       }
       setLiveBusy(true);
       try {
-        await createLiveLeapProgrammeRpc({
+        const created = await createLiveLeapProgrammeRpc({
           title: progTitle.trim(),
           category: progCategory,
           batchNo: targetBatch,
         });
         setProgTitle("");
         await reloadLiveLeap();
-        showToast(`Created LEAP programme for batch ${targetBatch}.`);
+        if (created) {
+          setLiveSessionProgId(created.id);
+          setLiveSelectedProgFilter(created.id);
+          setSessTrack(created.title);
+          setLiveFormBatch(created.batchNo);
+        }
+        showToast(`Created LEAP programme for batch ${targetBatch}. Sessions added next will link under this programme.`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to create LEAP programme.", "err");
       } finally {
@@ -759,21 +792,36 @@ export function MentorLeapPage() {
       }
     };
 
+    const resolvedSessionProgId =
+      liveSessionProgId === "__custom"
+        ? "__custom"
+        : liveProgrammes.some((p) => p.id === liveSessionProgId)
+          ? liveSessionProgId
+          : liveSelectedProgFilter !== "ALL" && liveProgrammes.some((p) => p.id === liveSelectedProgFilter)
+            ? liveSelectedProgFilter
+            : liveProgrammes[0]?.id ?? "__custom";
+
+    const selectedSessionProg =
+      resolvedSessionProgId !== "__custom"
+        ? liveProgrammes.find((p) => p.id === resolvedSessionProgId)
+        : undefined;
+
     const handleLiveCreateSession = async (e: React.FormEvent) => {
       e.preventDefault();
-      const targetBatch = resolveLiveBatchInput();
+      const matchedProg =
+        resolvedSessionProgId !== "__custom"
+          ? liveProgrammes.find((p) => p.id === resolvedSessionProgId)
+          : undefined;
+      const targetBatch = matchedProg ? matchedProg.batchNo : resolveLiveBatchInput();
       if (!sessTitle.trim() || !targetBatch || !sessDate) {
-        showToast("Enter session title, date, and target batch.", "err");
+        showToast("Enter session title, date, and programme or target batch.", "err");
         return;
       }
       setLiveBusy(true);
       try {
-        const matchedProg = liveProgrammes.find(
-          (p) => p.title.toLowerCase() === sessTrack.trim().toLowerCase()
-        );
         await createLiveLeapTrainingSessionRpc({
           title: sessTitle.trim(),
-          track: sessTrack.trim() || "General Track",
+          track: matchedProg ? matchedProg.title : sessTrack.trim() || "General Track",
           batchNo: targetBatch,
           sessionDate: sessDate,
           timeLabel: sessTime.trim() || "03:30 PM",
@@ -781,8 +829,15 @@ export function MentorLeapPage() {
           programmeId: matchedProg?.id ?? null,
         });
         setSessTitle("");
+        if (matchedProg) {
+          setLiveSelectedProgFilter(matchedProg.id);
+        }
         await reloadLiveLeap();
-        showToast("Scheduled LEAP training session in Supabase.");
+        showToast(
+          matchedProg
+            ? `Scheduled LEAP session under "${matchedProg.title}" (Batch ${matchedProg.batchNo}).`
+            : "Scheduled LEAP training session in Supabase."
+        );
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to schedule LEAP session.", "err");
       } finally {
@@ -1608,26 +1663,69 @@ export function MentorLeapPage() {
                   </CardHeader>
                   <CardContent>
                     <form onSubmit={handleLiveCreateSession} className="grid grid-cols-2 gap-2 sm:grid-cols-6">
-                      <Input
-                        value={sessTitle}
-                        onChange={(e) => setSessTitle(e.target.value)}
-                        placeholder="Session topic title"
-                        className="col-span-2 h-9 text-xs"
-                        required
-                      />
-                      <Input
-                        value={sessTrack}
-                        onChange={(e) => setSessTrack(e.target.value)}
-                        placeholder="Track"
-                        className="h-9 text-xs"
-                      />
-                      <Input
-                        value={defaultLiveBatch}
-                        onChange={(e) => setLiveFormBatch(e.target.value)}
-                        placeholder="Batch"
-                        className="h-9 font-mono text-xs"
-                        required
-                      />
+                      <div className="col-span-2 sm:col-span-3">
+                        <Label className="text-[11px] text-muted-foreground">Select Programme *</Label>
+                        <select
+                          aria-label="Select Programme"
+                          value={resolvedSessionProgId}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            setLiveSessionProgId(nextId);
+                            if (nextId !== "__custom") {
+                              const picked = liveProgrammes.find((p) => p.id === nextId);
+                              if (picked) {
+                                setSessTrack(picked.title);
+                                setLiveFormBatch(picked.batchNo);
+                                setLiveSelectedProgFilter(picked.id);
+                              }
+                            }
+                          }}
+                          className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs"
+                        >
+                          {liveProgrammes.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.title} · Batch {p.batchNo} ({p.category})
+                            </option>
+                          ))}
+                          <option value="__custom">Custom Track (Unlinked)</option>
+                        </select>
+                      </div>
+                      <div className="col-span-2 sm:col-span-3">
+                        <Label className="text-[11px] text-muted-foreground">Session Topic Title *</Label>
+                        <Input
+                          value={sessTitle}
+                          onChange={(e) => setSessTitle(e.target.value)}
+                          placeholder="Session topic title"
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                      {resolvedSessionProgId === "__custom" ? (
+                        <>
+                          <Input
+                            value={sessTrack}
+                            onChange={(e) => setSessTrack(e.target.value)}
+                            placeholder="Custom Track"
+                            className="h-9 text-xs"
+                          />
+                          <Input
+                            value={defaultLiveBatch}
+                            onChange={(e) => setLiveFormBatch(e.target.value)}
+                            placeholder="Batch"
+                            className="h-9 font-mono text-xs"
+                            required
+                          />
+                        </>
+                      ) : (
+                        <div className="col-span-2 flex h-9 items-center justify-between rounded-lg border border-border/80 bg-muted/30 px-2.5 text-[11px] text-muted-foreground">
+                          <span className="truncate font-medium text-foreground">
+                            {selectedSessionProg?.title}
+                          </span>
+                          <span className="font-mono text-[10px]">
+                            Batch {selectedSessionProg?.batchNo}
+                          </span>
+                        </div>
+                      )}
                       <Input
                         type="date"
                         value={sessDate}
@@ -1660,141 +1758,304 @@ export function MentorLeapPage() {
                 </Card>
               </div>
 
-              {liveProgrammes.length > 0 && (
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                  {liveProgrammes.map((p) => (
-                    <Card key={p.id}>
-                      <CardContent className="space-y-1.5 p-4 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <Badge variant="outline" className="text-[10px]">
-                            {p.category}
-                          </Badge>
-                          <span className="font-mono text-[10px] text-muted-foreground">
-                            Batch {p.batchNo} · {p.sessionsCount} session(s)
-                          </span>
-                        </div>
-                        <div className="font-semibold text-foreground">{p.title}</div>
-                        <div className="text-muted-foreground">Coordinator: {p.coordinatorName}</div>
-                      </CardContent>
-                    </Card>
-                  ))}
-                </div>
-              )}
+              {(() => {
+                const { groups, unlinkedSessions } = groupLeapSessionsByProgramme(
+                  liveProgrammes,
+                  liveSessions
+                );
+                const visibleGroups =
+                  liveSelectedProgFilter === "ALL"
+                    ? groups
+                    : groups.filter((g) => g.programme.id === liveSelectedProgFilter);
 
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-base">
-                    LEAP Sessions &amp; Attendance Controls ({liveSessions.length})
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="px-0 pb-2">
-                  {liveSessions.length === 0 ? (
-                    <div className="px-6 py-4">
-                      <EmptyState
-                        title="No LEAP training sessions scheduled"
-                        description="Schedule a LEAP training session above, then mark cohort attendance or suspend/cancel as needed."
-                      />
-                    </div>
-                  ) : (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Session</TableHead>
-                          <TableHead>Batch / Track</TableHead>
-                          <TableHead>Title &amp; Venue</TableHead>
-                          <TableHead>Schedule</TableHead>
-                          <TableHead className="text-center">Attendance</TableHead>
-                          <TableHead className="text-center">Status</TableHead>
-                          <TableHead className="text-right">Actions</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {liveSessions.map((s) => (
-                          <TableRow key={s.id}>
-                            <TableCell className="font-mono text-xs font-semibold">
-                              #{s.sessionNumber}
-                            </TableCell>
-                            <TableCell className="text-xs text-muted-foreground">
-                              <span className="font-mono text-foreground">{s.batchNo}</span> · {s.track}
-                            </TableCell>
-                            <TableCell className="text-xs">
-                              <div className="font-medium text-foreground">{s.title}</div>
-                              <div className="text-[11px] text-muted-foreground">{s.venue}</div>
-                            </TableCell>
-                            <TableCell className="text-xs text-muted-foreground">
-                              {s.dateLabel} · {s.timeLabel}
-                            </TableCell>
-                            <TableCell className="text-center font-mono text-xs">
-                              {s.presentCount + s.absentCount > 0
-                                ? `${s.presentCount}P / ${s.absentCount}A`
-                                : "Unmarked"}
-                            </TableCell>
-                            <TableCell className="text-center">
-                              <Badge
-                                variant={
-                                  s.status === "CONDUCTED"
-                                    ? "success"
-                                    : s.status === "SUSPENDED" || s.status === "CANCELLED"
-                                      ? "outline"
-                                      : "warning"
-                                }
-                              >
-                                {s.status}
-                              </Badge>
-                            </TableCell>
-                            <TableCell className="text-right">
-                              <div className="inline-flex gap-1.5">
-                                {s.status !== "SUSPENDED" && s.status !== "CANCELLED" && (
+                const getRegSummaryForBatch = (batchNo: string) => {
+                  const norm = batchNo.trim().toUpperCase();
+                  const batchApps = liveApps.filter(
+                    (a) => norm === "ALL" || a.batchNo.trim().toUpperCase() === norm
+                  );
+                  const accepted = batchApps.filter((a) => a.enrollmentDecision === "ACCEPTED").length;
+                  const pending = batchApps.filter((a) => a.enrollmentDecision === "PENDING").length;
+                  const batchWin = liveWindows.find(
+                    (w) =>
+                      w.targetType === "ENROLLMENT" &&
+                      (w.batchNo.trim().toUpperCase() === norm || w.batchNo.trim().toUpperCase() === "ALL")
+                  );
+                  const winStatus = batchWin ? computeRegistrationWindowStatus(batchWin, nowMs) : null;
+                  const batchActivities = liveActivities.filter(
+                    (a) => norm === "ALL" || a.batchNo.trim().toUpperCase() === norm
+                  );
+                  const activityRegs = batchActivities.reduce(
+                    (sum, a) => sum + a.registeredStudents.length,
+                    0
+                  );
+                  return { accepted, pending, winStatus, activityCount: batchActivities.length, activityRegs };
+                };
+
+                const renderLiveSessionsTable = (rows: LiveLeapTrainingSessionItem[]) => (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Session</TableHead>
+                        <TableHead>Batch / Track</TableHead>
+                        <TableHead>Title &amp; Venue</TableHead>
+                        <TableHead>Schedule</TableHead>
+                        <TableHead className="text-center">Attendance</TableHead>
+                        <TableHead className="text-center">Status</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {rows.map((s) => (
+                        <TableRow key={s.id}>
+                          <TableCell className="font-mono text-xs font-semibold">
+                            #{s.sessionNumber}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            <span className="font-mono text-foreground">{s.batchNo}</span> · {s.track}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            <div className="font-medium text-foreground">{s.title}</div>
+                            <div className="text-[11px] text-muted-foreground">{s.venue}</div>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {s.dateLabel} · {s.timeLabel}
+                          </TableCell>
+                          <TableCell className="text-center font-mono text-xs">
+                            {s.presentCount + s.absentCount > 0
+                              ? `${s.presentCount}P / ${s.absentCount}A`
+                              : "Unmarked"}
+                          </TableCell>
+                          <TableCell className="text-center">
+                            <Badge
+                              variant={
+                                s.status === "CONDUCTED"
+                                  ? "success"
+                                  : s.status === "SUSPENDED" || s.status === "CANCELLED"
+                                    ? "outline"
+                                    : "warning"
+                              }
+                            >
+                              {s.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="inline-flex gap-1.5">
+                              {s.status !== "SUSPENDED" && s.status !== "CANCELLED" && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={liveBusy}
+                                  className="h-7 text-[11px]"
+                                  onClick={() => openLiveAttendanceDialog(s)}
+                                >
+                                  {s.status === "CONDUCTED" ? "Update Attendance" : "Mark Attendance"}
+                                </Button>
+                              )}
+                              {s.status === "SCHEDULED" && (
+                                <>
                                   <Button
                                     type="button"
                                     size="sm"
-                                    variant="outline"
+                                    variant="ghost"
                                     disabled={liveBusy}
-                                    className="h-7 text-[11px]"
-                                    onClick={() => openLiveAttendanceDialog(s)}
+                                    className="h-7 text-[11px] text-amber-600"
+                                    onClick={() => {
+                                      setLiveSuspendReason("");
+                                      setLiveSuspendSess({ session: s, mode: "SUSPENDED" });
+                                    }}
                                   >
-                                    {s.status === "CONDUCTED" ? "Update Attendance" : "Mark Attendance"}
+                                    Suspend
                                   </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={liveBusy}
+                                    className="h-7 text-[11px] text-destructive"
+                                    onClick={() => {
+                                      setLiveSuspendReason("");
+                                      setLiveSuspendSess({ session: s, mode: "CANCELLED" });
+                                    }}
+                                  >
+                                    Cancel
+                                  </Button>
+                                </>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                );
+
+                return (
+                  <div className="space-y-4">
+                    {liveProgrammes.length > 0 && (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-foreground">
+                            Select a Programme to filter its sessions &amp; registration standing
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={liveSelectedProgFilter === "ALL" ? "default" : "outline"}
+                              className="h-7 text-[11px]"
+                              onClick={() => setLiveSelectedProgFilter("ALL")}
+                            >
+                              All Programmes ({liveProgrammes.length})
+                            </Button>
+                            {liveProgrammes.map((p) => (
+                              <Button
+                                key={`chip-${p.id}`}
+                                type="button"
+                                size="sm"
+                                variant={liveSelectedProgFilter === p.id ? "default" : "outline"}
+                                className="h-7 text-[11px]"
+                                onClick={() => {
+                                  setLiveSelectedProgFilter(p.id);
+                                  setLiveSessionProgId(p.id);
+                                  setSessTrack(p.title);
+                                  setLiveFormBatch(p.batchNo);
+                                }}
+                              >
+                                {p.title}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                          {liveProgrammes.map((p) => {
+                            const selected = liveSelectedProgFilter === p.id;
+                            const reg = getRegSummaryForBatch(p.batchNo);
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => {
+                                  const next = selected ? "ALL" : p.id;
+                                  setLiveSelectedProgFilter(next);
+                                  if (next !== "ALL") {
+                                    setLiveSessionProgId(p.id);
+                                    setSessTrack(p.title);
+                                    setLiveFormBatch(p.batchNo);
+                                  }
+                                }}
+                                className={`rounded-xl border p-4 text-left text-xs transition-all ${
+                                  selected
+                                    ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                                    : "border-border bg-card hover:border-primary/40"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <Badge variant="outline" className="text-[10px]">
+                                    {p.category}
+                                  </Badge>
+                                  <span className="font-mono text-[10px] text-muted-foreground">
+                                    Batch {p.batchNo} · {p.sessionsCount} session(s)
+                                  </span>
+                                </div>
+                                <div className="mt-1.5 font-semibold text-foreground">{p.title}</div>
+                                <div className="text-muted-foreground">Coordinator: {p.coordinatorName}</div>
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                  <Badge variant={reg.winStatus === "OPEN" ? "success" : "secondary"} className="text-[10px]">
+                                    {reg.winStatus ? `Reg ${reg.winStatus}` : "No Window"}
+                                  </Badge>
+                                  <span className="text-muted-foreground">
+                                    {reg.accepted} Enrolled · {reg.pending} Pending
+                                    {reg.activityCount > 0 ? ` · ${reg.activityRegs} Event Regs` : ""}
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {liveProgrammes.length === 0 && liveSessions.length === 0 ? (
+                      <Card>
+                        <CardContent className="px-6 py-4">
+                          <EmptyState
+                            title="No LEAP programmes or sessions scheduled"
+                            description="Create a training programme first, then schedule sessions under it and mark cohort attendance."
+                          />
+                        </CardContent>
+                      </Card>
+                    ) : (
+                      <>
+                        {visibleGroups.map(({ programme, sessions: progSessions }) => {
+                          const reg = getRegSummaryForBatch(programme.batchNo);
+                          return (
+                            <Card key={`group-${programme.id}`}>
+                              <CardHeader className="flex flex-col gap-2 pb-2 sm:flex-row sm:items-center sm:justify-between">
+                                <div className="space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <CardTitle className="text-base">{programme.title}</CardTitle>
+                                    <Badge variant="outline" className="text-[10px]">
+                                      {programme.category}
+                                    </Badge>
+                                    <Badge variant="secondary" className="font-mono text-[10px]">
+                                      Batch {programme.batchNo}
+                                    </Badge>
+                                  </div>
+                                  <div className="text-[11px] text-muted-foreground">
+                                    Coordinator: {programme.coordinatorName} · Registration:{" "}
+                                    {reg.winStatus ?? "No Active Window"} ({reg.accepted} Accepted, {reg.pending} Pending)
+                                    {reg.activityCount > 0
+                                      ? ` · ${reg.activityCount} Batch Event(s) (${reg.activityRegs} registered)`
+                                      : ""}
+                                  </div>
+                                </div>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 text-[11px]"
+                                  onClick={() => {
+                                    setLiveSessionProgId(programme.id);
+                                    setSessTrack(programme.title);
+                                    setLiveFormBatch(programme.batchNo);
+                                    setLiveSelectedProgFilter(programme.id);
+                                  }}
+                                >
+                                  Target for New Session ({progSessions.length})
+                                </Button>
+                              </CardHeader>
+                              <CardContent className="px-0 pb-2">
+                                {progSessions.length === 0 ? (
+                                  <div className="px-6 py-4 text-xs text-muted-foreground">
+                                    No sessions scheduled under <strong>{programme.title}</strong> yet. Use the Schedule Session form above with this programme selected.
+                                  </div>
+                                ) : (
+                                  renderLiveSessionsTable(progSessions)
                                 )}
-                                {s.status === "SCHEDULED" && (
-                                  <>
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="ghost"
-                                      disabled={liveBusy}
-                                      className="h-7 text-[11px] text-amber-600"
-                                      onClick={() => {
-                                        setLiveSuspendReason("");
-                                        setLiveSuspendSess({ session: s, mode: "SUSPENDED" });
-                                      }}
-                                    >
-                                      Suspend
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="ghost"
-                                      disabled={liveBusy}
-                                      className="h-7 text-[11px] text-destructive"
-                                      onClick={() => {
-                                        setLiveSuspendReason("");
-                                        setLiveSuspendSess({ session: s, mode: "CANCELLED" });
-                                      }}
-                                    >
-                                      Cancel
-                                    </Button>
-                                  </>
-                                )}
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  )}
-                </CardContent>
-              </Card>
+                              </CardContent>
+                            </Card>
+                          );
+                        })}
+
+                        {liveSelectedProgFilter === "ALL" && unlinkedSessions.length > 0 && (
+                          <Card>
+                            <CardHeader className="pb-2">
+                              <CardTitle className="text-base">
+                                Other / Custom Track Sessions ({unlinkedSessions.length})
+                              </CardTitle>
+                            </CardHeader>
+                            <CardContent className="px-0 pb-2">
+                              {renderLiveSessionsTable(unlinkedSessions)}
+                            </CardContent>
+                          </Card>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
             </TabsContent>
 
             <TabsContent value="tests" className="mt-4 space-y-5">
@@ -2762,18 +3023,38 @@ export function MentorLeapPage() {
                 </CardHeader>
                 <CardContent>
                   <form onSubmit={handleCreateSession} className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+                    <select
+                      aria-label="Select Preview Programme"
+                      value={
+                        previewSessionProgId ||
+                        (previewSelectedProgFilter !== "ALL"
+                          ? previewSelectedProgFilter
+                          : programmes[0]?.id ?? "__custom")
+                      }
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setPreviewSessionProgId(nextId);
+                        const picked = programmes.find((p) => p.id === nextId);
+                        if (picked) {
+                          setSessTrack(picked.title);
+                          setPreviewSelectedProgFilter(picked.id);
+                        }
+                      }}
+                      className="col-span-2 h-9 rounded-lg border border-input bg-background px-2.5 text-xs"
+                    >
+                      {programmes.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.title} ({p.category})
+                        </option>
+                      ))}
+                      <option value="__custom">Custom Track</option>
+                    </select>
                     <Input
                       value={sessTitle}
                       onChange={(e) => setSessTitle(e.target.value)}
                       placeholder="Topic title"
                       className="col-span-2 h-9 text-xs"
                       required
-                    />
-                    <Input
-                      value={sessTrack}
-                      onChange={(e) => setSessTrack(e.target.value)}
-                      placeholder="Track"
-                      className="h-9 text-xs"
                     />
                     <Input
                       type="date"
@@ -2787,34 +3068,77 @@ export function MentorLeapPage() {
                       placeholder="Time"
                       className="h-9 text-xs"
                     />
-                    <Button type="submit" size="sm" disabled={!canMutate} className="h-9 text-xs">
-                      Add Session
+                    <Button type="submit" size="sm" disabled={!canMutate} className="col-span-2 sm:col-span-6 h-9 text-xs">
+                      Add Session Under Programme
                     </Button>
                   </form>
                 </CardContent>
               </Card>
             </div>
 
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">
-                  Sessions &amp; Attendance Controls (Conducted / Suspend / Mark Roster)
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="px-0 pb-2">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Session</TableHead>
-                      <TableHead>Track</TableHead>
-                      <TableHead>Title</TableHead>
-                      <TableHead>Schedule</TableHead>
-                      <TableHead className="text-center">Status</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {sessions.map((s) => (
+            {(() => {
+              const { groups, unlinkedSessions } = groupLeapSessionsByProgramme(programmes, sessions);
+              const visiblePreviewGroups =
+                previewSelectedProgFilter === "ALL"
+                  ? groups
+                  : groups.filter((g) => g.programme.id === previewSelectedProgFilter);
+              const previewSessionsToShow =
+                previewSelectedProgFilter === "ALL"
+                  ? [...visiblePreviewGroups.flatMap((g) => g.sessions), ...unlinkedSessions]
+                  : visiblePreviewGroups.flatMap((g) => g.sessions);
+
+              return (
+                <>
+                  {programmes.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={previewSelectedProgFilter === "ALL" ? "default" : "outline"}
+                        className="h-7 text-[11px]"
+                        onClick={() => setPreviewSelectedProgFilter("ALL")}
+                      >
+                        All Programmes ({programmes.length})
+                      </Button>
+                      {programmes.map((p) => (
+                        <Button
+                          key={`preview-prog-${p.id}`}
+                          type="button"
+                          size="sm"
+                          variant={previewSelectedProgFilter === p.id ? "default" : "outline"}
+                          className="h-7 text-[11px]"
+                          onClick={() => {
+                            setPreviewSelectedProgFilter(p.id);
+                            setPreviewSessionProgId(p.id);
+                            setSessTrack(p.title);
+                          }}
+                        >
+                          {p.title} ({groups.find((g) => g.programme.id === p.id)?.sessions.length ?? 0})
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+
+                  <Card>
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-base">
+                        Sessions &amp; Attendance Controls (Conducted / Suspend / Mark Roster)
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="px-0 pb-2">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Session</TableHead>
+                            <TableHead>Track / Programme</TableHead>
+                            <TableHead>Title</TableHead>
+                            <TableHead>Schedule</TableHead>
+                            <TableHead className="text-center">Status</TableHead>
+                            <TableHead className="text-right">Actions</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {previewSessionsToShow.map((s) => (
                       <TableRow key={s.id}>
                         <TableCell className="font-mono text-xs font-semibold">
                           #{s.sessionNumber}
@@ -2891,6 +3215,9 @@ export function MentorLeapPage() {
                 </Table>
               </CardContent>
             </Card>
+                </>
+              );
+            })()}
           </TabsContent>
 
           {/* 4. Activities & Registrations */}

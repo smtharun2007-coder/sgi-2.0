@@ -286,6 +286,7 @@ export interface LeapProgramme {
   id: string;
   title: string;
   category: string;
+  batchNo?: string;
   coordinator: string;
   sessionsCount: number;
   status: "Enrolled" | "Available" | "Completed";
@@ -294,11 +295,14 @@ export interface LeapProgramme {
 
 export interface LeapTrainingSessionItem {
   id: string;
+  programmeId?: string | null;
+  batchNo?: string;
   sessionNumber: number;
   track: string;
   title: string;
   dateLabel: string;
   timeLabel: string;
+  venue?: string;
   status: "CONDUCTED" | "SCHEDULED" | "SUSPENDED" | "CANCELLED";
   attendance?: "PRESENT" | "ABSENT";
 }

@@ -82,7 +82,7 @@ export function CalendarPage() {
             category: "LEAP Training",
             locationOrMode: `Batch ${w.batchNo}`,
             description: `${w.targetType} window deadline`,
-            targetPath: "/placement",
+            targetPath: "/leap",
           });
         }
       }

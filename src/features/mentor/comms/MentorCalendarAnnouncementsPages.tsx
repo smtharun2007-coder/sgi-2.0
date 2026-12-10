@@ -345,28 +345,7 @@ export function MentorCalendarPage() {
                     const dayName = new Date(year, month, dayNum).toLocaleString("en-US", {
                       weekday: "short",
                     });
-                    React.useEffect(() => {
-    if (isLiveSupabase && liveCalendarEvents) {
-      setEvents(liveCalendarEvents);
-    }
-  }, [isLiveSupabase, liveCalendarEvents]);
-
-  if (isLiveSupabase && liveLoading && events.length === 0) {
-    return (
-      <AppShell portal="mentor" title="Academic Calendar">
-        <Skeleton className="h-96 w-full rounded-2xl" />
-      </AppShell>
-    );
-  }
-  if (isLiveSupabase && liveError) {
-    return (
-      <AppShell portal="mentor" title="Academic Calendar">
-        <ErrorState message={liveError} onRetry={() => void reloadLive()} />
-      </AppShell>
-    );
-  }
-
-  return (
+                    return (
                       <button
                         key={iso}
                         type="button"

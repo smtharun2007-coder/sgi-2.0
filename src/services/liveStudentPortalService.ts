@@ -1,5 +1,6 @@
 import { getSupabaseClient } from "@/lib/supabase";
 import { validateAndParseCodingProfileUrl } from "@/domain/codingProfileRules";
+import { doesLeapSessionMatchProgramme } from "@/domain/leapRules";
 import { computeStudentSapSemesterSummary } from "@/domain/sapRules";
 import {
   getSgiGradeLabel,
@@ -508,7 +509,7 @@ export async function fetchLiveStudentDashboardExtras(
             ? `Closes ${new Date(String(w.closing_at)).toLocaleDateString()}`
             : "Open",
           detail: `Batch ${String(w.batch_no ?? "Cohort")} · ${String(w.target_type ?? "ENROLLMENT")}`,
-          targetPath: "/placement",
+          targetPath: "/leap",
         });
       }
     }
@@ -1412,11 +1413,14 @@ export async function fetchLiveStudentLeapBundle(
     (sessRes.error ? [] : (sessRes.data ?? [])) as Array<Record<string, any>>
   ).map((s) => ({
     id: String(s.id),
+    programmeId: s.programme_id ? String(s.programme_id) : null,
+    batchNo: String(s.batch_no ?? ""),
     sessionNumber: Number(s.session_number ?? 1),
     track: String(s.track ?? "General Track"),
     title: String(s.title ?? ""),
     dateLabel: String(s.session_date ?? ""),
     timeLabel: String(s.time_label ?? ""),
+    venue: s.venue ? String(s.venue) : undefined,
     status: (s.status as LeapTrainingSessionItem["status"]) ?? "SCHEDULED",
     attendance: attBySessionId.get(String(s.id)),
   }));
@@ -1425,12 +1429,16 @@ export async function fetchLiveStudentLeapBundle(
     (progRes.error ? [] : (progRes.data ?? [])) as Array<Record<string, any>>
   ).map((p) => {
     const pid = String(p.id);
-    const titleLower = String(p.title ?? "").toLowerCase();
-    const sessionsCount = sessions.filter((s) => s.track.toLowerCase() === titleLower).length;
+    const pTitle = String(p.title ?? "");
+    const pBatch = String(p.batch_no ?? "");
+    const sessionsCount = sessions.filter((s) =>
+      doesLeapSessionMatchProgramme(s, { id: pid, title: pTitle, batchNo: pBatch })
+    ).length;
     return {
       id: pid,
-      title: String(p.title ?? ""),
+      title: pTitle,
       category: String(p.category ?? "Technical"),
+      batchNo: pBatch,
       coordinator: String(p.coordinator_name ?? assignedMentorName),
       sessionsCount,
       status: p.status === "COMPLETED" ? "Completed" : application?.enrollmentDecision === "ACCEPTED" ? "Enrolled" : "Available",

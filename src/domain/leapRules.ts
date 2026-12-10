@@ -699,3 +699,79 @@ export function decideInitialEnrollment(
     ],
   };
 }
+
+
+export interface LeapProgrammeMatchTarget {
+  id: string;
+  title: string;
+  batchNo?: string;
+}
+
+export interface LeapSessionMatchTarget {
+  programmeId?: string | null;
+  track: string;
+  batchNo?: string;
+}
+
+function normalizeBatchCode(batchNo?: string): string {
+  return String(batchNo ?? "").trim().toUpperCase();
+}
+
+export function doesLeapSessionMatchProgramme(
+  session: LeapSessionMatchTarget,
+  programme: LeapProgrammeMatchTarget
+): boolean {
+  if (session.programmeId) {
+    return session.programmeId === programme.id;
+  }
+  const trackMatches =
+    session.track.trim().toLowerCase() === programme.title.trim().toLowerCase();
+  if (!trackMatches) return false;
+  const sessBatch = normalizeBatchCode(session.batchNo);
+  const progBatch = normalizeBatchCode(programme.batchNo);
+  if (!sessBatch || !progBatch || sessBatch === "ALL" || progBatch === "ALL") {
+    return true;
+  }
+  return sessBatch === progBatch;
+}
+
+export function groupLeapSessionsByProgramme<
+  P extends LeapProgrammeMatchTarget,
+  S extends LeapSessionMatchTarget,
+>(
+  programmes: P[],
+  sessions: S[]
+): {
+  groups: Array<{ programme: P; sessions: S[] }>;
+  unlinkedSessions: S[];
+} {
+  const byProgId = new Map<string, S[]>();
+  for (const p of programmes) {
+    byProgId.set(p.id, []);
+  }
+  const unlinkedSessions: S[] = [];
+
+  for (const s of sessions) {
+    const exactMatch = s.programmeId
+      ? programmes.find((p) => p.id === s.programmeId)
+      : undefined;
+    const matchedProgramme =
+      exactMatch ??
+      (!s.programmeId
+        ? programmes.find((p) => doesLeapSessionMatchProgramme(s, p))
+        : undefined);
+    if (matchedProgramme) {
+      byProgId.get(matchedProgramme.id)?.push(s);
+    } else {
+      unlinkedSessions.push(s);
+    }
+  }
+
+  return {
+    groups: programmes.map((programme) => ({
+      programme,
+      sessions: byProgId.get(programme.id) ?? [],
+    })),
+    unlinkedSessions,
+  };
+}

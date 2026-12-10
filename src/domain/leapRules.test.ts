@@ -7,7 +7,9 @@ import {
   computeRegistrationWindowStatus,
   createRegistrationWindow,
   decideModificationRequest,
+  doesLeapSessionMatchProgramme,
   formatCountdownRemaining,
+  groupLeapSessionsByProgramme,
   reopenRegistrationWindow,
   requestApplicationModification,
   submitAndLockApplication,
@@ -572,6 +574,8 @@ describe("Migration 0022 — Live LEAP Events, Sessions, Attendance & Mock Tests
         authMode: "supabase",
       });
       expect(stuBundle.modulesAvailable).toBe(true);
+      expect(stuBundle.sessions[0].programmeId).toBe("prog-1");
+      expect(stuBundle.programmes[0].sessionsCount).toBe(1);
       expect(stuBundle.sessions[0].attendance).toBe("PRESENT");
       expect(stuBundle.activities[0].registered).toBe(true);
       expect(stuBundle.mockTests[0].scoredMarks).toBe(84);
@@ -594,5 +598,59 @@ describe("Migration 0022 — Live LEAP Events, Sessions, Attendance & Mock Tests
       vi.doUnmock("@/services/profileMediaService");
       vi.resetModules();
     }
+  });
+});
+
+describe("LEAP Programme-Session Grouping & Calendar /leap Routing", () => {
+  it("groups sessions under their selected Programme by programmeId and avoids batch cross-contamination on track fallback", () => {
+    const programmes = [
+      { id: "prog-a", title: "DSA Sprint", batchNo: "11TCS20" },
+      { id: "prog-b", title: "DSA Sprint", batchNo: "22CSE" },
+      { id: "prog-c", title: "Cloud Bootcamp", batchNo: "11TCS20" },
+    ];
+    const sessions = [
+      { id: "s1", programmeId: "prog-a", track: "Legacy Track Name", batchNo: "11TCS20" },
+      { id: "s2", programmeId: null, track: "DSA Sprint", batchNo: "22CSE" },
+      { id: "s3", programmeId: null, track: "Unlinked Seminar", batchNo: "11TCS20" },
+    ];
+
+    expect(doesLeapSessionMatchProgramme(sessions[0], programmes[0])).toBe(true);
+    expect(doesLeapSessionMatchProgramme(sessions[0], programmes[1])).toBe(false);
+    expect(doesLeapSessionMatchProgramme(sessions[1], programmes[0])).toBe(false);
+    expect(doesLeapSessionMatchProgramme(sessions[1], programmes[1])).toBe(true);
+
+    const grouped = groupLeapSessionsByProgramme(programmes, sessions);
+    expect(grouped.groups).toHaveLength(3);
+    expect(grouped.groups[0].sessions.map((s) => s.id)).toEqual(["s1"]);
+    expect(grouped.groups[1].sessions.map((s) => s.id)).toEqual(["s2"]);
+    expect(grouped.groups[2].sessions).toEqual([]);
+    expect(grouped.unlinkedSessions.map((s) => s.id)).toEqual(["s3"]);
+  });
+
+  it("routes Calendar LEAP events and Dashboard LEAP links to /leap instead of stale /placement route", () => {
+    const calendarSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/student/calendar/CalendarPage.tsx"),
+      "utf8"
+    );
+    const studentSvcSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/services/liveStudentPortalService.ts"),
+      "utf8"
+    );
+    const appSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/App.tsx"),
+      "utf8"
+    );
+    const mentorCalSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/mentor/comms/MentorCalendarAnnouncementsPages.tsx"),
+      "utf8"
+    );
+
+    expect(calendarSrc).not.toContain('"/placement"');
+    expect(calendarSrc).toContain('targetPath: "/leap"');
+    expect(studentSvcSrc).not.toContain('"/placement"');
+    expect(studentSvcSrc).toContain('targetPath: "/leap"');
+    expect(appSrc).toContain('path="/leap"');
+    expect(appSrc).toContain('path="/placement"');
+    expect(mentorCalSrc).not.toMatch(/map\(\(dayNum\)[\s\S]*useEffect/i);
   });
 });

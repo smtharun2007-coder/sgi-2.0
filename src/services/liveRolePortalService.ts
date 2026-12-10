@@ -1,4 +1,5 @@
 import { getSupabaseClient } from "@/lib/supabase";
+import { doesLeapSessionMatchProgramme } from "@/domain/leapRules";
 import { computeStudentSapSemesterSummary } from "@/domain/sapRules";
 import { getSgiGradeLabel } from "@/domain/sgiRules";
 import type { LiveMonthlyAttendanceReport } from "@/services/liveStudentPortalService";
@@ -1026,15 +1027,16 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
     (progRes.error ? [] : (progRes.data ?? [])) as Array<Record<string, any>>
   ).map((p) => {
     const pid = String(p.id);
-    const titleLower = String(p.title ?? "").toLowerCase();
-    const count = sessions.filter(
-      (s) => s.programmeId === pid || s.track.toLowerCase() === titleLower
+    const pTitle = String(p.title ?? "");
+    const pBatch = String(p.batch_no ?? "");
+    const count = sessions.filter((s) =>
+      doesLeapSessionMatchProgramme(s, { id: pid, title: pTitle, batchNo: pBatch })
     ).length;
     return {
       id: pid,
-      title: String(p.title ?? ""),
+      title: pTitle,
       category: String(p.category ?? "Technical"),
-      batchNo: String(p.batch_no ?? ""),
+      batchNo: pBatch,
       coordinatorName: String(p.coordinator_name ?? "Coordinator"),
       eligibility: String(p.eligibility ?? "All Enrolled LEAP Students"),
       status: String(p.status ?? "ACTIVE"),
@@ -1118,15 +1120,24 @@ export async function createLiveLeapProgrammeRpc(params: {
   category: string;
   batchNo: string;
   eligibility?: string;
-}): Promise<void> {
+}): Promise<{ id: string; title: string; batchNo: string } | null> {
   const client = requireLiveClient();
-  const { error } = await client.rpc("create_leap_programme", {
+  const { data, error } = await client.rpc("create_leap_programme", {
     p_title: params.title,
     p_category: params.category,
     p_batch_no: params.batchNo,
     p_eligibility: params.eligibility ?? null,
   });
   if (error) throw new Error(error.message);
+  if (data && typeof data === "object" && "id" in data) {
+    const row = data as Record<string, unknown>;
+    return {
+      id: String(row.id),
+      title: String(row.title ?? params.title),
+      batchNo: String(row.batch_no ?? params.batchNo),
+    };
+  }
+  return null;
 }
 
 export async function createLiveLeapTrainingSessionRpc(params: {

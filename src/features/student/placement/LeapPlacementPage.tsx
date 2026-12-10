@@ -59,6 +59,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useMockAuth } from "@/context/MockAuthContext";
 import {
   computeRegistrationWindowStatus,
+  groupLeapSessionsByProgramme,
   validateCodingUrlStrict,
 } from "@/domain/leapRules";
 import {
@@ -195,6 +196,7 @@ export function LeapPlacementPage() {
     : "CLOSED";
 
   const [activeTab, setActiveTab] = React.useState("overview");
+  const [selectedProgrammeId, setSelectedProgrammeId] = React.useState<string>("ALL");
   const [registeredProgIds, setRegisteredProgIds] = React.useState<string[]>([]);
   const [cancelActivityId, setCancelActivityId] = React.useState<string | null>(null);
 
@@ -690,105 +692,207 @@ export function LeapPlacementPage() {
                     />
                   </div>
 
-                  {liveProgrammes.length > 0 && (
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                      {liveProgrammes.map((p) => (
-                        <Card key={p.id}>
-                          <CardContent className="space-y-1.5 p-4 text-xs">
-                            <div className="flex items-center justify-between gap-2">
-                              <Badge variant="outline" className="text-[10px]">
-                                {p.category}
-                              </Badge>
-                              <Badge variant="secondary" className="text-[10px]">
-                                {p.status}
-                              </Badge>
-                            </div>
-                            <div className="font-semibold text-foreground">{p.title}</div>
-                            <div className="text-muted-foreground">
-                              Coordinator: {p.coordinator} · {p.sessionsCount} session(s)
-                            </div>
-                          </CardContent>
-                        </Card>
-                      ))}
-                    </div>
-                  )}
+                  {(() => {
+                    const { groups, unlinkedSessions } = groupLeapSessionsByProgramme(
+                      liveProgrammes,
+                      liveSessions
+                    );
+                    const visibleGroups =
+                      selectedProgrammeId === "ALL"
+                        ? groups
+                        : groups.filter((g) => g.programme.id === selectedProgrammeId);
+                    const registeredActivityCount = liveActivities.filter((a) => a.registered).length;
 
-                  <Card>
-                    <CardHeader className="pb-2">
-                      <CardTitle className="text-base">
-                        LEAP Training Sessions &amp; Attendance ({liveSessions.length})
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="px-0 pb-2">
-                      {liveSessions.length === 0 ? (
-                        <div className="px-6 py-4">
-                          <EmptyState
-                            title="No LEAP training sessions scheduled yet"
-                            description="Scheduled LEAP sessions and your marked attendance will appear here."
-                          />
-                        </div>
-                      ) : (
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead>Session</TableHead>
-                              <TableHead>Track</TableHead>
-                              <TableHead>Topic</TableHead>
-                              <TableHead>Schedule</TableHead>
-                              <TableHead className="text-center">Session State</TableHead>
-                              <TableHead className="text-center">Your Attendance</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {liveSessions.map((sess) => (
-                              <TableRow key={sess.id}>
-                                <TableCell className="font-mono text-xs font-semibold">
-                                  #{sess.sessionNumber}
-                                </TableCell>
-                                <TableCell className="text-xs text-muted-foreground">
-                                  {sess.track}
-                                </TableCell>
-                                <TableCell className="text-xs font-medium text-foreground">
-                                  {sess.title}
-                                </TableCell>
-                                <TableCell className="text-xs text-muted-foreground">
-                                  {sess.dateLabel} · {sess.timeLabel}
-                                </TableCell>
-                                <TableCell className="text-center">
+                    const renderStudentSessionsTable = (rows: typeof liveSessions) => (
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Session</TableHead>
+                            <TableHead>Track</TableHead>
+                            <TableHead>Topic</TableHead>
+                            <TableHead>Schedule</TableHead>
+                            <TableHead className="text-center">Session State</TableHead>
+                            <TableHead className="text-center">Your Attendance</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {rows.map((sess) => (
+                            <TableRow key={sess.id}>
+                              <TableCell className="font-mono text-xs font-semibold">
+                                #{sess.sessionNumber}
+                              </TableCell>
+                              <TableCell className="text-xs text-muted-foreground">
+                                {sess.track}
+                              </TableCell>
+                              <TableCell className="text-xs font-medium text-foreground">
+                                {sess.title}
+                              </TableCell>
+                              <TableCell className="text-xs text-muted-foreground">
+                                {sess.dateLabel} · {sess.timeLabel}
+                              </TableCell>
+                              <TableCell className="text-center">
+                                <Badge
+                                  variant={
+                                    sess.status === "CONDUCTED"
+                                      ? "success"
+                                      : sess.status === "SUSPENDED" || sess.status === "CANCELLED"
+                                        ? "outline"
+                                        : "warning"
+                                  }
+                                  className="text-[10px]"
+                                >
+                                  {sess.status}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-center">
+                                {sess.attendance ? (
                                   <Badge
                                     variant={
-                                      sess.status === "CONDUCTED"
-                                        ? "success"
-                                        : sess.status === "SUSPENDED" || sess.status === "CANCELLED"
-                                          ? "outline"
-                                          : "warning"
+                                      sess.attendance === "PRESENT" ? "success" : "destructive"
                                     }
                                     className="text-[10px]"
                                   >
-                                    {sess.status}
+                                    {sess.attendance}
                                   </Badge>
-                                </TableCell>
-                                <TableCell className="text-center">
-                                  {sess.attendance ? (
-                                    <Badge
-                                      variant={
-                                        sess.attendance === "PRESENT" ? "success" : "destructive"
-                                      }
-                                      className="text-[10px]"
-                                    >
-                                      {sess.attendance}
-                                    </Badge>
+                                ) : (
+                                  <span className="text-[11px] text-muted-foreground">—</span>
+                                )}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    );
+
+                    return (
+                      <div className="space-y-4">
+                        {liveProgrammes.length > 0 && (
+                          <div className="space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-foreground">
+                                Training Programmes &amp; Your Registration ({liveApp?.enrollmentDecision ?? "PENDING"} · {registeredActivityCount} event reg)
+                              </span>
+                              <div className="flex flex-wrap gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant={selectedProgrammeId === "ALL" ? "default" : "outline"}
+                                  className="h-7 text-[11px]"
+                                  onClick={() => setSelectedProgrammeId("ALL")}
+                                >
+                                  All Programmes ({liveProgrammes.length})
+                                </Button>
+                                {liveProgrammes.map((p) => (
+                                  <Button
+                                    key={`stu-chip-${p.id}`}
+                                    type="button"
+                                    size="sm"
+                                    variant={selectedProgrammeId === p.id ? "default" : "outline"}
+                                    className="h-7 text-[11px]"
+                                    onClick={() =>
+                                      setSelectedProgrammeId((prev) => (prev === p.id ? "ALL" : p.id))
+                                    }
+                                  >
+                                    {p.title}
+                                  </Button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                              {liveProgrammes.map((p) => {
+                                const selected = selectedProgrammeId === p.id;
+                                return (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedProgrammeId((prev) => (prev === p.id ? "ALL" : p.id))
+                                    }
+                                    className={`rounded-xl border p-4 text-left text-xs transition-all ${
+                                      selected
+                                        ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                                        : "border-border bg-card hover:border-primary/40"
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <Badge variant="outline" className="text-[10px]">
+                                        {p.category}
+                                      </Badge>
+                                      <Badge variant={p.status === "Enrolled" ? "success" : "secondary"} className="text-[10px]">
+                                        {p.status}
+                                      </Badge>
+                                    </div>
+                                    <div className="mt-1.5 font-semibold text-foreground">{p.title}</div>
+                                    <div className="text-muted-foreground">
+                                      Coordinator: {p.coordinator} · {p.sessionsCount} session(s)
+                                    </div>
+                                    <div className="mt-1 text-[10px] font-medium text-primary">
+                                      {selected ? "Selected — showing sessions below" : "Click to view sessions under this programme"}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {liveProgrammes.length === 0 && liveSessions.length === 0 ? (
+                          <Card>
+                            <CardContent className="px-6 py-4">
+                              <EmptyState
+                                title="No LEAP training sessions scheduled yet"
+                                description="Scheduled LEAP programmes, sessions, and your marked attendance will appear here."
+                              />
+                            </CardContent>
+                          </Card>
+                        ) : (
+                          <>
+                            {visibleGroups.map(({ programme, sessions: progSessions }) => (
+                              <Card key={`stu-group-${programme.id}`}>
+                                <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+                                  <div>
+                                    <CardTitle className="text-base">
+                                      {programme.title} — Sessions ({progSessions.length})
+                                    </CardTitle>
+                                    <p className="text-[11px] text-muted-foreground">
+                                      {programme.category} · Coordinator: {programme.coordinator} · Enrollment:{" "}
+                                      {liveApp?.enrollmentDecision ?? "PENDING"}
+                                    </p>
+                                  </div>
+                                  <Badge variant="outline" className="text-[10px]">
+                                    {programme.status}
+                                  </Badge>
+                                </CardHeader>
+                                <CardContent className="px-0 pb-2">
+                                  {progSessions.length === 0 ? (
+                                    <div className="px-6 py-4 text-xs text-muted-foreground">
+                                      No sessions scheduled under this programme yet.
+                                    </div>
                                   ) : (
-                                    <span className="text-[11px] text-muted-foreground">—</span>
+                                    renderStudentSessionsTable(progSessions)
                                   )}
-                                </TableCell>
-                              </TableRow>
+                                </CardContent>
+                              </Card>
                             ))}
-                          </TableBody>
-                        </Table>
-                      )}
-                    </CardContent>
-                  </Card>
+
+                            {selectedProgrammeId === "ALL" && unlinkedSessions.length > 0 && (
+                              <Card>
+                                <CardHeader className="pb-2">
+                                  <CardTitle className="text-base">
+                                    Other LEAP Training Sessions &amp; Attendance ({unlinkedSessions.length})
+                                  </CardTitle>
+                                </CardHeader>
+                                <CardContent className="px-0 pb-2">
+                                  {renderStudentSessionsTable(unlinkedSessions)}
+                                </CardContent>
+                              </Card>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <Card>
                     <CardHeader className="pb-2">
@@ -1724,8 +1828,14 @@ export function LeapPlacementPage() {
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               {data.programmes.map((prog) => {
                 const pendingReg = registeredProgIds.includes(prog.id);
+                const isPicked = selectedProgrammeId === prog.id;
                 return (
-                  <Card key={prog.id} className="flex flex-col justify-between">
+                  <Card
+                    key={prog.id}
+                    className={`flex flex-col justify-between transition-all ${
+                      isPicked ? "border-primary ring-1 ring-primary/30" : ""
+                    }`}
+                  >
                     <CardContent className="flex flex-1 flex-col justify-between gap-4 p-5">
                       <div>
                         <div className="flex items-center justify-between gap-2">
@@ -1753,31 +1863,71 @@ export function LeapPlacementPage() {
                         </p>
                         <p className="mt-2 font-mono text-[11px] text-primary">{prog.eligibility}</p>
                       </div>
-                      {prog.status === "Available" && !pendingReg && (
+                      <div className="flex flex-wrap gap-2">
                         <Button
                           type="button"
                           size="sm"
-                          className="w-full text-xs"
-                          onClick={() => handleApplyProgramme(prog.id, prog.title)}
+                          variant={isPicked ? "default" : "outline"}
+                          className="flex-1 text-xs"
+                          onClick={() =>
+                            setSelectedProgrammeId((prev) => (prev === prog.id ? "ALL" : prog.id))
+                          }
                         >
-                          Enroll in Programme
+                          {isPicked ? "Showing Sessions" : "View Sessions"}
                         </Button>
-                      )}
+                        {prog.status === "Available" && !pendingReg && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="flex-1 text-xs"
+                            onClick={() => handleApplyProgramme(prog.id, prog.title)}
+                          >
+                            Enroll in Programme
+                          </Button>
+                        )}
+                      </div>
                     </CardContent>
                   </Card>
                 );
               })}
             </div>
 
+            {(() => {
+              const { groups, unlinkedSessions } = groupLeapSessionsByProgramme(
+                data.programmes,
+                data.sessions
+              );
+              const filteredSessions =
+                selectedProgrammeId === "ALL"
+                  ? [...groups.flatMap((g) => g.sessions), ...unlinkedSessions]
+                  : groups.find((g) => g.programme.id === selectedProgrammeId)?.sessions ?? [];
+              const selectedProg = data.programmes.find((p) => p.id === selectedProgrammeId);
+
+              return (
             <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
                   <CheckCircle2 className="h-4 w-4 text-primary" />
-                  Training Sessions &amp; Attendance History
+                  {selectedProg
+                    ? `${selectedProg.title} — Sessions & Attendance History`
+                    : "Training Sessions & Attendance History"}
                 </CardTitle>
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  {presentCount} / {conductedCount} PRESENT
-                </Badge>
+                <div className="flex items-center gap-2">
+                  {selectedProg && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-xs"
+                      onClick={() => setSelectedProgrammeId("ALL")}
+                    >
+                      Show All
+                    </Button>
+                  )}
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    {presentCount} / {conductedCount} PRESENT
+                  </Badge>
+                </div>
               </CardHeader>
               <CardContent className="px-0 pb-2">
                 <Table>
@@ -1792,7 +1942,7 @@ export function LeapPlacementPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {data.sessions.map((sess) => (
+                    {filteredSessions.map((sess) => (
                       <TableRow key={sess.id}>
                         <TableCell className="font-mono text-xs font-semibold">
                           #{sess.sessionNumber}
@@ -1838,6 +1988,8 @@ export function LeapPlacementPage() {
                 </Table>
               </CardContent>
             </Card>
+              );
+            })()}
           </TabsContent>
 
           {/* 5. Tests & Results (leap_tests.php + leap_results.php) */}
