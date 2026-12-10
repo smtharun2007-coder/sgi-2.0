@@ -345,4 +345,31 @@ describe("SGI 2.0 — Frontend Cleanup, Mock Removal & GitHub Readiness", () => 
 
     vi.resetModules();
   });
+
+  it("routes root recovery callbacks and errors to /reset-password instead of /login", async () => {
+    const { resolveRootRedirectTarget } = await import("@/App");
+
+    expect(resolveRootRedirectTarget("", "")).toBe("/login");
+    expect(resolveRootRedirectTarget("?tab=overview", "")).toBe("/login");
+    expect(
+      resolveRootRedirectTarget("", "#access_token=abc&refresh_token=def&type=recovery")
+    ).toBe("/reset-password#access_token=abc&refresh_token=def&type=recovery");
+    expect(
+      resolveRootRedirectTarget("?code=pkce-code-123", "")
+    ).toBe("/reset-password?code=pkce-code-123");
+    expect(
+      resolveRootRedirectTarget(
+        "?token_hash=tok123&type=recovery",
+        ""
+      )
+    ).toBe("/reset-password?token_hash=tok123&type=recovery");
+    expect(
+      resolveRootRedirectTarget(
+        "",
+        "#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid"
+      )
+    ).toBe(
+      "/reset-password#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid"
+    );
+  });
 });

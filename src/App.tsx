@@ -4,7 +4,7 @@ import { MockAuthProvider, useMockAuth } from "@/context/MockAuthContext";
 import { NotificationProvider, useNotifications } from "@/context/NotificationContext";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { Skeleton } from "@/components/ui/skeleton";
-import { isPreviewAuthEnabled } from "@/lib/supabase";
+import { getSupabaseClient, isPreviewAuthEnabled } from "@/lib/supabase";
 import { RolePortalGuard } from "@/features/shared/RolePortalGuard";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { SignupPage } from "@/features/auth/SignupPage";
@@ -326,6 +326,53 @@ export function PushNavigationBridge() {
   return null;
 }
 
+export function resolveRootRedirectTarget(search: string, hash: string): string {
+  const searchParams = new URLSearchParams(search);
+  const hashParams = new URLSearchParams(hash.replace(/^#/, ""));
+  const isRecovery =
+    hashParams.get("type") === "recovery" ||
+    searchParams.get("type") === "recovery" ||
+    Boolean(searchParams.get("code")) ||
+    hashParams.get("error_code") === "otp_expired" ||
+    searchParams.get("error_code") === "otp_expired" ||
+    Boolean(hashParams.get("error_description") || searchParams.get("error_description"));
+
+  if (isRecovery) {
+    return `/reset-password${search}${hash}`;
+  }
+  return "/login";
+}
+
+function RootEntryRedirect() {
+  const location = useLocation();
+  const effectiveSearch =
+    location.search || (typeof window !== "undefined" ? window.location.search : "");
+  const effectiveHash =
+    location.hash || (typeof window !== "undefined" ? window.location.hash : "");
+  const target = resolveRootRedirectTarget(effectiveSearch, effectiveHash);
+  return <Navigate to={target} replace />;
+}
+
+export function PasswordRecoveryBridge() {
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  React.useEffect(() => {
+    const client = getSupabaseClient();
+    if (!client) return;
+    const { data: listener } = client.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY" && location.pathname !== "/reset-password") {
+        navigate("/reset-password", { replace: true });
+      }
+    });
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, [location.pathname, navigate]);
+
+  return null;
+}
+
 export function App() {
   return (
     <ThemeProvider>
@@ -333,6 +380,7 @@ export function App() {
         <NotificationProvider>
           <AttendanceMonitorBridge />
         <BrowserRouter>
+          <PasswordRecoveryBridge />
           <PushNavigationBridge />
           <React.Suspense fallback={<RouteLoadingFallback />}>
             <Routes>
@@ -401,8 +449,8 @@ export function App() {
               <Route path="/notifications" element={<AuthenticatedRoute element={<NotificationsPage />} />} />
               <Route path="/legal" element={<AuthenticatedRoute element={<LegalPage />} />} />
 
-              <Route path="/" element={<Navigate to="/login" replace />} />
-              <Route path="*" element={<Navigate to="/login" replace />} />
+              <Route path="/" element={<RootEntryRedirect />} />
+              <Route path="*" element={<RootEntryRedirect />} />
             </Routes>
           </React.Suspense>
         </BrowserRouter>
