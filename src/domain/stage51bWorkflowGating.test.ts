@@ -829,6 +829,8 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
     vi.resetModules();
 
     let capturedSelect = "";
+    let capturedReqSelect = "";
+    let capturedReqOrderCol = "";
     const subjectEqCalls: Array<[string, unknown]> = [];
     const subjectNeqCalls: Array<[string, unknown]> = [];
 
@@ -980,7 +982,19 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
           historical_snapshots: [],
         },
       ],
-      academic_approval_requests: [],
+      academic_approval_requests: [
+        {
+          id: "req-ca-5",
+          workflow_id: "wf-5",
+          semester_no: 5,
+          approval_type: "FINAL_CA_GRADES",
+          status: "APPROVED",
+          student_remarks: "Final CA submitted",
+          reviewer_remarks: "Verified by mentor",
+          created_at: "2026-12-08T10:00:00.000Z",
+          reviewed_at: "2026-12-08T12:00:00.000Z",
+        },
+      ],
       sgi_rule_versions: [
         { cat1_max_marks: 50, cat2_max_marks: 50, cat3_max_marks: 100, ca_max_marks: 100 },
       ],
@@ -994,6 +1008,7 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
       const builder: any = {
         select: (cols: string) => {
           if (table === "student_subject_records") capturedSelect = cols;
+          if (table === "academic_approval_requests") capturedReqSelect = cols;
           return builder;
         },
         eq: (col: string, val: unknown) => {
@@ -1009,7 +1024,10 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
           }
           return builder;
         },
-        order: () => builder,
+        order: (col: string) => {
+          if (table === "academic_approval_requests") capturedReqOrderCol = col;
+          return builder;
+        },
         maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
         then: (resolve: (val: { data: any[]; error: null }) => void) =>
           resolve({ data: rows, error: null }),
@@ -1042,8 +1060,21 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
       expect(capturedSelect).toBe(
         "id, workflow_id, semester_no, code, full_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, grade"
       );
+      expect(capturedReqSelect).toBe(
+        "id, workflow_id, semester_no, approval_type, status, student_remarks, reviewer_remarks, created_at, reviewed_at"
+      );
+      expect(capturedReqOrderCol).toBe("created_at");
       expect(subjectEqCalls).toEqual([["student_id", "stu-uuid-1"]]);
       expect(subjectNeqCalls).toEqual([["credit_status", "REMOVED"]]);
+
+      expect(overview.approvals).toHaveLength(1);
+      expect(overview.approvals[0]).toMatchObject({
+        type: "FINAL CA GRADES",
+        semester: 5,
+        status: "approved",
+        remarks: "Verified by mentor",
+      });
+      expect(overview.approvals[0].submittedAt).not.toBe("");
 
       expect(overview.semesters).toHaveLength(1);
       const subjects = overview.semesters[0].subjects;

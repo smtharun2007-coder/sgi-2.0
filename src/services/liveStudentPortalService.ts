@@ -121,10 +121,10 @@ export async function fetchLiveStudentAcademicsOverview(
     client
       .from("academic_approval_requests")
       .select(
-        "id, workflow_id, semester_no, step_type, status, student_remarks, reviewer_remarks, submitted_at, decided_at"
+        "id, workflow_id, semester_no, approval_type, status, student_remarks, reviewer_remarks, created_at, reviewed_at"
       )
       .eq("student_id", studentId)
-      .order("submitted_at", { ascending: false }),
+      .order("created_at", { ascending: false }),
     fetchLiveStudentAndMentorIdentity(session),
     client
       .from("sgi_rule_versions")
@@ -336,9 +336,9 @@ export async function fetchLiveStudentAcademicsOverview(
           : "pending";
     return {
       id: String(r.id).slice(0, 8).toUpperCase(),
-      type: String(r.step_type ?? "WORKFLOW").replace(/_/g, " "),
+      type: String(r.approval_type ?? "WORKFLOW").replace(/_/g, " "),
       semester: Number(r.semester_no ?? 1),
-      submittedAt: r.submitted_at ? new Date(String(r.submitted_at)).toLocaleDateString() : "",
+      submittedAt: r.created_at ? new Date(String(r.created_at)).toLocaleDateString() : "",
       status: mappedStatus,
       reviewer: mentorLabel,
       remarks: r.reviewer_remarks

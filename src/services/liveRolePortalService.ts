@@ -970,7 +970,7 @@ export async function fetchLiveAdminInstitutionalBundle(): Promise<{
     client.from("semesters").select("id, academic_year_label, semester_no, department, batch_no, status"),
     client.from("student_academics").select("id, student_id, roll_no, academic_year_label, semester_no, cat1_avg, cat2_avg, cat3_avg, gpa, cgpa, attendance_pct, academic_score, skills_score, projects_score, activities_score, discipline_score, final_sgi, sgi_grade, approval_status, projects_approval_status, is_current, invalidated_at"),
     client.from("student_semester_workflows").select("id, student_id, semester_no, workflow_status, sgi_approved"),
-    client.from("academic_approval_requests").select("id, student_id, semester_no, step_type, status, submitted_at").order("submitted_at", { ascending: false }).limit(50),
+    client.from("academic_approval_requests").select("id, student_id, semester_no, approval_type, status, created_at").order("created_at", { ascending: false }).limit(50),
     client.from("od_requests").select("id, student_id, status"),
     client.from("sap_submissions").select("id, student_id, semester_no, status, claimed_points, awarded_points"),
     client.from("coding_profiles").select("id, student_id, platform, sync_status"),
