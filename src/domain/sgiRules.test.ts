@@ -5,7 +5,9 @@ import {
   calculateSgiBreakdown,
   calculateSubjectCatSummary,
   evaluateSemesterWorkflowStage,
+  formatCatOutOf100Total,
   isValidCodingProfileUrl,
+  normalizeCatScoreTo100,
   parseCatToken,
   validateFinalCaSubjectEntries,
 } from "./sgiRules";
@@ -278,5 +280,32 @@ describe("Verified SGI & Academic Calculation Domain Rules", () => {
       expect(validAll.validated["sub-2"].grade).toBe("C+");
       expect(validAll.validated["sub-3"].grade).toBe("WH");
     }
+  });
+
+  it("normalizes CAT display scores and totals to out-of-100 while preserving backend 50/50/100 rule totals", () => {
+    expect(normalizeCatScoreTo100(40, 50)).toBe(80);
+    expect(normalizeCatScoreTo100(42.5, 50)).toBe(85);
+    expect(normalizeCatScoreTo100(84, 100)).toBe(84);
+    expect(normalizeCatScoreTo100(0, 50)).toBe(0);
+    expect(normalizeCatScoreTo100(25, 0)).toBe(25);
+
+    // 4 subjects out of 50 => backend max 200; 160/200 displays as 80/100
+    expect(formatCatOutOf100Total(160, 200)).toBe(80);
+    expect(formatCatOutOf100Total(0, 0)).toBe(0);
+
+    // Backend rule calculation preserves actual rule maxes (50/50/100) for SGI conversion
+    const totals = calculateCatTotals(
+      [
+        { credits: 4, isInternal: true, cat1: 40, cat2: 45, cat3: 80 },
+        { credits: 3, isInternal: true, cat1: 35, cat2: 40, cat3: 70 },
+      ],
+      { cat1Max: 50, cat2Max: 50, cat3Max: 100 }
+    );
+    expect(totals.cat1Total).toBe(75);
+    expect(totals.cat1Max).toBe(100);
+    expect(totals.cat1OutOf10).toBe(7.5);
+    expect(formatCatOutOf100Total(totals.cat1Total, totals.cat1Max)).toBe(75);
+    expect(totals.cat2OutOf10).toBe(8.5);
+    expect(totals.cat3OutOf10).toBe(7.5);
   });
 });

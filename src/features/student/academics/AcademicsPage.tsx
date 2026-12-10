@@ -52,6 +52,7 @@ import {
   getSgiGradeLabel,
 } from "@/domain/sgiRules";
 import { KpiCard } from "@/features/student/dashboard/components/KpiCard";
+import { normalizeCatScoreTo100 } from "@/domain/sgiRules";
 import { PerformanceTrendChart } from "@/features/student/dashboard/components/PerformanceTrendChart";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { useMockAuth } from "@/context/MockAuthContext";
@@ -64,10 +65,15 @@ import { supabaseSemesterWorkflowApi } from "@/services/semesterWorkflowService"
 import { studentPortalService } from "@/services/studentPortalService";
 import type { ApprovalItem, MarkCellValue, SemesterRecord } from "@/types/sgi";
 
-function formatMarkCell(val: MarkCellValue): { label: string; tone: string } {
+function formatMarkCell(val: MarkCellValue, normalizeTo100 = false): { label: string; tone: string } {
   switch (val.state) {
     case "published":
-      return { label: `${val.score}/${val.maxScore}`, tone: "text-foreground font-semibold" };
+      return {
+        label: normalizeTo100
+          ? `${normalizeCatScoreTo100(val.score, val.maxScore)}/100`
+          : `${val.score}/${val.maxScore}`,
+        tone: "text-foreground font-semibold",
+      };
     case "absent":
       return { label: "AB (Absent)", tone: "text-destructive font-semibold" };
     case "nil":
@@ -270,9 +276,9 @@ export function AcademicsPage() {
   const activeSubjectsForCat = (currentSem?.subjects ?? []).filter((s) => s.isInternal);
   const catChartData = activeSubjectsForCat.map((s) => ({
     code: s.code,
-    CAT1: s.cat1.state === "published" ? s.cat1.score : null,
-    CAT2: s.cat2.state === "published" ? s.cat2.score : null,
-    CAT3: s.cat3.state === "published" ? s.cat3.score : null,
+    CAT1: s.cat1.state === "published" ? normalizeCatScoreTo100(s.cat1.score, s.cat1.maxScore) : null,
+    CAT2: s.cat2.state === "published" ? normalizeCatScoreTo100(s.cat2.score, s.cat2.maxScore) : null,
+    CAT3: s.cat3.state === "published" ? normalizeCatScoreTo100(s.cat3.score, s.cat3.maxScore) : null,
   }));
 
   // Analytics highlights & charts
@@ -742,9 +748,9 @@ export function AcademicsPage() {
                     <TableRow>
                       <TableHead>Code</TableHead>
                       <TableHead>Subject</TableHead>
-                      <TableHead className="text-center">CAT 1</TableHead>
-                      <TableHead className="text-center">CAT 2</TableHead>
-                      <TableHead className="text-center">CAT 3</TableHead>
+                      <TableHead className="text-center">CAT 1 (100)</TableHead>
+                      <TableHead className="text-center">CAT 2 (100)</TableHead>
+                      <TableHead className="text-center">CAT 3 (100)</TableHead>
                       <TableHead className="text-center">Final CA</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -757,9 +763,9 @@ export function AcademicsPage() {
                       </TableRow>
                     ) : (
                     (currentSem?.subjects ?? []).map((sub) => {
-                      const c1 = formatMarkCell(sub.cat1);
-                      const c2 = formatMarkCell(sub.cat2);
-                      const c3 = formatMarkCell(sub.cat3);
+                      const c1 = formatMarkCell(sub.cat1, true);
+                      const c2 = formatMarkCell(sub.cat2, true);
+                      const c3 = formatMarkCell(sub.cat3, true);
                       const ca = formatMarkCell(sub.finalCa);
                       return (
                         <TableRow key={sub.id}>

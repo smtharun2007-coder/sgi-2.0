@@ -44,6 +44,10 @@ import {
   buildHistoricalAcademicEntries,
 } from "@/features/shared/HistoricalAcademicResultsPanel";
 import { ReopenWorkflowDialog } from "@/features/shared/ReopenWorkflowDialog";
+import {
+  StudentSemesterInspectionModals,
+  useStudentSemesterInspection,
+} from "@/features/shared/StudentSemesterInspectionModals";
 import { StudentWorkflowControlList } from "@/features/shared/StudentWorkflowControlList";
 import {
   DEFAULT_SGI_RULE_DRAFT,
@@ -129,6 +133,7 @@ export function AdminAcademicsPage() {
   const [excPct, setExcPct] = React.useState(DEFAULT_SGI_RULE_DRAFT.attendanceExcellentPct);
   const [ruleNotes, setRuleNotes] = React.useState("");
   const [ruleConfirmOpen, setRuleConfirmOpen] = React.useState(false);
+  const inspection = useStudentSemesterInspection();
 
   const loadConfig = React.useCallback(async () => {
     setLoading(true);
@@ -1173,6 +1178,10 @@ export function AdminAcademicsPage() {
                     onRefresh={() => void loadConfig()}
                     onSelectReopen={(wf) => setReopenTarget(wf)}
                     onViewHistorical={(wf) => setHistoricalTarget(wf)}
+                    onInspectStudent={(wf) => void inspection.openStudent(wf.studentId)}
+                    onInspectSemester={(wf) =>
+                      void inspection.openSemester(wf.studentId, wf.semesterNo)
+                    }
                   />
                 )}
               </CardContent>
@@ -1208,6 +1217,7 @@ export function AdminAcademicsPage() {
         </Dialog>
 
         <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+        <StudentSemesterInspectionModals inspection={inspection} />
 
         <ReopenWorkflowDialog
           open={Boolean(reopenTarget)}

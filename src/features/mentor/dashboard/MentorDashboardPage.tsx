@@ -17,12 +17,21 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { calculateCatTotals, extractCatCellValue } from "@/domain/sgiRules";
+import {
+  calculateCatTotals,
+  extractCatCellValue,
+  formatCatOutOf100Total,
+  normalizeCatScoreTo100,
+} from "@/domain/sgiRules";
 import {
   DocumentInlineDownloadTrigger,
   DocumentPreviewModal,
   type ViewableDocument,
 } from "@/features/shared/DocumentViewer";
+import {
+  StudentSemesterInspectionModals,
+  useStudentSemesterInspection,
+} from "@/features/shared/StudentSemesterInspectionModals";
 import { KpiCard } from "@/features/student/dashboard/components/KpiCard";
 import { ReadOnlyPreviewBanner } from "@/features/shared/PreviewReadOnlyGuard";
 import { useMockAuth } from "@/context/MockAuthContext";
@@ -37,8 +46,12 @@ import {
 import { rolePortalService } from "@/services/rolePortalService";
 import type { MarkCellValue, MentorAssignedStudent, SemesterRecord } from "@/types/sgi";
 
-function formatMarkCell(cell: MarkCellValue): string {
-  if (cell.state === "published") return String(cell.score);
+function formatMarkCell(cell: MarkCellValue, normalizeTo100 = false): string {
+  if (cell.state === "published") {
+    return normalizeTo100
+      ? `${normalizeCatScoreTo100(cell.score, cell.maxScore)}/100`
+      : String(cell.score);
+  }
   if (cell.state === "absent") return "AB";
   if (cell.state === "nil") return "NIL";
   return "—";
@@ -70,6 +83,7 @@ export function MentorDashboardPage() {
   const [inspectedSemester, setInspectedSemester] =
     React.useState<SemesterRecord | null>(null);
   const [previewDoc, setPreviewDoc] = React.useState<ViewableDocument | null>(null);
+  const inspection = useStudentSemesterInspection();
 
   if (isLiveSupabase) {
     if (liveLoading && !liveData) {
@@ -236,7 +250,7 @@ export function MentorDashboardPage() {
           <Card>
             <CardHeader className="flex flex-col gap-3 pb-3 sm:flex-row sm:items-center sm:justify-between">
               <CardTitle className="text-base">
-                Assigned Students ({filteredLiveStudents.length})
+                Assigned Students ({filteredLiveStudents.length}) — Click a student to inspect details &amp; semesters
               </CardTitle>
               <div className="relative w-full sm:w-64">
                 <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -272,7 +286,11 @@ export function MentorDashboardPage() {
                   </TableHeader>
                   <TableBody>
                     {filteredLiveStudents.map((st) => (
-                      <TableRow key={st.id}>
+                      <TableRow
+                        key={st.id}
+                        className="cursor-pointer transition-colors hover:bg-muted/40"
+                        onClick={() => void inspection.openStudent(st.id)}
+                      >
                         <TableCell className="whitespace-nowrap font-mono text-xs font-semibold">
                           {st.rollNo}
                         </TableCell>
@@ -292,9 +310,30 @@ export function MentorDashboardPage() {
                           {st.latestSgi > 0 ? st.latestSgi.toFixed(2) : "—"}
                         </TableCell>
                         <TableCell className="text-center">
-                          <Button asChild variant="outline" size="sm" className="h-7 text-xs">
-                            <Link to="/mentor/approvals">Workflows</Link>
-                          </Button>
+                          <div className="flex items-center justify-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 gap-1 text-xs text-primary"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void inspection.openStudent(st.id);
+                              }}
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              Semesters
+                            </Button>
+                            <Button
+                              asChild
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-xs"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <Link to="/mentor/approvals">Workflows</Link>
+                            </Button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -304,6 +343,7 @@ export function MentorDashboardPage() {
             </CardContent>
           </Card>
         </div>
+        <StudentSemesterInspectionModals inspection={inspection} />
       </AppShell>
     );
   }
@@ -783,9 +823,9 @@ export function MentorDashboardPage() {
                             <th className="px-2.5 py-2 text-center">Code</th>
                             <th className="px-2.5 py-2 text-center">Cr</th>
                             <th className="px-2.5 py-2 text-center">Type</th>
-                            <th className="px-2.5 py-2 text-center">CAT 1</th>
-                            <th className="px-2.5 py-2 text-center">CAT 2</th>
-                            <th className="px-2.5 py-2 text-center">CAT 3</th>
+                            <th className="px-2.5 py-2 text-center">CAT 1 (100)</th>
+                            <th className="px-2.5 py-2 text-center">CAT 2 (100)</th>
+                            <th className="px-2.5 py-2 text-center">CAT 3 (100)</th>
                             <th className="px-2.5 py-2 text-center">Final CA</th>
                           </tr>
                         </thead>
@@ -802,13 +842,13 @@ export function MentorDashboardPage() {
                                   {sub.isInternal ? "Internal" : "Non-internal"}
                                 </td>
                                 <td className="px-2.5 py-1.5 text-center font-mono">
-                                  {sub.isInternal ? formatMarkCell(sub.cat1) : "—"}
+                                  {sub.isInternal ? formatMarkCell(sub.cat1, true) : "—"}
                                 </td>
                                 <td className="px-2.5 py-1.5 text-center font-mono">
-                                  {sub.isInternal ? formatMarkCell(sub.cat2) : "—"}
+                                  {sub.isInternal ? formatMarkCell(sub.cat2, true) : "—"}
                                 </td>
                                 <td className="px-2.5 py-1.5 text-center font-mono">
-                                  {sub.isInternal ? formatMarkCell(sub.cat3) : "—"}
+                                  {sub.isInternal ? formatMarkCell(sub.cat3, true) : "—"}
                                 </td>
                                 <td
                                   className={`px-2.5 py-1.5 text-center font-mono font-bold ${
@@ -841,7 +881,7 @@ export function MentorDashboardPage() {
                         >
                           <span className="font-medium text-muted-foreground">{c.lbl}</span>
                           <span className="font-mono font-bold text-foreground">
-                            {c.t} / {c.m} ({c.m > 0 ? ((c.t / c.m) * 100).toFixed(1) : 0}%)
+                            {formatCatOutOf100Total(c.t, c.m)} / 100 ({c.m > 0 ? ((c.t / c.m) * 100).toFixed(1) : 0}%)
                           </span>
                         </div>
                       ))}

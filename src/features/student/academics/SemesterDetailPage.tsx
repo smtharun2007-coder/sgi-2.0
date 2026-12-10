@@ -27,7 +27,9 @@ import {
   calculateSubjectCatSummary,
   evaluateSemesterWorkflowStage,
   extractCatCellValue,
+  formatCatOutOf100Total,
   getSgiGradeLabel,
+  normalizeCatScoreTo100,
   parseCatToken,
   parseSafeBoundedNumber,
   SUBJECT_GRADE_OPTIONS,
@@ -64,15 +66,20 @@ import {
 import { studentPortalService } from "@/services/studentPortalService";
 import type { MarkCellValue, SemesterRecord, SemesterSubjectRecord } from "@/types/sgi";
 
-function renderMarkState(cell: MarkCellValue) {
+function renderMarkState(cell: MarkCellValue, normalizeTo100 = false) {
   switch (cell.state) {
-    case "published":
+    case "published": {
+      const displayScore = normalizeTo100
+        ? normalizeCatScoreTo100(cell.score, cell.maxScore)
+        : cell.score;
+      const displayMax = normalizeTo100 ? 100 : cell.maxScore;
       return (
         <span className="font-mono text-xs font-semibold text-foreground">
-          {cell.score}
-          <span className="text-muted-foreground">/{cell.maxScore}</span>
+          {displayScore}
+          <span className="text-muted-foreground">/{displayMax}</span>
         </span>
       );
+    }
     case "absent":
       return <Badge variant="destructive" className="text-[10px]">Absent (AB)</Badge>;
     case "nil":
@@ -392,29 +399,79 @@ export function SemesterDetailPage() {
       setSgiSubmitted(liveBundle.sgiSubmitted);
       setSgiDone(liveBundle.sgiApproved);
 
-      const pendingCreditReq = liveBundle.requests.find(
-        (r) => r.approvalType === "CREDIT_SUBJECTS" && r.status === "PENDING"
-      );
-      if (pendingCreditReq) {
-        const adds = Array.isArray(pendingCreditReq.payload?.additions)
-          ? (pendingCreditReq.payload.additions as Array<Record<string, unknown>>).map((a) => ({
+      const pendingOrApprovedVerifReq =
+        liveBundle.requests.find(
+          (r) => r.approvalType === "VERIFICATION" && r.status === "PENDING"
+        ) ??
+        liveBundle.requests.find(
+          (r) => r.approvalType === "VERIFICATION" && r.status === "APPROVED"
+        );
+      const verifPayload =
+        pendingOrApprovedVerifReq?.payload &&
+        typeof pendingOrApprovedVerifReq.payload === "object"
+          ? ((pendingOrApprovedVerifReq.payload.snapshot &&
+            typeof pendingOrApprovedVerifReq.payload.snapshot === "object"
+              ? pendingOrApprovedVerifReq.payload.snapshot
+              : pendingOrApprovedVerifReq.payload) as Record<string, unknown>)
+          : null;
+
+      const latestCreditReq =
+        liveBundle.requests.find(
+          (r) => r.approvalType === "CREDIT_SUBJECTS" && r.status === "PENDING"
+        ) ??
+        liveBundle.requests.find(
+          (r) => r.approvalType === "CREDIT_SUBJECTS" && r.status === "APPROVED"
+        );
+
+      const verifAdds = Array.isArray(verifPayload?.requested_added_papers)
+        ? (verifPayload.requested_added_papers as Array<Record<string, unknown>>).map((a) => ({
+            code: String(a.code ?? ""),
+            name: String(a.full_name ?? a.name ?? ""),
+            credits: Number(a.credits ?? 0),
+          }))
+        : [];
+      const verifDels = Array.isArray(verifPayload?.requested_deleted_papers)
+        ? (verifPayload.requested_deleted_papers as Array<Record<string, unknown>>).map((d) => ({
+            code: String(d.code ?? ""),
+            name: String(d.full_name ?? d.name ?? ""),
+            credits: Number(d.credits ?? 0),
+          }))
+        : [];
+
+      if (verifAdds.length > 0 || verifDels.length > 0) {
+        setSubmittedAdditions(verifAdds);
+        setSubmittedDeletions(verifDels);
+      } else if (latestCreditReq) {
+        const adds = Array.isArray(latestCreditReq.payload?.additions)
+          ? (latestCreditReq.payload.additions as Array<Record<string, unknown>>).map((a) => ({
               code: String(a.code ?? ""),
-              name: String(a.full_name ?? ""),
+              name: String(a.full_name ?? a.name ?? ""),
               credits: Number(a.credits ?? 0),
             }))
           : [];
-        const dels = Array.isArray(pendingCreditReq.payload?.deletions)
-          ? (pendingCreditReq.payload.deletions as Array<Record<string, unknown>>).map((d) => ({
+        const dels = Array.isArray(latestCreditReq.payload?.deletions)
+          ? (latestCreditReq.payload.deletions as Array<Record<string, unknown>>).map((d) => ({
               code: String(d.code ?? ""),
-              name: String(d.full_name ?? ""),
+              name: String(d.full_name ?? d.name ?? ""),
               credits: Number(d.credits ?? 0),
             }))
           : [];
         setSubmittedAdditions(adds);
         setSubmittedDeletions(dels);
       } else {
-        setSubmittedAdditions([]);
-        setSubmittedDeletions([]);
+        const addedSet = new Set(liveBundle.creditAddedSubjectIds ?? []);
+        setSubmittedAdditions(
+          liveBundle.subjects
+            .filter((s) => addedSet.has(s.id))
+            .map((s) => ({ code: s.code, name: s.name, credits: s.credits }))
+        );
+        setSubmittedDeletions(
+          (liveBundle.removedSubjects ?? []).map((s) => ({
+            code: s.code,
+            name: s.name,
+            credits: s.credits,
+          }))
+        );
       }
 
       setStepRejection(
@@ -2075,9 +2132,9 @@ export function SemesterDetailPage() {
                         <TableHead>Subject &amp; Faculty</TableHead>
                         <TableHead className="text-center">Type</TableHead>
                         <TableHead className="text-center">Cr</TableHead>
-                        <TableHead className="text-center">CAT 1</TableHead>
-                        <TableHead className="text-center">CAT 2</TableHead>
-                        <TableHead className="text-center">CAT 3</TableHead>
+                        <TableHead className="text-center">CAT 1 (100)</TableHead>
+                        <TableHead className="text-center">CAT 2 (100)</TableHead>
+                        <TableHead className="text-center">CAT 3 (100)</TableHead>
                         <TableHead className="text-center">Conducted CAT %</TableHead>
                         <TableHead className="text-center">Final CA</TableHead>
                         <TableHead className="text-center">Grade</TableHead>
@@ -2112,9 +2169,9 @@ export function SemesterDetailPage() {
                               </Badge>
                             </TableCell>
                             <TableCell className="text-center font-mono text-xs">{sub.credits}</TableCell>
-                            <TableCell className="text-center whitespace-nowrap">{renderMarkState(sub.cat1)}</TableCell>
-                            <TableCell className="text-center whitespace-nowrap">{renderMarkState(sub.cat2)}</TableCell>
-                            <TableCell className="text-center whitespace-nowrap">{renderMarkState(sub.cat3)}</TableCell>
+                            <TableCell className="text-center whitespace-nowrap">{renderMarkState(sub.cat1, true)}</TableCell>
+                            <TableCell className="text-center whitespace-nowrap">{renderMarkState(sub.cat2, true)}</TableCell>
+                            <TableCell className="text-center whitespace-nowrap">{renderMarkState(sub.cat3, true)}</TableCell>
                             <TableCell className="text-center font-mono text-xs font-semibold">
                               {catSummary?.percentage !== null && catSummary ? `${catSummary.percentage}%` : "—"}
                             </TableCell>
@@ -2199,9 +2256,9 @@ export function SemesterDetailPage() {
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div className="rounded-xl border border-border bg-muted/30 p-3 text-xs">
-                        <div className="text-muted-foreground">{cfg.label} Total (Excl. 0-cr &amp; NIL)</div>
+                        <div className="text-muted-foreground">{cfg.label} Total (out of 100 · Excl. 0-cr &amp; NIL)</div>
                         <div className="mt-1 font-mono text-lg font-bold">
-                          {cfg.total} / {cfg.max} ({cfg.outOf10}/10)
+                          {formatCatOutOf100Total(cfg.total, cfg.max)} / 100 ({cfg.outOf10}/10)
                         </div>
                       </div>
                       <div className="rounded-xl border border-border bg-muted/30 p-3 text-xs">
@@ -2214,10 +2271,19 @@ export function SemesterDetailPage() {
 
                     <div className="space-y-3">
                       {internalSubs.map((sub) => {
+                        const currentCell = sub[cfg.examKey];
                         const draftKey = `${sub.id}:${cfg.examKey}`;
                         const inputVal =
-                          catDrafts[draftKey] ?? getRawInputString(sub[cfg.examKey]);
+                          catDrafts[draftKey] ?? getRawInputString(currentCell);
                         const slotMax = getSlotMaxMark(sub.id, cfg.examKey);
+                        const trimmedDraft = inputVal.trim();
+                        const numericDraft = trimmedDraft !== "" ? Number(trimmedDraft) : NaN;
+                        const displayOutOf100 =
+                          Number.isFinite(numericDraft) && numericDraft >= 0 && numericDraft <= slotMax
+                            ? normalizeCatScoreTo100(numericDraft, slotMax)
+                            : catDrafts[draftKey] === undefined && currentCell.state === "published"
+                            ? normalizeCatScoreTo100(currentCell.score, currentCell.maxScore)
+                            : null;
                         return (
                           <div
                             key={sub.id}
@@ -2228,7 +2294,8 @@ export function SemesterDetailPage() {
                                 {sub.code} — {sub.name}
                               </div>
                               <div className="text-[11px] text-muted-foreground">
-                                {sub.credits} credits {sub.credits === 0 ? "(Excluded from CAT total)" : `· out of ${slotMax}`}
+                                {sub.credits} credits {sub.credits === 0 ? "(Excluded from CAT total)" : `· input out of ${slotMax}`}
+                                {displayOutOf100 !== null ? ` · Display: ${displayOutOf100}/100` : ""}
                               </div>
                             </div>
                             <div className="sm:col-span-4">
@@ -2514,18 +2581,114 @@ export function SemesterDetailPage() {
                     />
                   </div>
                 </div>
-                <div className="rounded-xl border border-border/80 bg-muted/20 p-3 text-xs">
+                <div className="space-y-3 rounded-xl border border-border/80 bg-muted/20 p-3.5 text-xs">
                   <div className="font-semibold text-foreground">
-                    Verification Snapshot Sent to Mentor (CAT 1–3 + Current &amp; Amended Credit Papers)
+                    Verification Snapshot Sent to Mentor (CAT 1–3 + Semester Subjects &amp; Updated Credit Papers)
                   </div>
-                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    <div>CAT 1: <strong className="font-mono">{catTotals.cat1Total}/{catTotals.cat1Max}</strong></div>
-                    <div>CAT 2: <strong className="font-mono">{catTotals.cat2Total}/{catTotals.cat2Max}</strong></div>
-                    <div>CAT 3: <strong className="font-mono">{catTotals.cat3Total}/{catTotals.cat3Max}</strong></div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div>CAT 1: <strong className="font-mono">{formatCatOutOf100Total(catTotals.cat1Total, catTotals.cat1Max)}/100</strong></div>
+                    <div>CAT 2: <strong className="font-mono">{formatCatOutOf100Total(catTotals.cat2Total, catTotals.cat2Max)}/100</strong></div>
+                    <div>CAT 3: <strong className="font-mono">{formatCatOutOf100Total(catTotals.cat3Total, catTotals.cat3Max)}/100</strong></div>
                   </div>
-                  <div className="mt-1.5 text-[11px] text-muted-foreground">
-                    Current Papers: {subjectsState.length} &middot; Added: {submittedAdditions.length} &middot; Deleted: {submittedDeletions.length}
+                  <div className="text-[11px] text-muted-foreground">
+                    Active Semester Subjects: <strong className="text-foreground">{subjectsState.length}</strong> &middot; Added Credits: <strong className="text-foreground">{submittedAdditions.length}</strong> &middot; Deleted Credits: <strong className="text-foreground">{submittedDeletions.length}</strong>
                   </div>
+
+                  {(() => {
+                    const addedCodeSet = new Set([
+                      ...submittedAdditions.map((a) => a.code.toUpperCase()),
+                      ...subjectsState
+                        .filter((s) => (liveBundle?.creditAddedSubjectIds ?? []).includes(s.id))
+                        .map((s) => s.code.toUpperCase()),
+                    ]);
+                    return (
+                      <div className="space-y-2.5 border-t border-border/70 pt-2.5">
+                        <div className="font-semibold text-foreground">
+                          Semester Subjects Included in Verification ({subjectsState.length})
+                        </div>
+                        {subjectsState.length === 0 ? (
+                          <div className="text-[11px] text-muted-foreground">
+                            No active subjects recorded for this semester.
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto rounded-lg border border-border bg-background/70">
+                            <table className="w-full text-left font-mono text-[11px]">
+                              <thead className="bg-muted/50 text-muted-foreground">
+                                <tr>
+                                  <th className="px-2.5 py-1.5">Subject</th>
+                                  <th className="px-2.5 py-1.5 text-center">Type</th>
+                                  <th className="px-2.5 py-1.5 text-center">Cr</th>
+                                  <th className="px-2.5 py-1.5 text-center">CAT 1 (100)</th>
+                                  <th className="px-2.5 py-1.5 text-center">CAT 2 (100)</th>
+                                  <th className="px-2.5 py-1.5 text-center">CAT 3 (100)</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {subjectsState.map((sub) => (
+                                  <tr key={sub.id} className="border-t border-border/70">
+                                    <td className="px-2.5 py-1.5 font-sans">
+                                      <span className="font-mono font-semibold">{sub.code}</span> · {sub.name}{" "}
+                                      {addedCodeSet.has(sub.code.toUpperCase()) && (
+                                        <Badge variant="success" className="ml-1 text-[9px]">Added Credit</Badge>
+                                      )}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 text-center">
+                                      {sub.isInternal ? "Internal" : sub.category}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 text-center">{sub.credits}</td>
+                                    <td className="px-2.5 py-1.5 text-center">
+                                      {sub.isInternal ? renderMarkState(sub.cat1, true) : "—"}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 text-center">
+                                      {sub.isInternal ? renderMarkState(sub.cat2, true) : "—"}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 text-center">
+                                      {sub.isInternal ? renderMarkState(sub.cat3, true) : "—"}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2.5">
+                            <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                              + Updated Credit Additions ({submittedAdditions.length})
+                            </div>
+                            {submittedAdditions.length === 0 ? (
+                              <div className="mt-1 text-[11px] text-muted-foreground">No credit additions recorded.</div>
+                            ) : (
+                              <ul className="mt-1 space-y-0.5 font-mono text-[11px]">
+                                {submittedAdditions.map((a, idx) => (
+                                  <li key={`${a.code}-${idx}`}>
+                                    + {a.code} · {a.name} ({a.credits} cr)
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                          <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-2.5">
+                            <div className="font-semibold text-destructive">
+                              - Removed Subjects ({submittedDeletions.length})
+                            </div>
+                            {submittedDeletions.length === 0 ? (
+                              <div className="mt-1 text-[11px] text-muted-foreground">No subjects removed.</div>
+                            ) : (
+                              <ul className="mt-1 space-y-0.5 font-mono text-[11px]">
+                                {submittedDeletions.map((d, idx) => (
+                                  <li key={`${d.code}-${idx}`}>
+                                    - {d.code} · {d.name} ({d.credits} cr)
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
                 {verified && !isReadOnly ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">

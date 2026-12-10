@@ -46,6 +46,10 @@ import {
   buildHistoricalAcademicEntries,
 } from "@/features/shared/HistoricalAcademicResultsPanel";
 import { SignedAcademicDocumentCard } from "@/features/shared/SignedAcademicDocumentCard";
+import {
+  StudentSemesterInspectionModals,
+  useStudentSemesterInspection,
+} from "@/features/shared/StudentSemesterInspectionModals";
 import { StudentRegistrationApplicationsList } from "@/features/shared/StudentRegistrationApplicationsList";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { type StudentSemesterDocumentRecord } from "@/services/academicDocumentService";
@@ -143,6 +147,7 @@ export function AdminUsersPage() {
   const [reopen360Target, setReopen360Target] = React.useState<LiveManageableWorkflowItem | null>(null);
   const [loading360, setLoading360] = React.useState(false);
   const [error360, setError360] = React.useState("");
+  const inspection = useStudentSemesterInspection();
 
   // Create / Edit User Dialog
   const [userModalOpen, setUserModalOpen] = React.useState(false);
@@ -677,7 +682,15 @@ export function AdminUsersPage() {
                     </TableHeader>
                     <TableBody>
                       {users.map((u) => (
-                        <TableRow key={u.id}>
+                        <TableRow
+                          key={u.id}
+                          className={u.role === "student" ? "cursor-pointer transition-colors hover:bg-muted/40" : undefined}
+                          onClick={
+                            u.role === "student"
+                              ? () => void handleOpenInspect360(u)
+                              : undefined
+                          }
+                        >
                           <TableCell className="font-mono text-xs">
                             <div className="flex items-center gap-1.5">
                               <span className="font-semibold text-foreground">{u.identifier}</span>
@@ -703,6 +716,7 @@ export function AdminUsersPage() {
                               <select
                                 aria-label={`Assign mentor for ${u.identifier}`}
                                 value={u.assignedMentorCode ?? ""}
+                                onClick={(e) => e.stopPropagation()}
                                 onChange={(e) => {
                                   const nextCode = e.target.value;
                                   if (nextCode && nextCode !== (u.assignedMentorCode ?? "")) {
@@ -740,7 +754,10 @@ export function AdminUsersPage() {
                               {u.accountStatus}
                             </Badge>
                           </TableCell>
-                          <TableCell className="space-x-1 text-right whitespace-nowrap">
+                          <TableCell
+                            className="space-x-1 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             {u.role === "student" && (
                               <Button
                                 type="button"
@@ -1052,11 +1069,12 @@ export function AdminUsersPage() {
                           return (
                             <div
                               key={wf.workflowId}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/20 p-2.5"
+                              onClick={() => void inspection.openSemester(wf.studentId, wf.semesterNo)}
+                              className="flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/20 p-2.5 transition-colors hover:bg-muted/40"
                             >
                               <div className="min-w-0 space-y-0.5">
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-mono font-semibold text-foreground">
+                                  <span className="font-mono font-semibold text-foreground underline-offset-2 hover:text-primary hover:underline">
                                     Sem {wf.semesterNo} · {wf.academicYearLabel}
                                   </span>
                                   <Badge variant={stateMeta.variant} className="text-[10px]">
@@ -1075,21 +1093,35 @@ export function AdminUsersPage() {
                                   </div>
                                 )}
                               </div>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant={canReopen ? "destructive" : "outline"}
-                                disabled={!canReopen}
-                                className="h-7 gap-1 px-2 text-[11px]"
-                                onClick={() => setReopen360Target(wf)}
-                              >
-                                {canReopen ? (
-                                  <RotateCcw className="h-3 w-3" />
-                                ) : (
-                                  <Lock className="h-3 w-3" />
-                                )}
-                                Reopen Step
-                              </Button>
+                              <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 gap-1 px-2 text-[11px]"
+                                  onClick={() =>
+                                    void inspection.openSemester(wf.studentId, wf.semesterNo)
+                                  }
+                                >
+                                  <Eye className="h-3 w-3" />
+                                  Sem Details
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant={canReopen ? "destructive" : "outline"}
+                                  disabled={!canReopen}
+                                  className="h-7 gap-1 px-2 text-[11px]"
+                                  onClick={() => setReopen360Target(wf)}
+                                >
+                                  {canReopen ? (
+                                    <RotateCcw className="h-3 w-3" />
+                                  ) : (
+                                    <Lock className="h-3 w-3" />
+                                  )}
+                                  Reopen Step
+                                </Button>
+                              </div>
                             </div>
                           );
                         })}
@@ -1149,6 +1181,7 @@ export function AdminUsersPage() {
       </Dialog>
 
       <DocumentPreviewModal doc={preview360Doc} onClose={() => setPreview360Doc(null)} />
+      <StudentSemesterInspectionModals inspection={inspection} />
 
       <ReopenWorkflowDialog
         open={Boolean(reopen360Target)}

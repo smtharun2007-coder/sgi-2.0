@@ -4,6 +4,7 @@ import { doesLeapSessionMatchProgramme } from "@/domain/leapRules";
 import { computeStudentSapSemesterSummary } from "@/domain/sapRules";
 import {
   getSgiGradeLabel,
+  normalizeCatScoreTo100,
 } from "@/domain/sgiRules";
 import {
   fetchLiveStudentAndMentorIdentity,
@@ -18,6 +19,10 @@ import { uploadPrivateStorageFile } from "@/services/supabaseStorage";
 import type { ConnectedCodingPlatformRecord, CodingManualClaim } from "@/types/coding";
 import type { SapSemesterConfig, SapSubmission } from "@/types/sap";
 import type {
+  AnnouncementAttachment,
+  AnnouncementPriority,
+  AnnouncementStatus,
+  AnnouncementTargetRole,
   ApprovalItem,
   AttendanceSubjectSummary,
   CatExamSummary,
@@ -307,23 +312,24 @@ export async function fetchLiveStudentAcademicsOverview(
     key: "cat1" | "cat2" | "cat3",
     fallbackAvg: number | null
   ): CatExamSummary => {
-    const scores = internalSubjects
+    const scores100 = internalSubjects
       .map((s) => s[key])
-      .filter((c): c is { state: "published"; score: number; maxScore: number } => c.state === "published");
+      .filter((c): c is { state: "published"; score: number; maxScore: number } => c.state === "published")
+      .map((c) => normalizeCatScoreTo100(c.score, c.maxScore));
     const avg =
-      scores.length > 0
-        ? Math.round((scores.reduce((sum, c) => sum + c.score, 0) / scores.length) * 100) / 100
+      scores100.length > 0
+        ? Math.round((scores100.reduce((sum, val) => sum + val, 0) / scores100.length) * 100) / 100
         : fallbackAvg ?? 0;
-    const highest = scores.length > 0 ? Math.max(...scores.map((c) => c.score)) : 0;
+    const highest = scores100.length > 0 ? Math.max(...scores100) : 0;
     return {
       exam,
       averageScore: avg,
-      conductedCount: scores.length,
+      conductedCount: scores100.length,
       totalInternalCount: internalSubjects.length,
       highestScore: highest,
       note:
-        scores.length > 0
-          ? `Live workflow marks across ${scores.length} subject(s)`
+        scores100.length > 0
+          ? `Live workflow marks across ${scores100.length} subject(s)`
           : "No published marks recorded yet.",
     };
   };
@@ -616,7 +622,7 @@ export async function fetchLiveStudentAttendanceBundle(
       .order("created_at", { ascending: false }),
     client
       .from("monthly_attendance_reports")
-      .select("id, student_id, student_roll, semester_no, reporting_month, overall_pct, status_tier, report_markdown, delivery_status, generated_at")
+      .select("id, student_id, student_roll, semester_no, reporting_month, overall_conducted, overall_attended, overall_pct, warnings, report_markdown, delivery_status, generated_at")
       .eq("student_id", studentId)
       .order("reporting_month", { ascending: false }),
   ]);
@@ -771,22 +777,27 @@ export async function fetchLiveStudentAttendanceBundle(
 
   const monthlyReports: LiveMonthlyAttendanceReport[] = (
     repRes.error ? [] : ((repRes.data ?? []) as Array<Record<string, any>>)
-  ).map((r) => ({
-    id: String(r.id),
-    studentRoll: String(r.student_roll),
-    studentName: session?.name ?? String(r.student_roll),
-    reportingMonth: String(r.reporting_month),
-    semesterNumber: Number(r.semester_no ?? semesterNo),
-    overallPct: Number(r.overall_pct ?? 0),
-    thresholdTier:
-      r.status_tier === "CRITICAL_LT_65"
+  ).map((r) => {
+    const pct = Number(r.overall_pct ?? 0);
+    const warnings = Array.isArray(r.warnings) ? r.warnings.map(String) : [];
+    const thresholdTier: LiveMonthlyAttendanceReport["thresholdTier"] =
+      pct < 65 || warnings.some((w) => w.includes("65"))
         ? "CRITICAL_LT_65"
-        : r.status_tier === "WARNING_LT_75"
+        : pct < 75 || warnings.some((w) => w.includes("75"))
           ? "WARNING_LT_75"
-          : "NORMAL",
-    generatedAt: String(r.generated_at ?? ""),
-    summaryMarkdown: String(r.report_markdown ?? ""),
-  }));
+          : "NORMAL";
+    return {
+      id: String(r.id),
+      studentRoll: String(r.student_roll),
+      studentName: session?.name ?? String(r.student_roll),
+      reportingMonth: String(r.reporting_month),
+      semesterNumber: Number(r.semester_no ?? semesterNo),
+      overallPct: pct,
+      thresholdTier,
+      generatedAt: String(r.generated_at ?? ""),
+      summaryMarkdown: String(r.report_markdown ?? ""),
+    };
+  });
 
   return { subjects, dailyRecords, odRequests, monthlyReports };
 }
@@ -1617,8 +1628,128 @@ export async function fetchLiveAnnouncementsForViewer(): Promise<MentorAnnouncem
         mimeType: att.mimeType ? String(att.mimeType) : undefined,
       })),
       authorId: row.author_id ? String(row.author_id) : undefined,
+      authorName: row.author_role === "mentor" ? "Faculty Mentor" : "Institutional Admin",
       authorRole: row.author_role === "mentor" ? "mentor" : "admin",
       updatedAt: row.updated_at ? String(row.updated_at) : undefined,
     };
   });
+}
+
+export interface LiveAnnouncementTargetingOptions {
+  departments: string[];
+  batches: string[];
+  cohortStudents: Array<{
+    id: string;
+    rollNo: string;
+    name: string;
+    department: string;
+    batchNo: string;
+  }>;
+  mentorDepartment: string;
+}
+
+export async function fetchLiveAnnouncementTargetingOptions(
+  session: MockUserSession | null
+): Promise<LiveAnnouncementTargetingOptions> {
+  const client = requireLiveClient();
+  const [batchRes, subjRes, stuRes] = await Promise.all([
+    client.from("batches").select("batch_no, department").order("batch_no", { ascending: true }),
+    client.from("subjects").select("department").limit(500),
+    session?.userId && session.role === "mentor"
+      ? client
+          .from("profiles")
+          .select("id, identifier, roll_no, name, department, batch_no")
+          .eq("role", "student")
+          .eq("assigned_mentor_id", session.userId)
+          .eq("account_status", "Active")
+          .order("identifier", { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+
+  const deptSet = new Set<string>();
+  const batchSet = new Set<string>();
+  if (session?.department && session.department !== "Administration") {
+    deptSet.add(session.department);
+  }
+  for (const b of (batchRes.data ?? []) as Array<Record<string, any>>) {
+    if (b.batch_no) batchSet.add(String(b.batch_no));
+    if (b.department) deptSet.add(String(b.department));
+  }
+  for (const s of (subjRes.data ?? []) as Array<Record<string, any>>) {
+    if (s.department) deptSet.add(String(s.department));
+  }
+
+  const cohortStudents = ((stuRes.data ?? []) as Array<Record<string, any>>).map((st) => {
+    if (st.batch_no) batchSet.add(String(st.batch_no));
+    if (st.department) deptSet.add(String(st.department));
+    return {
+      id: String(st.id),
+      rollNo: String(st.roll_no || st.identifier || ""),
+      name: String(st.name ?? ""),
+      department: String(st.department ?? ""),
+      batchNo: String(st.batch_no ?? ""),
+    };
+  });
+
+  return {
+    departments: Array.from(deptSet).filter(Boolean).sort(),
+    batches: Array.from(batchSet).filter(Boolean).sort(),
+    cohortStudents,
+    mentorDepartment: session?.department || cohortStudents[0]?.department || "All",
+  };
+}
+
+export async function saveLiveAnnouncementRpc(input: {
+  id?: string | null;
+  title: string;
+  bodySanitized: string;
+  categoryType: string;
+  badgeColor: string;
+  priority: AnnouncementPriority;
+  status: AnnouncementStatus;
+  targetRole: AnnouncementTargetRole | "Admins";
+  targetDepartments: string[];
+  targetBatches: string[];
+  targetYears: string[];
+  targetSections: string[];
+  recipientRolls: string[];
+  attachments: AnnouncementAttachment[];
+  publishAt?: string | null;
+  expiresAt?: string | null;
+}): Promise<{ id: string; status: AnnouncementStatus; dispatchedCount: number }> {
+  const client = requireLiveClient();
+  const { data, error } = await client.rpc("save_announcement_record", {
+    p_id: input.id ?? null,
+    p_title: input.title,
+    p_body_sanitized: input.bodySanitized,
+    p_category_type: input.categoryType,
+    p_badge_color: input.badgeColor,
+    p_priority: input.priority,
+    p_status: input.status,
+    p_target_role: input.targetRole,
+    p_target_departments:
+      input.targetDepartments.length > 0 ? input.targetDepartments : ["All"],
+    p_target_batches: input.targetBatches.length > 0 ? input.targetBatches : ["All"],
+    p_target_years: input.targetYears.length > 0 ? input.targetYears : ["All"],
+    p_target_sections: input.targetSections.length > 0 ? input.targetSections : ["All"],
+    p_recipient_rolls: input.recipientRolls,
+    p_attachments: input.attachments,
+    p_publish_at: input.publishAt ? new Date(input.publishAt).toISOString() : null,
+    p_expires_at: input.expiresAt ? new Date(input.expiresAt).toISOString() : null,
+  });
+  if (error) throw new Error(error.message);
+  const res = (data ?? {}) as Record<string, any>;
+  return {
+    id: String(res.id ?? ""),
+    status: (res.status === "PUBLISHED" ? "PUBLISHED" : "DRAFT") as AnnouncementStatus,
+    dispatchedCount: Number(res.dispatched_count ?? 0),
+  };
+}
+
+export async function deleteLiveAnnouncementRpc(announcementId: string): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("delete_announcement_record", {
+    p_announcement_id: announcementId,
+  });
+  if (error) throw new Error(error.message);
 }

@@ -155,21 +155,35 @@ export function NotificationsPage({
     setAnnouncementsError(null);
     setReportsLoading(true);
     setReportsError(null);
-    try {
-      const [anns, reps] = await Promise.all([
-        session.role === "student" ? fetchLiveAnnouncementsForViewer() : Promise.resolve([]),
-        session.role !== "admin" ? fetchLiveMonthlyReportsForRole(session) : Promise.resolve([]),
-      ]);
-      setAnnouncements(anns);
-      setLiveMonthlyReports(reps);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to load live feed data.";
-      setAnnouncementsError(msg);
-      setReportsError(msg);
-    } finally {
-      setAnnouncementsLoading(false);
-      setReportsLoading(false);
+    const [annResult, repResult] = await Promise.allSettled([
+      fetchLiveAnnouncementsForViewer(),
+      session.role !== "admin" ? fetchLiveMonthlyReportsForRole(session) : Promise.resolve([]),
+    ]);
+
+    if (annResult.status === "fulfilled") {
+      setAnnouncements(annResult.value);
+    } else {
+      setAnnouncements([]);
+      setAnnouncementsError(
+        annResult.reason instanceof Error
+          ? annResult.reason.message
+          : "Failed to load announcements from Supabase."
+      );
     }
+
+    if (repResult.status === "fulfilled") {
+      setLiveMonthlyReports(repResult.value);
+    } else {
+      setLiveMonthlyReports([]);
+      setReportsError(
+        repResult.reason instanceof Error
+          ? repResult.reason.message
+          : "Failed to load monthly attendance reports from Supabase."
+      );
+    }
+
+    setAnnouncementsLoading(false);
+    setReportsLoading(false);
   }, [session]);
 
   React.useEffect(() => {
@@ -186,10 +200,10 @@ export function NotificationsPage({
   const canViewLocalPreviewTabs = !isLiveSupabase && canMutatePreviewModule(session);
 
   const visibleAnnouncements = React.useMemo(() => {
-    if (portalRole !== "student") return [];
     if (isLiveSupabase) {
       return announcements;
     }
+    if (portalRole !== "student") return [];
     if (!canViewLocalPreviewTabs) return [];
     return announcements.filter((ann) =>
       isAnnouncementVisibleToStudent(ann, {

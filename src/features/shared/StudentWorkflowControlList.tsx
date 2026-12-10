@@ -1,5 +1,5 @@
 import * as React from "react";
-import { History, Lock, RefreshCw, RotateCcw, Search } from "lucide-react";
+import { Eye, History, Lock, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -18,6 +18,8 @@ interface StudentWorkflowControlListProps {
   onRefresh?: () => void;
   onSelectReopen: (workflow: LiveManageableWorkflowItem) => void;
   onViewHistorical?: (workflow: LiveManageableWorkflowItem) => void;
+  onInspectStudent?: (workflow: LiveManageableWorkflowItem) => void;
+  onInspectSemester?: (workflow: LiveManageableWorkflowItem) => void;
 }
 
 export function StudentWorkflowControlList({
@@ -29,6 +31,8 @@ export function StudentWorkflowControlList({
   onRefresh,
   onSelectReopen,
   onViewHistorical,
+  onInspectStudent,
+  onInspectSemester,
 }: StudentWorkflowControlListProps) {
   const [search, setSearch] = React.useState("");
   const [stateFilter, setStateFilter] = React.useState<
@@ -127,15 +131,37 @@ export function StudentWorkflowControlList({
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-foreground">
-                        {wf.studentName}
-                      </span>
+                      {onInspectStudent ? (
+                        <button
+                          type="button"
+                          onClick={() => onInspectStudent(wf)}
+                          className="text-left text-sm font-semibold text-foreground underline-offset-2 hover:text-primary hover:underline"
+                          title="Inspect student details and all semesters"
+                        >
+                          {wf.studentName}
+                        </button>
+                      ) : (
+                        <span className="text-sm font-semibold text-foreground">
+                          {wf.studentName}
+                        </span>
+                      )}
                       <Badge variant="outline" className="font-mono text-[10px]">
                         {wf.rollNo}
                       </Badge>
-                      <Badge variant="secondary" className="font-mono text-[10px]">
-                        Sem {wf.semesterNo} · {wf.academicYearLabel}
-                      </Badge>
+                      {onInspectSemester ? (
+                        <button
+                          type="button"
+                          onClick={() => onInspectSemester(wf)}
+                          className="inline-flex items-center rounded-md border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] font-semibold text-secondary-foreground transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-primary"
+                          title={`Inspect Semester ${wf.semesterNo} details`}
+                        >
+                          Sem {wf.semesterNo} · {wf.academicYearLabel}
+                        </button>
+                      ) : (
+                        <Badge variant="secondary" className="font-mono text-[10px]">
+                          Sem {wf.semesterNo} · {wf.academicYearLabel}
+                        </Badge>
+                      )}
                       <Badge variant={state.variant} className="text-[10px]">
                         {state.label}
                       </Badge>
@@ -186,6 +212,18 @@ export function StudentWorkflowControlList({
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {onInspectSemester && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 gap-1.5 text-xs"
+                        onClick={() => onInspectSemester(wf)}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Sem Details
+                      </Button>
+                    )}
                     {historyCount > 0 && (
                       <Button
                         type="button"

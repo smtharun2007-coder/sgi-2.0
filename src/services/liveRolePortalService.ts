@@ -1564,7 +1564,7 @@ export async function fetchLiveMonthlyReportsForRole(
   const [repRes, stuRes] = await Promise.all([
     client
       .from("monthly_attendance_reports")
-      .select("id, student_id, student_roll, semester_no, reporting_month, overall_pct, status_tier, report_markdown, generated_at")
+      .select("id, student_id, student_roll, semester_no, reporting_month, overall_conducted, overall_attended, overall_pct, warnings, report_markdown, delivery_status, generated_at")
       .order("reporting_month", { ascending: false })
       .limit(100),
     session.role === "mentor"
@@ -1577,25 +1577,30 @@ export async function fetchLiveMonthlyReportsForRole(
     ((stuRes.data ?? []) as Array<Record<string, any>>).map((s) => [String(s.id), String(s.name ?? "")])
   );
 
-  return ((repRes.data ?? []) as Array<Record<string, any>>).map((r) => ({
-    id: String(r.id),
-    studentRoll: String(r.student_roll),
-    studentName:
-      session.role === "student"
-        ? session.name
-        : nameById.get(String(r.student_id)) ?? String(r.student_roll),
-    reportingMonth: String(r.reporting_month),
-    semesterNumber: Number(r.semester_no ?? 1),
-    overallPct: Number(r.overall_pct ?? 0),
-    thresholdTier:
-      r.status_tier === "CRITICAL_LT_65"
+  return ((repRes.data ?? []) as Array<Record<string, any>>).map((r) => {
+    const pct = Number(r.overall_pct ?? 0);
+    const warnings = Array.isArray(r.warnings) ? r.warnings.map(String) : [];
+    const thresholdTier: LiveMonthlyAttendanceReport["thresholdTier"] =
+      pct < 65 || warnings.some((w) => w.includes("65"))
         ? "CRITICAL_LT_65"
-        : r.status_tier === "WARNING_LT_75"
+        : pct < 75 || warnings.some((w) => w.includes("75"))
           ? "WARNING_LT_75"
-          : "NORMAL",
-    generatedAt: String(r.generated_at ?? ""),
-    summaryMarkdown: String(r.report_markdown ?? ""),
-  }));
+          : "NORMAL";
+    return {
+      id: String(r.id),
+      studentRoll: String(r.student_roll),
+      studentName:
+        session.role === "student"
+          ? session.name
+          : nameById.get(String(r.student_id)) ?? String(r.student_roll),
+      reportingMonth: String(r.reporting_month),
+      semesterNumber: Number(r.semester_no ?? 1),
+      overallPct: pct,
+      thresholdTier,
+      generatedAt: String(r.generated_at ?? ""),
+      summaryMarkdown: String(r.report_markdown ?? ""),
+    };
+  });
 }
 
 export interface LivePendingRegistrationItem {

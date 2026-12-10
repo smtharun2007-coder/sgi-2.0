@@ -32,7 +32,7 @@ function renderCatCell(val: SubjectCellDisplay) {
   if (val === "NIL") return <span className="text-muted-foreground">NIL</span>;
   if (val === "AB") return <span className="font-semibold text-amber-600 dark:text-amber-400">AB</span>;
   if (val === null || val === undefined) return "—";
-  return val;
+  return `${val}/100`;
 }
 
 export function SubjectsTableCard({ semester, subjects }: SubjectsTableCardProps) {
@@ -81,9 +81,9 @@ export function SubjectsTableCard({ semester, subjects }: SubjectsTableCardProps
               <TableHead>Subject</TableHead>
               <TableHead className="w-[140px] text-center">Type</TableHead>
               <TableHead className="text-center">Credits</TableHead>
-              <TableHead className="text-center">CAT 1</TableHead>
-              <TableHead className="text-center">CAT 2</TableHead>
-              <TableHead className="text-center">CAT 3</TableHead>
+              <TableHead className="text-center">CAT 1 (100)</TableHead>
+              <TableHead className="text-center">CAT 2 (100)</TableHead>
+              <TableHead className="text-center">CAT 3 (100)</TableHead>
               <TableHead className="text-center">CA %</TableHead>
             </TableRow>
           </TableHeader>

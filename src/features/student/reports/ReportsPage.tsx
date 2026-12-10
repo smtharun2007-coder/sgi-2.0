@@ -27,7 +27,9 @@ import {
   calculateCatTotals,
   calculateSubjectCatSummary,
   extractCatCellValue,
+  formatCatOutOf100Total,
   getSgiGradeLabel,
+  normalizeCatScoreTo100,
 } from "@/domain/sgiRules";
 import {
   fetchLiveStudentAcademicsOverview,
@@ -74,8 +76,12 @@ const REPORT_OPTIONS: Array<{ id: ReportType; label: string; group: string }> = 
   { id: "leap_participation", label: "LEAP Participation Report", group: "LEAP" },
 ];
 
-function formatCell(cell: MarkCellValue): string {
-  if (cell.state === "published") return String(cell.score);
+function formatCell(cell: MarkCellValue, normalizeTo100 = false): string {
+  if (cell.state === "published") {
+    return normalizeTo100
+      ? `${normalizeCatScoreTo100(cell.score, cell.maxScore)}/100`
+      : String(cell.score);
+  }
   if (cell.state === "absent") return "AB";
   if (cell.state === "nil") return "NIL";
   return "—";
@@ -144,7 +150,12 @@ export function ReportsPage() {
         ): number | "NIL" | null => {
           if (cell.state === "absent") return 0;
           if (extracted.mark === "NIL" || extracted.mark === "nil") return "NIL";
-          return typeof extracted.mark === "number" ? extracted.mark : null;
+          if (typeof extracted.mark === "number") {
+            return cell.state === "published"
+              ? normalizeCatScoreTo100(extracted.mark, cell.maxScore)
+              : extracted.mark;
+          }
+          return null;
         };
         return {
           code: sub.code,
@@ -304,9 +315,9 @@ export function ReportsPage() {
 
   const semesterCatChartData = semesterInternalSubjects.map((sub) => ({
     subject: sub.name.length > 18 ? `${sub.name.slice(0, 16)}…` : sub.name,
-    cat1: sub.cat1.state === "published" ? sub.cat1.score : 0,
-    cat2: sub.cat2.state === "published" ? sub.cat2.score : 0,
-    cat3: sub.cat3.state === "published" ? sub.cat3.score : 0,
+    cat1: sub.cat1.state === "published" ? normalizeCatScoreTo100(sub.cat1.score, sub.cat1.maxScore) : 0,
+    cat2: sub.cat2.state === "published" ? normalizeCatScoreTo100(sub.cat2.score, sub.cat2.maxScore) : 0,
+    cat3: sub.cat3.state === "published" ? normalizeCatScoreTo100(sub.cat3.score, sub.cat3.maxScore) : 0,
   }));
 
   const completedSemesters = allSemesters.filter((s) => s.sgiScore !== null);
@@ -646,9 +657,9 @@ export function ReportsPage() {
                       <th className="bg-[#1a1a2e] px-2.5 py-2 text-left text-white">Subject Name</th>
                       <th className="bg-[#1a1a2e] px-2.5 py-2 text-left text-white">Code</th>
                       <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">Credits</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 1</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 2</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 3</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 1 (100)</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 2 (100)</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 3 (100)</th>
                       <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">Total</th>
                       <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">%</th>
                       <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CA Scored</th>
@@ -686,13 +697,13 @@ export function ReportsPage() {
                           {sub.isInternal ? (
                             <>
                               <td className="border-b border-[#eee] px-2.5 py-2 text-center">
-                                {formatCell(sub.cat1)}
+                                {formatCell(sub.cat1, true)}
                               </td>
                               <td className="border-b border-[#eee] px-2.5 py-2 text-center">
-                                {formatCell(sub.cat2)}
+                                {formatCell(sub.cat2, true)}
                               </td>
                               <td className="border-b border-[#eee] px-2.5 py-2 text-center">
-                                {formatCell(sub.cat3)}
+                                {formatCell(sub.cat3, true)}
                               </td>
                               <td className="border-b border-[#eee] px-2.5 py-2 text-center font-semibold">
                                 {catSummary.conducted > 0 ? catSummary.total : "—"}
@@ -755,7 +766,7 @@ export function ReportsPage() {
                           {c.label}
                         </span>
                         <span className="mb-1 block text-[18px] font-bold text-[#1a1a2e]">
-                          {c.t} / {c.m}
+                          {formatCatOutOf100Total(c.t, c.m)} / 100
                         </span>
                         <span className="block text-[14px] font-semibold text-[#e94560]">
                           {pct}%
@@ -1174,9 +1185,9 @@ export function ReportsPage() {
                   <tr>
                     <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Code</th>
                     <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Subject</th>
-                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 1</th>
-                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 2</th>
-                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 3</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 1 (100)</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 2 (100)</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 3 (100)</th>
                     <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CA %</th>
                   </tr>
                 </thead>
@@ -1185,9 +1196,9 @@ export function ReportsPage() {
                     <tr key={sub.code} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
                       <td className="border-b border-[#eee] px-3 py-2 font-mono">{sub.code}</td>
                       <td className="border-b border-[#eee] px-3 py-2 font-medium">{sub.name}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.cat1 ?? "—"}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.cat2 ?? "—"}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.cat3 ?? "—"}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat1 === "number" ? `${sub.cat1}/100` : (sub.cat1 ?? "—")}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat2 === "number" ? `${sub.cat2}/100` : (sub.cat2 ?? "—")}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat3 === "number" ? `${sub.cat3}/100` : (sub.cat3 ?? "—")}</td>
                       <td className="border-b border-[#eee] px-3 py-2 text-center font-semibold">
                         {sub.finalCaPercent !== null ? `${sub.finalCaPercent}%` : "—"}
                       </td>

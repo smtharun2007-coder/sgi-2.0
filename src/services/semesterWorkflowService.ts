@@ -3,6 +3,7 @@ import {
   calculateSgiBreakdown,
   evaluateSemesterWorkflowStage,
   isCatMarkFilled,
+  normalizeCatScoreTo100,
   SUBJECT_GRADE_OPTIONS,
   type SgiRuleConfig,
   type WorkflowMarkState,
@@ -1563,6 +1564,14 @@ export interface LiveSemesterWorkflowBundle {
   lastReopenedAt: string | null;
   rule: LiveWorkflowRuleConfig;
   subjects: SemesterSubjectRecord[];
+  creditAddedSubjectIds?: string[];
+  removedSubjects?: Array<{
+    id: string;
+    code: string;
+    name: string;
+    credits: number;
+    subjectType: string;
+  }>;
   requests: WorkflowApprovalRequestRecord[];
   documents: StudentSemesterDocumentRecord[];
   latestRejection: { step: AcademicApprovalStepType; reason: string; reviewedAt: string | null } | null;
@@ -1718,12 +1727,28 @@ export function mapLiveStudentWorkflowBundle(params: {
       lastReopenedAt: null,
       rule,
       subjects: [],
+      creditAddedSubjectIds: [],
+      removedSubjects: [],
       requests: [],
       documents: [],
       latestRejection: null,
       academics: null,
     };
   }
+
+  const creditAddedSubjectIds = params.subjectRows
+    .filter((s) => s.credit_status !== "REMOVED" && s.category === "CREDIT_ADDITION")
+    .map((s) => String(s.id));
+
+  const removedSubjects = params.subjectRows
+    .filter((s) => s.credit_status === "REMOVED")
+    .map((s) => ({
+      id: String(s.id),
+      code: String(s.code),
+      name: String(s.full_name),
+      credits: Number(s.credits ?? 0),
+      subjectType: String(s.subject_type ?? "Theory"),
+    }));
 
   const subjects: SemesterSubjectRecord[] = params.subjectRows
     .filter((s) => s.credit_status !== "REMOVED")
@@ -1872,6 +1897,8 @@ export function mapLiveStudentWorkflowBundle(params: {
     lastReopenedAt: wf.last_reopened_at ? String(wf.last_reopened_at) : null,
     rule,
     subjects,
+    creditAddedSubjectIds,
+    removedSubjects,
     requests,
     documents: (params.documentRows ?? []).map((row) => mapStudentSemesterDocumentRow(row)),
     latestRejection,
@@ -2553,6 +2580,229 @@ export const supabaseSemesterWorkflowApi = {
     );
   },
 
+  async fetchStudentInspectionBundle(studentId: string) {
+    const client = getSupabaseClient();
+    if (!client) throw new Error("Supabase client is not configured.");
+    if (!studentId.trim()) throw new Error("Student ID is required.");
+
+    const [
+      profRes,
+      wfRes,
+      subjRes,
+      acadRes,
+      reqRes,
+      docRes,
+      codingRes,
+      sapRes,
+      leapRes,
+    ] = await Promise.all([
+      client
+        .from("profiles")
+        .select(
+          "id, identifier, roll_no, reg_no, name, department, year_label, section, class_section, batch_no, academic_years, current_semester, email, phone, assigned_mentor_code, account_status"
+        )
+        .eq("id", studentId)
+        .maybeSingle(),
+      client
+        .from("student_semester_workflows")
+        .select(
+          "id, student_id, roll_no, academic_year_label, semester_no, workflow_status, registration_approved, registration_rejected_reason, credit_subjects_submitted, credit_subjects_approved, cat1_saved, cat2_saved, cat3_saved, verification_submitted, verification_approved, final_ca_submitted, final_ca_approved, sgi_submitted, sgi_approved, reopened_count, last_reopened_reason, last_reopened_at, rule_version, cat1_max_marks, cat2_max_marks, cat3_max_marks, ca_max_marks, updated_at"
+        )
+        .eq("student_id", studentId)
+        .order("semester_no", { ascending: false }),
+      client
+        .from("student_subject_records")
+        .select(
+          "id, workflow_id, semester_no, code, full_name, short_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, grade"
+        )
+        .eq("student_id", studentId)
+        .order("semester_no", { ascending: true })
+        .order("code", { ascending: true }),
+      client
+        .from("student_academics")
+        .select(
+          "id, academic_year_label, semester_no, cat1_avg, cat2_avg, cat3_avg, ca_percent, prev_gpa, gpa, cgpa, attendance_pct, academic_score, skills_score, projects_score, activities_score, discipline_score, final_sgi, sgi_grade, approval_status, projects_approval_status, submitted_projects_payload, approved_projects_payload, projects_reviewed_by, projects_reviewed_at, projects_review_remarks, is_current, invalidated_at, finalized_at, historical_snapshots"
+        )
+        .eq("student_id", studentId)
+        .order("semester_no", { ascending: false }),
+      client
+        .from("academic_approval_requests")
+        .select(
+          "id, workflow_id, student_id, semester_no, approval_type, payload, status, student_remarks, reviewed_by_id, reviewer_role, reviewer_remarks, created_at, reviewed_at"
+        )
+        .eq("student_id", studentId)
+        .order("created_at", { ascending: false }),
+      client
+        .from("student_semester_documents")
+        .select(
+          "id, workflow_id, student_id, semester_no, academic_year_label, document_type, storage_bucket, storage_path, file_name, mime_type, file_size_bytes, sha256_digest, reopen_cycle, submission_version, approval_request_id, status, is_current, archived_at, created_at"
+        )
+        .eq("student_id", studentId)
+        .order("created_at", { ascending: false }),
+      client
+        .from("coding_profiles")
+        .select("platform, username, sync_status, snapshot_data, last_successful_sync_at")
+        .eq("student_id", studentId)
+        .order("platform", { ascending: true }),
+      client
+        .from("sap_submissions")
+        .select("status, awarded_points")
+        .eq("student_id", studentId),
+      client
+        .from("leap_applications")
+        .select("enrollment_decision, lifecycle_state, willing, is_locked, submitted_at")
+        .eq("student_id", studentId)
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
+
+    if (profRes.error) throw new Error(profRes.error.message);
+    if (wfRes.error) throw new Error(wfRes.error.message);
+    if (subjRes.error) throw new Error(subjRes.error.message);
+    if (acadRes.error) throw new Error(acadRes.error.message);
+    if (reqRes.error) throw new Error(reqRes.error.message);
+    if (docRes.error) throw new Error(docRes.error.message);
+
+    const profileRow = (profRes.data as Record<string, any> | null) ?? null;
+    if (!profileRow) {
+      throw new Error("Student profile not found or not authorized.");
+    }
+
+    const wfRows = (wfRes.data ?? []) as Array<Record<string, any>>;
+    const subjectRows = (subjRes.data ?? []) as Array<Record<string, any>>;
+    const acadRows = (acadRes.data ?? []) as Array<Record<string, any>>;
+    const reqRows = (reqRes.data ?? []) as Array<Record<string, any>>;
+    const docRows = (docRes.data ?? []) as Array<Record<string, any>>;
+
+    const semesterNumbers = new Set<number>();
+    for (const w of wfRows) semesterNumbers.add(Number(w.semester_no ?? 0));
+    for (const a of acadRows) semesterNumbers.add(Number(a.semester_no ?? 0));
+    const sortedSemesters = Array.from(semesterNumbers)
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .sort((a, b) => b - a);
+
+    const semesters = sortedSemesters.map((semNo) => {
+      const wfRow = wfRows.find((w) => Number(w.semester_no) === semNo) ?? null;
+      const academicRow = acadRows.find((a) => Number(a.semester_no) === semNo) ?? null;
+      const semSubjects = wfRow
+        ? subjectRows.filter((s) => String(s.workflow_id) === String(wfRow.id))
+        : subjectRows.filter((s) => Number(s.semester_no) === semNo);
+      const semRequests = wfRow
+        ? reqRows.filter((r) => String(r.workflow_id) === String(wfRow.id))
+        : reqRows.filter((r) => Number(r.semester_no) === semNo);
+      const semDocs = wfRow
+        ? docRows.filter((d) => String(d.workflow_id) === String(wfRow.id))
+        : docRows.filter((d) => Number(d.semester_no) === semNo);
+
+      const bundle = mapLiveStudentWorkflowBundle({
+        semesterNo: semNo,
+        wfRow:
+          wfRow ??
+          (academicRow
+            ? {
+                id: `acad-only-${semNo}`,
+                semester_no: semNo,
+                academic_year_label: academicRow.academic_year_label ?? "—",
+                workflow_status:
+                  String(academicRow.approval_status ?? "").toUpperCase() === "VERIFIED" &&
+                  academicRow.is_current !== false
+                    ? "FINALIZED"
+                    : "ACTIVE",
+                registration_approved: true,
+              }
+            : null),
+        subjectRows: semSubjects,
+        requestRows: semRequests,
+        documentRows: semDocs,
+        ruleRow: wfRow
+          ? {
+              version_number: wfRow.rule_version ?? 1,
+              cat1_max_marks: wfRow.cat1_max_marks ?? 50,
+              cat2_max_marks: wfRow.cat2_max_marks ?? 50,
+              cat3_max_marks: wfRow.cat3_max_marks ?? 100,
+              ca_max_marks: wfRow.ca_max_marks ?? 100,
+            }
+          : null,
+        academicRow,
+      });
+
+      const activeCredits = semSubjects
+        .filter((s) => s.credit_status === "ACTIVE")
+        .reduce((acc, s) => acc + (Number(s.credits ?? 0) || 0), 0);
+
+      return {
+        ...bundle,
+        plannedCredits: activeCredits,
+        earnedCredits: bundle.sgiApproved || bundle.academics?.approvalStatus === "VERIFIED" ? activeCredits : 0,
+      };
+    });
+
+    const sapRows = sapRes.error ? [] : ((sapRes.data ?? []) as Array<Record<string, any>>);
+    const approvedSap = sapRows.filter((r) => r.status === "APPROVED");
+    const codingProfiles = codingRes.error
+      ? []
+      : ((codingRes.data ?? []) as Array<Record<string, any>>).map((c) => {
+          const snap =
+            c.snapshot_data && typeof c.snapshot_data === "object"
+              ? (c.snapshot_data as Record<string, unknown>)
+              : null;
+          return {
+            platform: String(c.platform ?? ""),
+            username: String(c.username ?? ""),
+            syncStatus: String(c.sync_status ?? ""),
+            totalSolved:
+              typeof snap?.totalSolved === "number" && Number.isFinite(snap.totalSolved)
+                ? snap.totalSolved
+                : null,
+            publicRepoCount:
+              typeof snap?.publicRepoCount === "number" && Number.isFinite(snap.publicRepoCount)
+                ? snap.publicRepoCount
+                : null,
+          };
+        });
+    const leapRow = !leapRes.error ? ((leapRes.data as Record<string, any> | null) ?? null) : null;
+
+    return {
+      student: {
+        id: String(profileRow.id),
+        rollNo: String(profileRow.roll_no || profileRow.identifier || "—"),
+        regNo: String(profileRow.reg_no ?? "—"),
+        name: String(profileRow.name ?? "Student"),
+        department: String(profileRow.department ?? "—"),
+        classSection: String(
+          profileRow.class_section ||
+            `${profileRow.year_label ?? ""} ${profileRow.section ?? ""}`.trim() ||
+            "—"
+        ),
+        batchNo: String(profileRow.batch_no ?? "—"),
+        academicYears: String(profileRow.academic_years ?? "—"),
+        currentSemester: Number(profileRow.current_semester ?? 1),
+        email: String(profileRow.email ?? ""),
+        phone: String(profileRow.phone ?? ""),
+        assignedMentorCode: String(profileRow.assigned_mentor_code ?? "—"),
+        accountStatus: String(profileRow.account_status ?? "Active"),
+      },
+      semesters,
+      codingProfiles,
+      sapSummary: {
+        totalSubmissions: sapRows.length,
+        approvedCount: approvedSap.length,
+        approvedPoints: approvedSap.reduce((sum, r) => {
+          const pts = Number(r.awarded_points ?? 0);
+          return sum + (Number.isFinite(pts) ? pts : 0);
+        }, 0),
+      },
+      leapApplication: leapRow
+        ? {
+            enrollmentDecision: String(leapRow.enrollment_decision ?? "PENDING"),
+            lifecycleState: String(leapRow.lifecycle_state ?? "ACTIVE"),
+            willing: String(leapRow.willing ?? "—"),
+          }
+        : null,
+    };
+  },
+
   async saveCatMarks(
     workflowId: string,
     catSlot: CatSlot,
@@ -2772,7 +3022,7 @@ export const supabaseSemesterWorkflowApi = {
     const [wfRes, acadRes, reqRes] = await Promise.all([
       client
         .from("student_semester_workflows")
-        .select("id, semester_no, academic_year_label, workflow_status, updated_at")
+        .select("id, semester_no, academic_year_label, workflow_status, cat1_max_marks, cat2_max_marks, cat3_max_marks, updated_at")
         .eq("student_id", studentId)
         .order("semester_no", { ascending: false }),
       client
@@ -2889,14 +3139,24 @@ export const supabaseSemesterWorkflowApi = {
 
       const mapSubjectCatCell = (
         stateRaw: unknown,
-        marksRaw: unknown
+        marksRaw: unknown,
+        explicitMax: unknown,
+        defaultMax: number
       ): number | "AB" | "NIL" | null => {
         const state = String(stateRaw ?? "").trim().toLowerCase();
         if (state === "nil") return "NIL";
         if (state === "absent") return "AB";
         if (state === "published") {
           const n = toFiniteNullable(marksRaw);
-          return n !== null ? n : null;
+          if (n === null) return null;
+          const parsedMax = Number(explicitMax);
+          const slotMax =
+            Number.isFinite(parsedMax) && parsedMax > 0
+              ? parsedMax
+              : n > defaultMax
+                ? 100
+                : defaultMax;
+          return normalizeCatScoreTo100(n, slotMax);
         }
         return null;
       };
@@ -2908,9 +3168,9 @@ export const supabaseSemesterWorkflowApi = {
           name: String(s.full_name ?? s.code ?? ""),
           isInternal: Boolean(s.is_internal),
           credits: Number(s.credits ?? 0),
-          cat1: mapSubjectCatCell(s.cat1_state, s.cat1_marks),
-          cat2: mapSubjectCatCell(s.cat2_state, s.cat2_marks),
-          cat3: mapSubjectCatCell(s.cat3_state, s.cat3_marks),
+          cat1: mapSubjectCatCell(s.cat1_state, s.cat1_marks, latestWf.cat1_max_marks, 50),
+          cat2: mapSubjectCatCell(s.cat2_state, s.cat2_marks, latestWf.cat2_max_marks, 50),
+          cat3: mapSubjectCatCell(s.cat3_state, s.cat3_marks, latestWf.cat3_max_marks, 100),
           finalCaPercent,
           status: (
             resultState.isCurrentVerified

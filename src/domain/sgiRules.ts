@@ -276,6 +276,24 @@ export function extractCatCellValue(
 }
 
 /**
+ * Converts a raw CAT score from its backend rule maximum (e.g. 50) onto a 0–100 display scale.
+ * Keeps backend SGI/CA calculation formulas completely untouched.
+ */
+export function normalizeCatScoreTo100(score: number, maxScore = 100): number {
+  if (!Number.isFinite(score)) return 0;
+  if (!Number.isFinite(maxScore) || maxScore <= 0) return round2(score);
+  return round2((score / maxScore) * 100);
+}
+
+/**
+ * Converts a multi-subject CAT exam total & max denominator onto a single 0–100 display total.
+ */
+export function formatCatOutOf100Total(total: number, maxTotal: number): number {
+  if (!Number.isFinite(total) || !Number.isFinite(maxTotal) || maxTotal <= 0) return 0;
+  return round2((total / maxTotal) * 100);
+}
+
+/**
  * Parses a numeric input while preserving valid 0 values and clamping out-of-range
  * UI draft keystrokes safely for live previews.
  */

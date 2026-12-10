@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
@@ -1240,5 +1242,130 @@ describe("Stage 2 — Live Website Notification Integration (Mocked Supabase Bou
     expect(htmlPage).not.toContain("Clear all");
     expect(htmlPage).not.toContain("sample preview alerts");
     expect(htmlMenu).not.toContain(">POLL<");
+  });
+
+  it("queries monthly_attendance_reports without non-existent status_tier and wires Supabase announcements RPCs", async () => {
+    const ROOT = process.cwd();
+    const sql0025 = fs.readFileSync(
+      path.join(ROOT, "supabase/migrations/202612060025_announcements_authoring_rpcs.sql"),
+      "utf8"
+    );
+    expect(sql0025).toContain("CREATE OR REPLACE FUNCTION public.save_announcement_record(");
+    expect(sql0025).toContain("CREATE OR REPLACE FUNCTION public.delete_announcement_record(");
+    expect(sql0025).toContain("SET search_path = pg_catalog, public, pg_temp");
+    expect(sql0025).toContain("GRANT EXECUTE ON FUNCTION public.save_announcement_record(");
+    expect(sql0025).toContain("GRANT EXECUTE ON FUNCTION public.delete_announcement_record(uuid) TO authenticated;");
+    expect(sql0025).toContain("public.insert_deduped_notifications");
+
+    const studentPortalSrc = fs.readFileSync(
+      path.join(ROOT, "src/services/liveStudentPortalService.ts"),
+      "utf8"
+    );
+    const rolePortalSrc = fs.readFileSync(
+      path.join(ROOT, "src/services/liveRolePortalService.ts"),
+      "utf8"
+    );
+    const notifPageSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/student/notifications/NotificationsPage.tsx"),
+      "utf8"
+    );
+    const annManagerSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/shared/AnnouncementManager.tsx"),
+      "utf8"
+    );
+
+    expect(studentPortalSrc).not.toContain("status_tier");
+    expect(rolePortalSrc).not.toContain("status_tier");
+    expect(notifPageSrc).toContain("Promise.allSettled");
+    expect(annManagerSrc).toContain("saveLiveAnnouncementRpc");
+    expect(annManagerSrc).toContain("deleteLiveAnnouncementRpc");
+    expect(annManagerSrc).toContain("fetchLiveAnnouncementTargetingOptions");
+
+    // Verify runtime derivation of thresholdTier from overall_pct & warnings in fetchLiveMonthlyReportsForRole
+    const selectedCols: string[] = [];
+    vi.resetModules();
+    vi.doMock("@/lib/supabase", () => ({
+      isPreviewAuthEnabled: () => false,
+      getSupabaseClient: () => ({
+        from: (table: string) => {
+          if (table === "monthly_attendance_reports") {
+            return {
+              select: (cols: string) => {
+                selectedCols.push(cols);
+                return {
+                  order: () => ({
+                    limit: async () => ({
+                      data: [
+                        {
+                          id: "rep-crit",
+                          student_id: "stu-1",
+                          student_roll: "25CSR001",
+                          semester_no: 5,
+                          reporting_month: "2026-12",
+                          overall_pct: 61.5,
+                          warnings: ["BELOW_65_CRITICAL"],
+                          report_markdown: "Critical month",
+                          generated_at: "2026-12-01T00:00:00Z",
+                        },
+                        {
+                          id: "rep-warn",
+                          student_id: "stu-1",
+                          student_roll: "25CSR001",
+                          semester_no: 5,
+                          reporting_month: "2026-11",
+                          overall_pct: 71.0,
+                          warnings: [],
+                          report_markdown: "Warning month",
+                          generated_at: "2026-11-01T00:00:00Z",
+                        },
+                        {
+                          id: "rep-ok",
+                          student_id: "stu-1",
+                          student_roll: "25CSR001",
+                          semester_no: 5,
+                          reporting_month: "2026-10",
+                          overall_pct: 84.0,
+                          warnings: [],
+                          report_markdown: "Good month",
+                          generated_at: "2026-10-01T00:00:00Z",
+                        },
+                      ],
+                      error: null,
+                    }),
+                  }),
+                };
+              },
+            };
+          }
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: async () => ({ data: [], error: null }),
+              }),
+            }),
+          };
+        },
+      }),
+    }));
+
+    const { fetchLiveMonthlyReportsForRole } = await import("@/services/liveRolePortalService");
+    const reports = await fetchLiveMonthlyReportsForRole({
+      userId: "stu-1",
+      role: "student",
+      authMode: "supabase",
+      identifier: "25CSR001",
+      name: "Test Student",
+      email: "stu@test.edu",
+      department: "CSE",
+      batch: "2026-2030",
+    });
+
+    expect(selectedCols[0]).not.toContain("status_tier");
+    expect(reports.map((r) => r.thresholdTier)).toEqual([
+      "CRITICAL_LT_65",
+      "WARNING_LT_75",
+      "NORMAL",
+    ]);
+    vi.doUnmock("@/lib/supabase");
   });
 });

@@ -24,7 +24,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { getSupabaseClient, isPreviewAuthEnabled } from "@/lib/supabase";
-import { fetchLiveAnnouncementsForViewer } from "@/services/liveStudentPortalService";
+import {
+  deleteLiveAnnouncementRpc,
+  fetchLiveAnnouncementsForViewer,
+  fetchLiveAnnouncementTargetingOptions,
+  saveLiveAnnouncementRpc,
+} from "@/services/liveStudentPortalService";
 import {
   normalizeAnnouncementContentToHtml,
   validateAnnouncementAttachmentFile,
@@ -134,6 +139,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
   const { session } = useMockAuth();
   const isLiveSupabase = session?.authMode === "supabase" || !isPreviewAuthEnabled();
   const canMutate = !isLiveSupabase && canMutatePreviewModule(session);
+  const canCompose = isLiveSupabase ? Boolean(session?.userId) : canMutate;
   const topComposerRef = React.useRef<HTMLDivElement | null>(null);
 
   const {
@@ -146,7 +152,41 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     [isLiveSupabase, session?.userId, session?.authMode]
   );
 
+  const { data: liveTargeting } = usePortalQuery(
+    () =>
+      isLiveSupabase
+        ? fetchLiveAnnouncementTargetingOptions(session)
+        : Promise.resolve(null),
+    [isLiveSupabase, session?.userId, session?.role]
+  );
+
   const [broadcastBusyId, setBroadcastBusyId] = React.useState<string | null>(null);
+  const [savingLive, setSavingLive] = React.useState(false);
+
+  const departmentChoices = React.useMemo(() => {
+    if (!isLiveSupabase) return DEPARTMENTS;
+    return ["All", ...(liveTargeting?.departments ?? [])];
+  }, [isLiveSupabase, liveTargeting?.departments]);
+
+  const batchChoices = React.useMemo(() => {
+    if (!isLiveSupabase) return BATCH_NUMBERS;
+    return ["All", ...(liveTargeting?.batches ?? [])];
+  }, [isLiveSupabase, liveTargeting?.batches]);
+
+  const cohortStudentsList = React.useMemo(() => {
+    if (!isLiveSupabase) {
+      return MOCK_MENTOR_STUDENTS.map((s) => ({
+        id: s.id,
+        rollNo: s.rollNo,
+        name: s.name,
+      }));
+    }
+    return (liveTargeting?.cohortStudents ?? []).map((s) => ({
+      id: s.id,
+      rollNo: s.rollNo,
+      name: s.name,
+    }));
+  }, [isLiveSupabase, liveTargeting?.cohortStudents]);
 
   const actor: AnnouncementActor = React.useMemo(
     () => ({
@@ -180,9 +220,14 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     return subscribeAnnouncements(sync);
   }, [isLiveSupabase]);
 
+  const activeSourceList = React.useMemo(
+    () => (isLiveSupabase ? liveAnnouncements ?? [] : announcements),
+    [isLiveSupabase, liveAnnouncements, announcements]
+  );
+
   const savedTypes = React.useMemo(
-    () => extractSavedAnnouncementTypes(announcements),
-    [announcements]
+    () => extractSavedAnnouncementTypes(activeSourceList),
+    [activeSourceList]
   );
 
   // Composer state
@@ -204,13 +249,17 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
       portalRole === "admin" ? "Institutional" : "All Assigned Students"
     );
   const [targetDepartment, setTargetDepartment] = React.useState<string>(
-    portalRole === "admin" ? "All" : MOCK_MENTOR_PROFILE.department
+    portalRole === "admin"
+      ? "All"
+      : isLiveSupabase
+        ? session?.department || "All"
+        : MOCK_MENTOR_PROFILE.department
   );
   const [targetBatch, setTargetBatch] = React.useState<string>("All");
   const [targetYear, setTargetYear] = React.useState<string>("All");
   const [targetSection, setTargetSection] = React.useState<string>("All");
-  const [selectedRolls, setSelectedRolls] = React.useState<string[]>(
-    MOCK_MENTOR_STUDENTS.map((s) => s.rollNo)
+  const [selectedRolls, setSelectedRolls] = React.useState<string[]>(() =>
+    isLiveSupabase ? [] : MOCK_MENTOR_STUDENTS.map((s) => s.rollNo)
   );
 
   // Dates & attachments
@@ -229,6 +278,16 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
   const [previewDoc, setPreviewDoc] = React.useState<ViewableDocument | null>(null);
   const [confirmDelete, setConfirmDelete] = React.useState<MentorAnnouncementItem | null>(null);
 
+  React.useEffect(() => {
+    if (!isLiveSupabase || !liveTargeting) return;
+    if (portalRole === "mentor" && !editingId) {
+      setTargetDepartment(liveTargeting.mentorDepartment || "All");
+      setSelectedRolls((prev) =>
+        prev.length > 0 ? prev : liveTargeting.cohortStudents.map((s) => s.rollNo)
+      );
+    }
+  }, [editingId, isLiveSupabase, liveTargeting, portalRole]);
+
   const resetComposer = () => {
     setEditingId(null);
     setViewMode("edit");
@@ -240,12 +299,18 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     setPriority("Normal");
     setTargetRole(portalRole === "admin" ? "All" : "Students");
     setRecipientScope(portalRole === "admin" ? "Institutional" : "All Assigned Students");
-    setTargetDepartment(portalRole === "admin" ? "All" : MOCK_MENTOR_PROFILE.department);
+    setTargetDepartment(
+      portalRole === "admin"
+        ? "All"
+        : isLiveSupabase
+          ? liveTargeting?.mentorDepartment || session?.department || "All"
+          : MOCK_MENTOR_PROFILE.department
+    );
     setTargetBatch("All");
     setCustomBatchNo("");
     setTargetYear("All");
     setTargetSection("All");
-    setSelectedRolls(MOCK_MENTOR_STUDENTS.map((s) => s.rollNo));
+    setSelectedRolls(cohortStudentsList.map((s) => s.rollNo));
     setPublishAt("");
     setExpiresAt("");
     setAttachments([]);
@@ -287,7 +352,11 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     const files = Array.from(ev.target.files ?? []);
     ev.target.value = "";
     if (files.length === 0) return;
-    if (!canMutate) {
+    if (isLiveSupabase) {
+      setFormError("In live Supabase mode, attach Google Drive / Google Docs links below so recipients can open them directly.");
+      return;
+    }
+    if (!canCompose) {
       setFormError("Announcement attachment uploads are disabled in Read-only Preview.");
       return;
     }
@@ -317,7 +386,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
 
   const handleAddDriveLink = () => {
     setFormError("");
-    if (!canMutate) {
+    if (!canCompose) {
       setFormError("Adding Drive links is disabled in Read-only Preview.");
       return;
     }
@@ -350,10 +419,10 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
   const resolvedBatchNo =
     targetBatch === "__custom" ? customBatchNo.trim() || "All" : targetBatch;
 
-  const handleSave = (status: AnnouncementStatus) => {
+  const handleSave = async (status: AnnouncementStatus) => {
     setFormError("");
     setFeedbackMessage("");
-    if (!canMutate) {
+    if (!canCompose) {
       setFormError("Announcement publishing and drafts are disabled in Read-only Preview.");
       return;
     }
@@ -371,6 +440,70 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     }
     if (publishAt && expiresAt && new Date(expiresAt) <= new Date(publishAt)) {
       setFormError("Expiry date & time must be after the publish date & time.");
+      return;
+    }
+
+    if (isLiveSupabase) {
+      const sanitizedHtml = normalizeAnnouncementContentToHtml(body);
+      const plainCheck = sanitizedHtml.replace(/<[^>]+>/g, " ").trim();
+      if (!title.trim()) {
+        setFormError("Announcement title is required.");
+        return;
+      }
+      if (!plainCheck) {
+        setFormError("Announcement body content cannot be empty.");
+        return;
+      }
+
+      const mentorCohortRolls =
+        portalRole === "mentor"
+          ? recipientScope === "Selected Cohort"
+            ? selectedRolls
+            : cohortStudentsList.map((s) => s.rollNo)
+          : [];
+
+      if (portalRole === "mentor" && mentorCohortRolls.length === 0) {
+        setFormError("No active students are currently assigned to your mentor cohort.");
+        return;
+      }
+
+      setSavingLive(true);
+      try {
+        const res = await saveLiveAnnouncementRpc({
+          id: editingId,
+          title: title.trim(),
+          bodySanitized: sanitizedHtml,
+          categoryType: resolvedTypeLabel,
+          badgeColor,
+          priority,
+          status,
+          targetRole: portalRole === "mentor" ? "Students" : targetRole,
+          targetDepartments: [targetDepartment || "All"],
+          targetBatches: [resolvedBatchNo || "All"],
+          targetYears: [targetYear || "All"],
+          targetSections: [targetSection || "All"],
+          recipientRolls: mentorCohortRolls,
+          attachments,
+          publishAt: publishAt || null,
+          expiresAt: expiresAt || null,
+        });
+        const savedTitle = title.trim();
+        resetComposer();
+        await reloadLive();
+        setFeedbackMessage(
+          res.status === "DRAFT"
+            ? `Draft "${savedTitle}" saved in Supabase.`
+            : `Announcement "${savedTitle}" published in Supabase (${res.dispatchedCount} notification(s) sent).`
+        );
+      } catch (err) {
+        setFormError(
+          err instanceof Error
+            ? err.message
+            : "Failed to save announcement in Supabase."
+        );
+      } finally {
+        setSavingLive(false);
+      }
       return;
     }
 
@@ -429,7 +562,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     setRecipientScope(item.recipientScope);
     setTargetDepartment(item.targetDepartment || "All");
     const itemBatch = item.targetBatch || "All";
-    if (BATCH_NUMBERS.includes(itemBatch)) {
+    if (batchChoices.includes(itemBatch)) {
       setTargetBatch(itemBatch);
       setCustomBatchNo("");
     } else {
@@ -441,18 +574,51 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     setSelectedRolls(
       item.recipientRolls && item.recipientRolls.length > 0
         ? item.recipientRolls
-        : MOCK_MENTOR_STUDENTS.map((s) => s.rollNo)
+        : cohortStudentsList.map((s) => s.rollNo)
     );
-    setPublishAt(item.publishAt || "");
-    setExpiresAt(item.expiresAt || "");
+    setPublishAt(item.publishAt ? item.publishAt.slice(0, 16) : "");
+    setExpiresAt(item.expiresAt ? item.expiresAt.slice(0, 16) : "");
     setAttachments(item.attachments ?? []);
     topComposerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const handlePublishDraft = (item: MentorAnnouncementItem) => {
+  const handlePublishDraft = async (item: MentorAnnouncementItem) => {
     setFormError("");
-    if (!canMutate) {
+    setFeedbackMessage("");
+    if (!canCompose) {
       setFormError("Publishing announcement drafts is disabled in Read-only Preview.");
+      return;
+    }
+    if (isLiveSupabase) {
+      setSavingLive(true);
+      try {
+        const res = await saveLiveAnnouncementRpc({
+          id: item.id,
+          title: item.title,
+          bodySanitized: normalizeAnnouncementContentToHtml(item.body),
+          categoryType: item.type || "General Notice",
+          badgeColor: item.color || "#3B82F6",
+          priority: item.priority ?? "Normal",
+          status: "PUBLISHED",
+          targetRole: portalRole === "mentor" ? "Students" : item.targetRole ?? "All",
+          targetDepartments: [item.targetDepartment || "All"],
+          targetBatches: [item.targetBatch || "All"],
+          targetYears: [item.targetYear || "All"],
+          targetSections: [item.targetSection || "All"],
+          recipientRolls: item.recipientRolls ?? [],
+          attachments: item.attachments ?? [],
+          publishAt: item.publishAt ?? null,
+          expiresAt: item.expiresAt ?? null,
+        });
+        await reloadLive();
+        setFeedbackMessage(
+          `Draft "${item.title}" published in Supabase (${res.dispatchedCount} notification(s) sent).`
+        );
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : "Failed to publish draft in Supabase.");
+      } finally {
+        setSavingLive(false);
+      }
       return;
     }
     try {
@@ -488,10 +654,11 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
   };
 
   const visibleList = React.useMemo(() => {
-    const portalScoped =
-      portalRole === "admin"
-        ? announcements
-        : announcements.filter((item) =>
+    const portalScoped = isLiveSupabase
+      ? activeSourceList
+      : portalRole === "admin"
+        ? activeSourceList
+        : activeSourceList.filter((item) =>
             isAnnouncementVisibleToMentor(item, MOCK_MENTOR_PROFILE)
           );
 
@@ -508,129 +675,54 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
       }
       return true;
     });
-  }, [announcements, portalRole, searchQuery, statusFilter]);
+  }, [activeSourceList, isLiveSupabase, portalRole, searchQuery, statusFilter]);
 
-  const canManage = (item: MentorAnnouncementItem) =>
-    portalRole === "admin" || item.authorRole !== "admin";
-
-  if (isLiveSupabase) {
-    if (liveLoading && !liveAnnouncements) {
-      return <Skeleton className="h-96 w-full rounded-2xl" />;
+  const canManage = (item: MentorAnnouncementItem) => {
+    if (isLiveSupabase) {
+      if (portalRole === "admin") return true;
+      return item.authorRole === "mentor" && (!item.authorId || item.authorId === session?.userId);
     }
-    if (liveError) {
-      return <ErrorState message={liveError} onRetry={() => void reloadLive()} />;
+    return portalRole === "admin" || item.authorRole !== "admin";
+  };
+
+  const handleLiveDispatchNotifications = async (announcementId: string) => {
+    const client = getSupabaseClient();
+    if (!client) return;
+    setFormError("");
+    setFeedbackMessage("");
+    setBroadcastBusyId(announcementId);
+    try {
+      const { error, data } = await client.functions.invoke("admin-institution-ops", {
+        body: {
+          operation: "PUBLISH_ANNOUNCEMENT_NOTIFICATIONS",
+          announcementId,
+        },
+      });
+      if (error) throw new Error(error.message);
+      const dispatched = Number((data as { dispatchedCount?: number } | null)?.dispatchedCount ?? 0);
+      setFeedbackMessage(
+        `Dispatched notifications for announcement (${dispatched} recipient(s) notified).`
+      );
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : "Failed to dispatch announcement notifications."
+      );
+    } finally {
+      setBroadcastBusyId(null);
     }
+  };
 
-    const liveItems = (liveAnnouncements ?? []).filter((item) => {
-      if (statusFilter !== "ALL" && (item.status ?? "PUBLISHED") !== statusFilter) return false;
-      const q = searchQuery.trim().toLowerCase();
-      if (!q) return true;
-      return item.title.toLowerCase().includes(q) || item.type.toLowerCase().includes(q);
-    });
+  if (isLiveSupabase && liveLoading && !liveAnnouncements) {
+    return <Skeleton className="h-96 w-full rounded-2xl" />;
+  }
 
-    const handleLiveDispatchNotifications = async (announcementId: string) => {
-      const client = getSupabaseClient();
-      if (!client) return;
-      setFormError("");
-      setFeedbackMessage("");
-      setBroadcastBusyId(announcementId);
-      try {
-        const { error, data } = await client.functions.invoke("admin-institution-ops", {
-          body: {
-            operation: "PUBLISH_ANNOUNCEMENT_NOTIFICATIONS",
-            announcementId,
-          },
-        });
-        if (error) throw new Error(error.message);
-        const dispatched = Number((data as { dispatchedCount?: number } | null)?.dispatchedCount ?? 0);
-        setFeedbackMessage(
-          `Dispatched notifications for announcement (${dispatched} recipient(s) notified).`
-        );
-      } catch (err) {
-        setFormError(
-          err instanceof Error ? err.message : "Failed to dispatch announcement notifications."
-        );
-      } finally {
-        setBroadcastBusyId(null);
-      }
-    };
-
-    return (
-      <div className="space-y-6">
-        <ReadOnlyPreviewBanner
-          moduleName="Live Announcements Feed"
-          description="Published announcements from Supabase are shown below. Direct client announcement authoring is disabled by database RLS (announcements SELECT-only); Admins can trigger push/in-app notification delivery for published items."
-        />
-
-        {feedbackMessage && (
-          <div className="rounded-lg border border-emerald-300 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
-            {feedbackMessage}
-          </div>
-        )}
-        {formError && (
-          <div className="rounded-lg border border-rose-300 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-700 dark:text-rose-300">
-            {formError}
-          </div>
-        )}
-
-        <Card>
-          <CardHeader className="flex flex-col gap-3 pb-3 sm:flex-row sm:items-center sm:justify-between">
-            <CardTitle className="text-base">
-              Institutional Announcements ({liveItems.length})
-            </CardTitle>
-            <div className="flex flex-wrap gap-2">
-              <Input
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search title or category..."
-                className="h-8 w-52 text-xs"
-              />
-              <Button type="button" variant="outline" size="sm" onClick={() => void reloadLive()} className="h-8 text-xs">
-                Refresh
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {liveItems.length === 0 ? (
-              <EmptyState
-                icon={Megaphone}
-                title="No announcements in Supabase"
-                description="Institutional announcements stored in PostgreSQL will appear here."
-              />
-            ) : (
-              liveItems.map((ann) => (
-                <div key={ann.id} className="space-y-2">
-                  <AnnouncementCard announcement={ann} onPreviewDoc={setPreviewDoc} />
-                  {portalRole === "admin" && (ann.status ?? "PUBLISHED") === "PUBLISHED" && (
-                    <div className="flex justify-end">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={broadcastBusyId === ann.id}
-                        onClick={() => void handleLiveDispatchNotifications(ann.id)}
-                        className="h-7 gap-1.5 text-[11px]"
-                      >
-                        <Send className="h-3 w-3" />
-                        {broadcastBusyId === ann.id
-                          ? "Dispatching Notifications..."
-                          : "Dispatch In-App / Push Notifications"}
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              ))
-            )}
-          </CardContent>
-        </Card>
-        <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
-      </div>
-    );
+  if (isLiveSupabase && liveError) {
+    return <ErrorState message={liveError} onRetry={() => void reloadLive()} />;
   }
 
   return (
     <div className="space-y-6" ref={topComposerRef}>
-      {!canMutate && (
+      {!canCompose && (
         <ReadOnlyPreviewBanner moduleName="Announcements Broadcast Manager" />
       )}
       {/* Composer & Live Preview Card */}
@@ -858,7 +950,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
                     onChange={(e) => setTargetDepartment(e.target.value)}
                     className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
                   >
-                    {DEPARTMENTS.map((dept) => (
+                    {departmentChoices.map((dept) => (
                       <option key={dept} value={dept}>
                         {dept}
                       </option>
@@ -881,7 +973,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
                     }}
                     className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
                   >
-                    {BATCH_NUMBERS.map((batch) => (
+                    {batchChoices.map((batch) => (
                       <option key={batch} value={batch}>
                         {batch === "All" ? "All Batches" : batch}
                       </option>
@@ -946,38 +1038,44 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
                       type="button"
                       onClick={() =>
                         setSelectedRolls(
-                          selectedRolls.length === MOCK_MENTOR_STUDENTS.length
+                          selectedRolls.length === cohortStudentsList.length
                             ? []
-                            : MOCK_MENTOR_STUDENTS.map((s) => s.rollNo)
+                            : cohortStudentsList.map((s) => s.rollNo)
                         )
                       }
                       className="text-xs font-medium text-primary hover:underline"
                     >
-                      {selectedRolls.length === MOCK_MENTOR_STUDENTS.length
+                      {selectedRolls.length === cohortStudentsList.length
                         ? "Clear all"
                         : "Select all"}
                     </button>
                   </div>
-                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                    {MOCK_MENTOR_STUDENTS.map((stu) => {
-                      const checked = selectedRolls.includes(stu.rollNo);
-                      return (
-                        <label
-                          key={stu.id}
-                          className="flex cursor-pointer items-center gap-2 rounded-md border border-border/60 bg-background px-2.5 py-1.5 text-xs hover:bg-muted/40"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleRoll(stu.rollNo)}
-                            className="h-3.5 w-3.5 accent-primary"
-                          />
-                          <span className="truncate font-medium">{stu.rollNo}</span>
-                          <span className="truncate text-muted-foreground">{stu.name}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
+                  {cohortStudentsList.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No active assigned students found in your cohort.
+                    </p>
+                  ) : (
+                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                      {cohortStudentsList.map((stu) => {
+                        const checked = selectedRolls.includes(stu.rollNo);
+                        return (
+                          <label
+                            key={stu.id}
+                            className="flex cursor-pointer items-center gap-2 rounded-md border border-border/60 bg-background px-2.5 py-1.5 text-xs hover:bg-muted/40"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleRoll(stu.rollNo)}
+                              className="h-3.5 w-3.5 accent-primary"
+                            />
+                            <span className="truncate font-medium">{stu.rollNo}</span>
+                            <span className="truncate text-muted-foreground">{stu.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1022,13 +1120,15 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
               <div className="grid gap-4 rounded-lg border border-border/70 bg-muted/20 p-3.5 md:grid-cols-12">
                 <div className="space-y-1.5 md:col-span-5">
                   <Label htmlFor="ann-attachments" className="text-xs">
-                    Upload File Attachments (max 5 MB each)
+                    {isLiveSupabase
+                      ? "Local File Upload (Use Drive Link in Live Mode)"
+                      : "Upload File Attachments (max 5 MB each)"}
                   </Label>
                   <Input
                     id="ann-attachments"
                     type="file"
                     multiple
-                    disabled={!canMutate}
+                    disabled={isLiveSupabase || !canCompose}
                     accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv"
                     onChange={handleFileUpload}
                     className="text-xs"
@@ -1059,7 +1159,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={!canMutate}
+                      disabled={!canCompose}
                       onClick={handleAddDriveLink}
                       className="shrink-0 gap-1 text-xs"
                     >
@@ -1092,7 +1192,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
                           type="button"
                           size="icon"
                           variant="ghost"
-                          disabled={!canMutate}
+                          disabled={!canCompose}
                           onClick={() =>
                             setAttachments((prev) =>
                               prev.filter((item) => (item.id ?? item.name) !== (att.id ?? att.name))
@@ -1129,22 +1229,26 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
               type="button"
               variant="secondary"
               size="sm"
-              disabled={!canMutate}
-              onClick={() => handleSave("DRAFT")}
+              disabled={!canCompose || savingLive}
+              onClick={() => void handleSave("DRAFT")}
               className="gap-1.5 text-xs"
             >
               <Save className="h-3.5 w-3.5" />
-              Save Draft
+              {savingLive ? "Saving..." : "Save Draft"}
             </Button>
             <Button
               type="button"
               size="sm"
-              disabled={!canMutate}
-              onClick={() => handleSave("PUBLISHED")}
+              disabled={!canCompose || savingLive}
+              onClick={() => void handleSave("PUBLISHED")}
               className="gap-1.5 text-xs"
             >
               <Send className="h-3.5 w-3.5" />
-              {editingId ? "Update & Publish" : "Publish Announcement"}
+              {savingLive
+                ? "Publishing..."
+                : editingId
+                  ? "Update & Publish"
+                  : "Publish Announcement"}
             </Button>
           </div>
         </CardContent>
@@ -1189,6 +1293,18 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
                 className="h-8 pl-8 text-xs"
               />
             </div>
+
+            {isLiveSupabase && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void reloadLive()}
+                className="h-8 text-xs"
+              >
+                Refresh
+              </Button>
+            )}
           </div>
         </CardHeader>
 
@@ -1201,17 +1317,37 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
             />
           ) : (
             visibleList.map((item) => {
-              const manageable = canManage(item) && canMutate;
+              const manageable = canManage(item) && canCompose;
               return (
-                <AnnouncementCard
-                  key={item.id}
-                  announcement={item}
-                  showStatus
-                  onPreviewDoc={setPreviewDoc}
-                  onEdit={manageable ? handleStartEdit : undefined}
-                  onDelete={manageable ? setConfirmDelete : undefined}
-                  onPublishDraft={manageable ? handlePublishDraft : undefined}
-                />
+                <div key={item.id} className="space-y-2">
+                  <AnnouncementCard
+                    announcement={item}
+                    showStatus
+                    onPreviewDoc={setPreviewDoc}
+                    onEdit={manageable ? handleStartEdit : undefined}
+                    onDelete={manageable ? setConfirmDelete : undefined}
+                    onPublishDraft={manageable ? (ann) => void handlePublishDraft(ann) : undefined}
+                  />
+                  {isLiveSupabase &&
+                    portalRole === "admin" &&
+                    (item.status ?? "PUBLISHED") === "PUBLISHED" && (
+                      <div className="flex justify-end">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={broadcastBusyId === item.id}
+                          onClick={() => void handleLiveDispatchNotifications(item.id)}
+                          className="h-7 gap-1.5 text-[11px]"
+                        >
+                          <Send className="h-3 w-3" />
+                          {broadcastBusyId === item.id
+                            ? "Dispatching Notifications..."
+                            : "Dispatch In-App / Push Notifications"}
+                        </Button>
+                      </div>
+                    )}
+                </div>
               );
             })
           )}
@@ -1240,18 +1376,37 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
               type="button"
               variant="destructive"
               size="sm"
-              onClick={() => {
-                if (confirmDelete && canMutate) {
-                  try {
-                    deleteAnnouncement(confirmDelete.id, actor);
-                    if (editingId === confirmDelete.id) {
-                      resetComposer();
+              disabled={savingLive}
+              onClick={async () => {
+                if (confirmDelete && canCompose) {
+                  if (isLiveSupabase) {
+                    setSavingLive(true);
+                    try {
+                      await deleteLiveAnnouncementRpc(confirmDelete.id);
+                      if (editingId === confirmDelete.id) {
+                        resetComposer();
+                      }
+                      await reloadLive();
+                      setFeedbackMessage(`Deleted "${confirmDelete.title}" from Supabase.`);
+                    } catch (err) {
+                      setFormError(
+                        err instanceof Error ? err.message : "Unable to delete announcement in Supabase."
+                      );
+                    } finally {
+                      setSavingLive(false);
                     }
-                    setFeedbackMessage(`Deleted "${confirmDelete.title}".`);
-                  } catch (err) {
-                    setFormError(
-                      err instanceof Error ? err.message : "Unable to delete announcement."
-                    );
+                  } else {
+                    try {
+                      deleteAnnouncement(confirmDelete.id, actor);
+                      if (editingId === confirmDelete.id) {
+                        resetComposer();
+                      }
+                      setFeedbackMessage(`Deleted "${confirmDelete.title}".`);
+                    } catch (err) {
+                      setFormError(
+                        err instanceof Error ? err.message : "Unable to delete announcement."
+                      );
+                    }
                   }
                 }
                 setConfirmDelete(null);

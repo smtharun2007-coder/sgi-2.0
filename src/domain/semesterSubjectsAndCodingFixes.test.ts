@@ -318,4 +318,119 @@ describe("Migration 0023 & Live Registration / Approval Withdrawal / Coding Prof
     expect(codingSrc).toContain("editable={true}");
     expect(codingSrc).toContain("editable={canMutate}");
   });
+
+  it("preserves added credit IDs & removed subjects in mapLiveStudentWorkflowBundle and supports cascading live inspection", async () => {
+    const { mapLiveStudentWorkflowBundle, supabaseSemesterWorkflowApi } = await import(
+      "@/services/semesterWorkflowService"
+    );
+
+    const bundle = mapLiveStudentWorkflowBundle({
+      semesterNo: 5,
+      wfRow: {
+        id: "wf-5",
+        academic_year_label: "2026-2027",
+        semester_no: 5,
+        workflow_status: "ACTIVE",
+        registration_approved: true,
+        credit_subjects_submitted: true,
+        credit_subjects_approved: true,
+        cat1_saved: true,
+        cat2_saved: true,
+        cat3_saved: true,
+        verification_submitted: true,
+        verification_approved: false,
+      },
+      subjectRows: [
+        {
+          id: "sub-core",
+          semester_no: 5,
+          code: "CS3501",
+          full_name: "Compiler Design",
+          subject_type: "Theory",
+          credits: 4,
+          category: "CORE",
+          is_internal: true,
+          credit_status: "ACTIVE",
+          cat1_state: "published",
+          cat1_marks: 42,
+          cat2_state: "published",
+          cat2_marks: 44,
+          cat3_state: "published",
+          cat3_marks: 86,
+        },
+        {
+          id: "sub-add",
+          semester_no: 5,
+          code: "OE3591",
+          full_name: "Cloud Credits",
+          subject_type: "Elective",
+          credits: 2,
+          category: "CREDIT_ADDITION",
+          is_internal: false,
+          credit_status: "ACTIVE",
+        },
+        {
+          id: "sub-del",
+          semester_no: 5,
+          code: "OE3509",
+          full_name: "Dropped Elective",
+          subject_type: "Elective",
+          credits: 2,
+          category: "CORE",
+          is_internal: false,
+          credit_status: "REMOVED",
+        },
+      ],
+      requestRows: [],
+      ruleRow: { version_number: 1, cat1_max_marks: 50, cat2_max_marks: 50, cat3_max_marks: 100, ca_max_marks: 100 },
+      academicRow: null,
+    });
+
+    expect(bundle.subjects.map((s) => s.id)).toEqual(["sub-core", "sub-add"]);
+    expect(bundle.creditAddedSubjectIds).toEqual(["sub-add"]);
+    expect(bundle.removedSubjects).toEqual([
+      {
+        id: "sub-del",
+        code: "OE3509",
+        name: "Dropped Elective",
+        credits: 2,
+        subjectType: "Elective",
+      },
+    ]);
+    expect(typeof supabaseSemesterWorkflowApi.fetchStudentInspectionBundle).toBe("function");
+
+    const mentorApprovalsSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/mentor/approvals/MentorApprovalsPage.tsx"),
+      "utf8"
+    );
+    const semDetailSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/student/academics/SemesterDetailPage.tsx"),
+      "utf8"
+    );
+    const mentorDashSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/mentor/dashboard/MentorDashboardPage.tsx"),
+      "utf8"
+    );
+    const adminUsersSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/admin/users/AdminUsersPage.tsx"),
+      "utf8"
+    );
+    const adminAcadSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/admin/academics/AdminAcademicsPage.tsx"),
+      "utf8"
+    );
+
+    // Verification snapshot reads root payload fields emitted by Migration 0014 submit_verification_step
+    expect(mentorApprovalsSrc).toContain("Object.keys(nestedSnapshot).length > 0 ? nestedSnapshot : selectedPayload");
+    expect(mentorApprovalsSrc).toContain("Active Semester Subjects");
+    expect(semDetailSrc).toContain("Semester Subjects Included in Verification");
+    expect(semDetailSrc).toContain("Updated Credit Additions");
+
+    // Cascading student -> semester inspection dialogs wired across Mentor & Admin portals
+    expect(mentorDashSrc).toContain("StudentSemesterInspectionModals");
+    expect(mentorDashSrc).toContain("inspection.openStudent");
+    expect(mentorApprovalsSrc).toContain("StudentSemesterInspectionModals");
+    expect(adminUsersSrc).toContain("inspection.openSemester");
+    expect(adminAcadSrc).toContain("StudentSemesterInspectionModals");
+  });
 });

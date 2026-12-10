@@ -17,11 +17,16 @@ import {
   type ViewableDocument,
 } from "@/features/shared/DocumentViewer";
 import { ReopenWorkflowDialog } from "@/features/shared/ReopenWorkflowDialog";
+import { normalizeCatScoreTo100 } from "@/domain/sgiRules";
 import {
   HistoricalAcademicResultsPanel,
   buildHistoricalAcademicEntries,
 } from "@/features/shared/HistoricalAcademicResultsPanel";
 import { SignedAcademicDocumentCard } from "@/features/shared/SignedAcademicDocumentCard";
+import {
+  StudentSemesterInspectionModals,
+  useStudentSemesterInspection,
+} from "@/features/shared/StudentSemesterInspectionModals";
 import { StudentRegistrationApplicationsList } from "@/features/shared/StudentRegistrationApplicationsList";
 import { StudentWorkflowControlList } from "@/features/shared/StudentWorkflowControlList";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
@@ -73,6 +78,7 @@ export function MentorApprovalsPage() {
   const { session } = useMockAuth();
   const isLiveSupabase = session?.authMode === "supabase";
   const allowMockPreview = isIsolatedWorkflowPreview(session);
+  const inspection = useStudentSemesterInspection();
 
   const { data, loading, error, reload } = usePortalQuery<{
     queue: LiveApprovalQueueItem[] | ApprovalItem[];
@@ -242,7 +248,9 @@ export function MentorApprovalsPage() {
       : null;
 
   const selectedPayload = asRecord(selected?.payload);
-  const selectedSnapshot = asRecord(selectedPayload.snapshot);
+  const nestedSnapshot = asRecord(selectedPayload.snapshot);
+  const selectedSnapshot =
+    Object.keys(nestedSnapshot).length > 0 ? nestedSnapshot : selectedPayload;
   const selectedSgiInputs = asRecord(selectedPayload.inputs);
   const selectedSgiWeights = asRecord(selectedPayload.weights);
   const selectedOtherProjects = asArray(selectedSgiInputs.other_projects);
@@ -444,6 +452,10 @@ export function MentorApprovalsPage() {
                     onRefresh={() => void reload()}
                     onSelectReopen={(wf) => setReopenTarget(wf)}
                     onViewHistorical={(wf) => setHistoricalTarget(wf)}
+                    onInspectStudent={(wf) => void inspection.openStudent(wf.studentId)}
+                    onInspectSemester={(wf) =>
+                      void inspection.openSemester(wf.studentId, wf.semesterNo)
+                    }
                   />
                 )}
               </CardContent>
@@ -694,27 +706,47 @@ export function MentorApprovalsPage() {
                       <thead className="bg-muted/50 text-muted-foreground">
                         <tr>
                           <th className="px-2.5 py-1.5">Subject</th>
-                          <th className="px-2.5 py-1.5 text-center">CAT 1</th>
-                          <th className="px-2.5 py-1.5 text-center">CAT 2</th>
-                          <th className="px-2.5 py-1.5 text-center">CAT 3</th>
+                          <th className="px-2.5 py-1.5 text-center">CAT 1 (100)</th>
+                          <th className="px-2.5 py-1.5 text-center">CAT 2 (100)</th>
+                          <th className="px-2.5 py-1.5 text-center">CAT 3 (100)</th>
                         </tr>
                       </thead>
                       <tbody>
                         {isLiveSupabase ? (
-                          asArray(selectedSnapshot.cat_marks).map((row, idx) => (
-                            <tr key={`${String(row.subject_record_id ?? idx)}`} className="border-t border-border">
-                              <td className="px-2.5 py-1.5">{formatNum(row.code)} · {formatNum(row.full_name)}</td>
-                              <td className="px-2.5 py-1.5 text-center">
-                                {row.cat1_state === "published" ? formatNum(row.cat1_marks) : String(row.cat1_state ?? "—").toUpperCase()}
-                              </td>
-                              <td className="px-2.5 py-1.5 text-center">
-                                {row.cat2_state === "published" ? formatNum(row.cat2_marks) : String(row.cat2_state ?? "—").toUpperCase()}
-                              </td>
-                              <td className="px-2.5 py-1.5 text-center">
-                                {row.cat3_state === "published" ? formatNum(row.cat3_marks) : String(row.cat3_state ?? "—").toUpperCase()}
+                          asArray(selectedSnapshot.cat_marks).length === 0 ? (
+                            <tr className="border-t border-border">
+                              <td colSpan={4} className="px-2.5 py-2 text-center text-muted-foreground">
+                                No internal CAT mark subjects recorded in this verification snapshot.
                               </td>
                             </tr>
-                          ))
+                          ) : (
+                            asArray(selectedSnapshot.cat_marks).map((row, idx) => (
+                              <tr key={`${String(row.subject_record_id ?? idx)}`} className="border-t border-border">
+                                <td className="px-2.5 py-1.5">{formatNum(row.code)} · {formatNum(row.full_name)}</td>
+                                <td className="px-2.5 py-1.5 text-center">
+                                  {row.cat1_state === "published" && row.cat1_marks != null && Number.isFinite(Number(row.cat1_marks))
+                                    ? `${normalizeCatScoreTo100(Number(row.cat1_marks), Number(selectedSnapshot.cat1_max_marks ?? row.cat1_max_marks ?? 50))}/100`
+                                    : row.cat1_state === "published"
+                                    ? formatNum(row.cat1_marks)
+                                    : String(row.cat1_state ?? "—").toUpperCase()}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-center">
+                                  {row.cat2_state === "published" && row.cat2_marks != null && Number.isFinite(Number(row.cat2_marks))
+                                    ? `${normalizeCatScoreTo100(Number(row.cat2_marks), Number(selectedSnapshot.cat2_max_marks ?? row.cat2_max_marks ?? 50))}/100`
+                                    : row.cat2_state === "published"
+                                    ? formatNum(row.cat2_marks)
+                                    : String(row.cat2_state ?? "—").toUpperCase()}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-center">
+                                  {row.cat3_state === "published" && row.cat3_marks != null && Number.isFinite(Number(row.cat3_marks))
+                                    ? `${normalizeCatScoreTo100(Number(row.cat3_marks), Number(selectedSnapshot.cat3_max_marks ?? row.cat3_max_marks ?? 100))}/100`
+                                    : row.cat3_state === "published"
+                                    ? formatNum(row.cat3_marks)
+                                    : String(row.cat3_state ?? "—").toUpperCase()}
+                                </td>
+                              </tr>
+                            ))
+                          )
                         ) : (
                           <>
                             <tr className="border-t border-border">
@@ -736,14 +768,26 @@ export function MentorApprovalsPage() {
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     <div className="rounded-lg border border-border/80 bg-muted/20 p-2.5">
-                      <div className="font-semibold text-foreground">Current Credit Papers</div>
+                      <div className="font-semibold text-foreground">
+                        Active Semester Subjects (
+                        {isLiveSupabase
+                          ? asArray(selectedSnapshot.current_papers).length
+                          : 3}
+                        )
+                      </div>
                       <ul className="mt-1 space-y-0.5 font-mono text-[11px] text-muted-foreground">
                         {isLiveSupabase ? (
-                          asArray(selectedSnapshot.current_papers).map((p, idx) => (
-                            <li key={`${String(p.subject_record_id ?? idx)}`}>
-                              {formatNum(p.code)} · {formatNum(p.full_name)} ({formatNum(p.credits)} cr)
-                            </li>
-                          ))
+                          asArray(selectedSnapshot.current_papers).length === 0 ? (
+                            <li>No active semester subjects recorded.</li>
+                          ) : (
+                            asArray(selectedSnapshot.current_papers).map((p, idx) => (
+                              <li key={`${String(p.subject_record_id ?? idx)}`}>
+                                {formatNum(p.code)} · {formatNum(p.full_name)} ({formatNum(p.credits)} cr
+                                {p.subject_type ? ` · ${formatNum(p.subject_type)}` : ""}
+                                {p.category === "CREDIT_ADDITION" ? " · Added Credit" : ""})
+                              </li>
+                            ))
+                          )
                         ) : (
                           <>
                             <li>CS3501 · Compiler Design (4 cr)</li>
@@ -1073,6 +1117,7 @@ export function MentorApprovalsPage() {
         />
       </div>
       <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+      <StudentSemesterInspectionModals inspection={inspection} />
     </AppShell>
   );
 }
