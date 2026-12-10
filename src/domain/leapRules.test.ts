@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import {
   assertRegistrationPermitted,
   closeRegistrationWindowManually,
@@ -330,5 +332,267 @@ describe("LEAP Application Lock & Mentor Modification Approval Rules", () => {
     expect(relocked.lifecycleState).toBe("LOCKED");
     expect(relocked.fields.leetcodeUrl).toBe("https://leetcode.com/u/test88_new");
     expect(relocked.history[0].action).toBe("MODIFIED_AND_RELOCKED");
+  });
+});
+
+describe("Migration 0022 — Live LEAP Events, Sessions, Attendance & Mock Tests", () => {
+  it("enforces RLS, RPC-only writes, cohort authorization, and search_path safety in Migration 0022 SQL", () => {
+    const sql0022 = fs.readFileSync(
+      path.resolve(process.cwd(), "supabase/migrations/202612060022_leap_events_sessions_attendance_and_tests.sql"),
+      "utf8"
+    );
+
+    for (const tbl of [
+      "public.leap_programmes",
+      "public.leap_training_sessions",
+      "public.leap_session_attendance",
+      "public.leap_activities",
+      "public.leap_mock_tests",
+      "public.leap_mock_test_results",
+    ]) {
+      expect(sql0022).toContain(`ALTER TABLE ${tbl} ENABLE ROW LEVEL SECURITY;`);
+      expect(sql0022).toContain(tbl);
+    }
+
+    expect(sql0022).toContain("REVOKE ALL ON TABLE");
+    expect(sql0022).toContain("GRANT SELECT ON TABLE");
+    expect(sql0022).toContain("public.assert_leap_window_authority");
+    expect(sql0022).toContain("v_stu.assigned_mentor_id IS DISTINCT FROM auth.uid()");
+    expect(sql0022).toContain("Cannot mark attendance for a % LEAP session.");
+    expect(sql0022).toContain("SET search_path = pg_catalog, public, pg_temp");
+
+    for (const fn of [
+      "create_leap_programme",
+      "create_leap_training_session",
+      "update_leap_training_session_status",
+      "save_leap_session_attendance",
+      "create_leap_activity_with_window",
+      "create_leap_mock_test",
+      "save_leap_mock_test_results",
+    ]) {
+      expect(sql0022).toContain(`CREATE OR REPLACE FUNCTION public.${fn}`);
+      expect(sql0022).toContain(`REVOKE ALL ON FUNCTION public.${fn}`);
+      expect(sql0022).toContain(`GRANT EXECUTE ON FUNCTION public.${fn}`);
+    }
+  });
+
+  it("loads live Mentor LEAP programmes, activities, sessions, attendance & mock tests, invokes RPCs, and degrades gracefully if Migration 0022 is pending", async () => {
+    vi.resetModules();
+    const rpcCalls: Array<{ fn: string; params?: Record<string, unknown> }> = [];
+
+    const mockData: Record<string, any[]> = {
+      profiles: [
+        { id: "stu-1", roll_no: "25CSR000", identifier: "25CSR000", name: "Student One", batch_no: "11TCS20" },
+      ],
+      batches: [{ batch_no: "11TCS20" }],
+      leap_registration_windows: [
+        {
+          id: "win-act-1",
+          title: "Cloud Bootcamp",
+          target_type: "ACTIVITY",
+          activity_id: "ACT-CLOUD01",
+          batch_no: "11TCS20",
+          opening_at: "2026-12-09T00:00:00.000Z",
+          closing_at: "2026-12-20T00:00:00.000Z",
+          created_by: "mentor-1",
+          created_role: "mentor",
+          created_at: "2026-12-09T00:00:00.000Z",
+          reopened_count: 0,
+        },
+      ],
+      leap_registration_audit_logs: [],
+      leap_applications: [],
+      leap_application_modification_requests: [],
+      leap_application_history: [],
+      leap_programmes: [
+        {
+          id: "prog-1",
+          title: "DSA Sprint",
+          category: "Technical",
+          batch_no: "11TCS20",
+          coordinator_name: "Dr. Karthik",
+          eligibility: "All Enrolled",
+          status: "ACTIVE",
+        },
+      ],
+      leap_training_sessions: [
+        {
+          id: "sess-1",
+          programme_id: "prog-1",
+          session_number: 1,
+          batch_no: "11TCS20",
+          track: "DSA Sprint",
+          title: "Dynamic Programming Basics",
+          session_date: "2026-12-12",
+          time_label: "03:30 PM",
+          venue: "Lab 302",
+          status: "CONDUCTED",
+          status_reason: null,
+        },
+      ],
+      leap_session_attendance: [
+        { session_id: "sess-1", student_id: "stu-1", mark_status: "PRESENT" },
+      ],
+      leap_activities: [
+        {
+          id: "act-1",
+          window_id: "win-act-1",
+          activity_code: "ACT-CLOUD01",
+          title: "Cloud Bootcamp",
+          activity_type: "WORKSHOP",
+          batch_no: "11TCS20",
+          event_date_label: "2026-12-15 · 10:00 AM",
+          venue: "Auditorium",
+          description: "Hands-on cloud workshop",
+        },
+      ],
+      leap_activity_registrations: [
+        { activity_id: "ACT-CLOUD01", window_id: "win-act-1", student_id: "stu-1", registered_at: "2026-12-10T09:00:00.000Z" },
+      ],
+      leap_mock_tests: [
+        {
+          id: "test-1",
+          title: "System Design Mock #1",
+          batch_no: "11TCS20",
+          test_date: "2026-12-18",
+          duration: "90 mins",
+          max_marks: 100,
+          status: "PUBLISHED",
+        },
+      ],
+      leap_mock_test_results: [
+        { test_id: "test-1", student_id: "stu-1", scored_marks: 84, is_absent: false, remarks: "Strong design" },
+      ],
+    };
+
+    const makeQuery = (table: string, pendingSchema: boolean) => {
+      const missingNewTables = new Set([
+        "leap_programmes",
+        "leap_training_sessions",
+        "leap_session_attendance",
+        "leap_activities",
+        "leap_mock_tests",
+        "leap_mock_test_results",
+      ]);
+      const q: any = {
+        select: () => q,
+        eq: () => q,
+        in: () => q,
+        order: () => q,
+        limit: () => q,
+        maybeSingle: async () => ({ data: mockData[table]?.[0] ?? null, error: null }),
+        single: async () => ({ data: { batch_no: "11TCS20", assigned_mentor_id: "mentor-1" }, error: null }),
+        then: (resolve: (res: { data: any; error: any }) => void) => {
+          if (pendingSchema && missingNewTables.has(table)) {
+            resolve({
+              data: null,
+              error: { code: "42P01", message: `relation "public.${table}" does not exist` },
+            });
+            return;
+          }
+          resolve({ data: mockData[table] ?? [], error: null });
+        },
+      };
+      return q;
+    };
+
+    let simulatePendingMigration = false;
+    vi.doMock("@/lib/supabase", () => ({
+      getSupabaseClient: () => ({
+        from: (table: string) => makeQuery(table, simulatePendingMigration),
+        rpc: async (fn: string, params?: Record<string, unknown>) => {
+          rpcCalls.push({ fn, params });
+          return { data: {}, error: null };
+        },
+      }),
+    }));
+    vi.doMock("@/services/profileMediaService", () => ({
+      fetchLiveStudentAndMentorIdentity: async () => ({
+        student: null,
+        mentor: { name: "Dr. Karthik", mentorCode: "MTG000" },
+      }),
+    }));
+
+    try {
+      const roleSvc = await import("@/services/liveRolePortalService");
+      const stuSvc = await import("@/services/liveStudentPortalService");
+
+      const roleBundle = await roleSvc.fetchLiveRoleLeapBundle({
+        userId: "mentor-1",
+        role: "mentor",
+        identifier: "MTG000",
+        name: "Dr. Karthik",
+        department: "CSE",
+        batch: "11TCS20",
+        authMode: "supabase",
+      });
+
+      expect(roleBundle.modulesAvailable).toBe(true);
+      expect(roleBundle.programmes).toHaveLength(1);
+      expect(roleBundle.sessions[0]).toMatchObject({
+        title: "Dynamic Programming Basics",
+        status: "CONDUCTED",
+        presentCount: 1,
+        absentCount: 0,
+      });
+      expect(roleBundle.activities[0].registeredStudents[0].rollNo).toBe("25CSR000");
+      expect(roleBundle.mockTests[0].resultsByStudentId["stu-1"]).toMatchObject({
+        scoredMarks: 84,
+        isAbsent: false,
+      });
+
+      await roleSvc.createLiveLeapActivityWithWindowRpc({
+        title: "Security Clinic",
+        activityType: "MEETING",
+        batchNo: "11TCS20",
+        eventDateLabel: "2026-12-20 · 02:00 PM",
+        venue: "Seminar Hall",
+        description: "Cohort clinic",
+        openingAt: "2026-12-10T00:00:00.000Z",
+        closingAt: "2026-12-19T00:00:00.000Z",
+      });
+      await roleSvc.saveLiveLeapSessionAttendanceRpc("sess-1", [
+        { studentId: "stu-1", markStatus: "ABSENT" },
+      ]);
+      await stuSvc.registerLiveLeapActivityRpc("win-act-1", "ACT-CLOUD01");
+
+      expect(rpcCalls.map((c) => c.fn)).toEqual([
+        "create_leap_activity_with_window",
+        "save_leap_session_attendance",
+        "register_leap_activity",
+      ]);
+
+      const stuBundle = await stuSvc.fetchLiveStudentLeapBundle({
+        userId: "stu-1",
+        role: "student",
+        identifier: "25CSR000",
+        name: "Student One",
+        department: "CSE",
+        batch: "11TCS20",
+        authMode: "supabase",
+      });
+      expect(stuBundle.modulesAvailable).toBe(true);
+      expect(stuBundle.sessions[0].attendance).toBe("PRESENT");
+      expect(stuBundle.activities[0].registered).toBe(true);
+      expect(stuBundle.mockTests[0].scoredMarks).toBe(84);
+
+      // Graceful fallback when Migration 0022 is not yet applied remotely
+      simulatePendingMigration = true;
+      const pendingRoleBundle = await roleSvc.fetchLiveRoleLeapBundle({
+        userId: "mentor-1",
+        role: "mentor",
+        identifier: "MTG000",
+        name: "Dr. Karthik",
+        department: "CSE",
+        batch: "11TCS20",
+        authMode: "supabase",
+      });
+      expect(pendingRoleBundle.modulesAvailable).toBe(false);
+      expect(pendingRoleBundle.windows).toHaveLength(1);
+    } finally {
+      vi.doUnmock("@/lib/supabase");
+      vi.doUnmock("@/services/profileMediaService");
+      vi.resetModules();
+    }
   });
 });

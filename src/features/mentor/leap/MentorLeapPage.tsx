@@ -42,11 +42,21 @@ import { useMockAuth } from "@/context/MockAuthContext";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   closeLiveLeapWindowRpc,
+  createLiveLeapActivityWithWindowRpc,
+  createLiveLeapMockTestRpc,
+  createLiveLeapProgrammeRpc,
+  createLiveLeapTrainingSessionRpc,
   createLiveLeapWindowRpc,
   decideLiveLeapEnrollmentRpc,
   decideLiveLeapModificationRpc,
   fetchLiveRoleLeapBundle,
   reopenLiveLeapWindowRpc,
+  saveLiveLeapMockTestResultsRpc,
+  saveLiveLeapSessionAttendanceRpc,
+  updateLiveLeapSessionStatusRpc,
+  type LiveLeapActivityItem,
+  type LiveLeapMockTestItem,
+  type LiveLeapTrainingSessionItem,
 } from "@/services/liveRolePortalService";
 import {
   canMutatePreviewModule,
@@ -249,6 +259,25 @@ export function MentorLeapPage() {
   const [annCat, setAnnCat] =
     React.useState<MentorLeapNoticeItem["category"]>("GENERAL");
   const [annBody, setAnnBody] = React.useState("");
+
+  // Live Supabase LEAP Programme / Session Attendance / Activity / Mock Test state
+  const [liveFormBatch, setLiveFormBatch] = React.useState("");
+  const [liveSessVenue, setLiveSessVenue] = React.useState("LEAP Training Hall");
+  const [liveTestDuration, setLiveTestDuration] = React.useState("90 mins");
+  const [liveAttSess, setLiveAttSess] = React.useState<LiveLeapTrainingSessionItem | null>(null);
+  const [liveAttRoster, setLiveAttRoster] = React.useState<Record<string, "PRESENT" | "ABSENT">>({});
+  const [liveSuspendSess, setLiveSuspendSess] = React.useState<{
+    session: LiveLeapTrainingSessionItem;
+    mode: "SUSPENDED" | "CANCELLED";
+  } | null>(null);
+  const [liveSuspendReason, setLiveSuspendReason] = React.useState("");
+  const [liveActViewTarget, setLiveActViewTarget] = React.useState<LiveLeapActivityItem | null>(
+    null
+  );
+  const [liveGradeTest, setLiveGradeTest] = React.useState<LiveLeapMockTestItem | null>(null);
+  const [liveMarksDraft, setLiveMarksDraft] = React.useState<
+    Record<string, { score: string; absent: boolean; remarks: string }>
+  >({});
 
   React.useEffect(() => {
     if (!data) return;
@@ -663,6 +692,14 @@ export function MentorLeapPage() {
     const liveWindows = liveLeapBundle?.windows ?? [];
     const liveApps = liveLeapBundle?.applications ?? [];
     const liveBatches = liveLeapBundle?.batches ?? (session?.batch ? [session.batch] : []);
+    const liveModulesAvailable = liveLeapBundle?.modulesAvailable ?? false;
+    const liveCohortStudents = liveLeapBundle?.cohortStudents ?? [];
+    const liveProgrammes = liveLeapBundle?.programmes ?? [];
+    const liveSessions = liveLeapBundle?.sessions ?? [];
+    const liveActivities = liveLeapBundle?.activities ?? [];
+    const liveMockTests = liveLeapBundle?.mockTests ?? [];
+    const defaultLiveBatch =
+      liveFormBatch || liveBatches[0] || liveCohortStudents[0]?.batchNo || session?.batch || "";
     const pendingLiveApps = liveApps.filter((a) => a.enrollmentDecision === "PENDING");
     const pendingLiveMods = liveApps.flatMap((a) =>
       a.modificationRequests
@@ -670,9 +707,11 @@ export function MentorLeapPage() {
         .map((m) => ({ app: a, mod: m }))
     );
 
+    const resolveLiveBatchInput = () => (liveFormBatch || defaultLiveBatch).trim();
+
     const handleLivePublishWin = async (e: React.FormEvent) => {
       e.preventDefault();
-      const targetBatch = winBatch || liveBatches[0] || "";
+      const targetBatch = winBatch || liveBatches[0] || defaultLiveBatch;
       if (!winTitle.trim() || !targetBatch) {
         showToast("Enter a window title and batch.", "err");
         return;
@@ -691,6 +730,265 @@ export function MentorLeapPage() {
         showToast("Published LEAP registration window.");
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to publish LEAP window.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveCreateProgramme = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const targetBatch = resolveLiveBatchInput();
+      if (!progTitle.trim() || !targetBatch) {
+        showToast("Enter a programme title and target batch.", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        await createLiveLeapProgrammeRpc({
+          title: progTitle.trim(),
+          category: progCategory,
+          batchNo: targetBatch,
+        });
+        setProgTitle("");
+        await reloadLiveLeap();
+        showToast(`Created LEAP programme for batch ${targetBatch}.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to create LEAP programme.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveCreateSession = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const targetBatch = resolveLiveBatchInput();
+      if (!sessTitle.trim() || !targetBatch || !sessDate) {
+        showToast("Enter session title, date, and target batch.", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        const matchedProg = liveProgrammes.find(
+          (p) => p.title.toLowerCase() === sessTrack.trim().toLowerCase()
+        );
+        await createLiveLeapTrainingSessionRpc({
+          title: sessTitle.trim(),
+          track: sessTrack.trim() || "General Track",
+          batchNo: targetBatch,
+          sessionDate: sessDate,
+          timeLabel: sessTime.trim() || "03:30 PM",
+          venue: liveSessVenue.trim() || "LEAP Training Hall",
+          programmeId: matchedProg?.id ?? null,
+        });
+        setSessTitle("");
+        await reloadLiveLeap();
+        showToast("Scheduled LEAP training session in Supabase.");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to schedule LEAP session.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const getBatchCohortForTarget = (batchNo: string) =>
+      liveCohortStudents.filter(
+        (st) =>
+          batchNo.toUpperCase() === "ALL" || st.batchNo.toUpperCase() === batchNo.toUpperCase()
+      );
+
+    const openLiveAttendanceDialog = (sess: LiveLeapTrainingSessionItem) => {
+      const cohort = getBatchCohortForTarget(sess.batchNo);
+      const roster: Record<string, "PRESENT" | "ABSENT"> = {};
+      for (const st of cohort) {
+        roster[st.id] = sess.attendanceByStudentId[st.id] ?? "PRESENT";
+      }
+      setLiveAttRoster(roster);
+      setLiveAttSess(sess);
+    };
+
+    const handleLiveSaveAttendance = async () => {
+      if (!liveAttSess) return;
+      const cohort = getBatchCohortForTarget(liveAttSess.batchNo);
+      if (cohort.length === 0) {
+        showToast("No active assigned students found in this session's batch.", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        await saveLiveLeapSessionAttendanceRpc(
+          liveAttSess.id,
+          cohort.map((st) => ({
+            studentId: st.id,
+            markStatus: liveAttRoster[st.id] ?? "PRESENT",
+          }))
+        );
+        setLiveAttSess(null);
+        await reloadLiveLeap();
+        showToast("Saved LEAP session attendance to Supabase.");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to save attendance.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveConfirmSuspend = async () => {
+      if (!liveSuspendSess) return;
+      if (liveSuspendReason.trim().length < 3) {
+        showToast("Provide a reason (minimum 3 characters).", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        await updateLiveLeapSessionStatusRpc(
+          liveSuspendSess.session.id,
+          liveSuspendSess.mode,
+          liveSuspendReason.trim()
+        );
+        setLiveSuspendSess(null);
+        setLiveSuspendReason("");
+        await reloadLiveLeap();
+        showToast(`Marked LEAP session ${liveSuspendSess.mode.toLowerCase()}.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to update session status.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveCreateActivity = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const targetBatch = resolveLiveBatchInput();
+      if (!actTitle.trim() || !targetBatch || !actOpenAt || !actCloseAt) {
+        showToast("Enter activity title, target batch, and opening/closing deadlines.", "err");
+        return;
+      }
+      if (new Date(actCloseAt).getTime() <= new Date(actOpenAt).getTime()) {
+        showToast("Closing deadline must be after opening timestamp.", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        await createLiveLeapActivityWithWindowRpc({
+          title: actTitle.trim(),
+          activityType: actType,
+          batchNo: targetBatch,
+          eventDateLabel: actDate.trim() || "TBD",
+          venue: actVenue.trim() || "Main Auditorium",
+          description: actDescription.trim(),
+          openingAt: new Date(actOpenAt).toISOString(),
+          closingAt: new Date(actCloseAt).toISOString(),
+        });
+        setActTitle("");
+        await reloadLiveLeap();
+        showToast("Published LEAP activity event and registration deadline.");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to publish LEAP activity.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveCreateMockTest = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const targetBatch = resolveLiveBatchInput();
+      const maxM = Number(testMaxMarks) || 100;
+      if (!testTitle.trim() || !targetBatch || !testDate) {
+        showToast("Enter test title, date, and batch.", "err");
+        return;
+      }
+      if (maxM < 1 || maxM > 500) {
+        showToast("Max marks must be between 1 and 500.", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        await createLiveLeapMockTestRpc({
+          title: testTitle.trim(),
+          batchNo: targetBatch,
+          testDate,
+          maxMarks: maxM,
+          duration: liveTestDuration.trim() || "90 mins",
+        });
+        setTestTitle("");
+        await reloadLiveLeap();
+        showToast("Created LEAP mock assessment.");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to create mock assessment.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const openLiveGradingDialog = (t: LiveLeapMockTestItem) => {
+      const cohort = getBatchCohortForTarget(t.batchNo);
+      const draft: Record<string, { score: string; absent: boolean; remarks: string }> = {};
+      for (const st of cohort) {
+        const existing = t.resultsByStudentId[st.id];
+        draft[st.id] = {
+          score:
+            existing?.scoredMarks !== null && existing?.scoredMarks !== undefined
+              ? String(existing.scoredMarks)
+              : "",
+          absent: existing?.isAbsent ?? false,
+          remarks: existing?.remarks ?? "",
+        };
+      }
+      setLiveMarksDraft(draft);
+      setLiveGradeTest(t);
+    };
+
+    const handleLiveSaveMockResults = async (publishState: "DRAFT" | "PUBLISHED") => {
+      if (!liveGradeTest) return;
+      const cohort = getBatchCohortForTarget(liveGradeTest.batchNo);
+      if (cohort.length === 0) {
+        showToast("No active assigned students found in this test's batch.", "err");
+        return;
+      }
+      const entries: Array<{
+        studentId: string;
+        scoredMarks: number | null;
+        isAbsent: boolean;
+        remarks?: string;
+      }> = [];
+      for (const st of cohort) {
+        const item = liveMarksDraft[st.id] ?? { score: "0", absent: false, remarks: "" };
+        if (!item.absent) {
+          const val = Number(item.score);
+          if (!item.score.trim() || Number.isNaN(val) || val < 0 || val > liveGradeTest.maxMarks) {
+            showToast(
+              `Enter valid marks (0–${liveGradeTest.maxMarks}) or mark Absent for ${st.rollNo}.`,
+              "err"
+            );
+            return;
+          }
+          entries.push({
+            studentId: st.id,
+            scoredMarks: val,
+            isAbsent: false,
+            remarks: item.remarks.trim(),
+          });
+        } else {
+          entries.push({
+            studentId: st.id,
+            scoredMarks: null,
+            isAbsent: true,
+            remarks: item.remarks.trim(),
+          });
+        }
+      }
+      setLiveBusy(true);
+      try {
+        await saveLiveLeapMockTestResultsRpc(liveGradeTest.id, publishState, entries);
+        setLiveGradeTest(null);
+        await reloadLiveLeap();
+        showToast(
+          publishState === "PUBLISHED"
+            ? "Published LEAP mock test results."
+            : "Saved LEAP mock test draft marks."
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to save mock test marks.", "err");
       } finally {
         setLiveBusy(false);
       }
@@ -761,18 +1059,28 @@ export function MentorLeapPage() {
           )}
 
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <KpiCard label="Registration Windows" value={`${liveWindows.length}`} subtext="Batch enrollment cycles" icon={CalendarClock} />
+            <KpiCard label="Registration Windows" value={`${liveWindows.length}`} subtext="Enrollment & activity deadlines" icon={CalendarClock} />
             <KpiCard label="Student Applications" value={`${liveApps.length}`} subtext={`${pendingLiveApps.length} pending`} icon={Users} />
-            <KpiCard label="Accepted Enrollment" value={`${liveApps.filter((a) => a.enrollmentDecision === "ACCEPTED").length}`} subtext="Locked enrolled students" icon={CheckCircle2} />
+            <KpiCard label="LEAP Activities & Sessions" value={`${liveActivities.length} / ${liveSessions.length}`} subtext={`${liveSessions.filter((s) => s.status === "CONDUCTED").length} conducted sessions`} icon={ClipboardCheck} />
             <KpiCard label="Modification Requests" value={`${pendingLiveMods.length}`} subtext="Awaiting Mentor decision" icon={ShieldCheck} />
           </section>
+
+          {!liveModulesAvailable && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
+              LEAP Events, Training Programmes, Session Attendance, and Mock Tests require Migration{" "}
+              <code className="font-mono font-semibold">202612060022_leap_events_sessions_attendance_and_tests.sql</code>{" "}
+              to be applied in Supabase. Enrollment applications, registration windows, and modification requests remain active.
+            </div>
+          )}
 
           <Tabs defaultValue="applications">
             <TabsList className="flex-wrap">
               <TabsTrigger value="applications">Enrollment Applications ({liveApps.length})</TabsTrigger>
               <TabsTrigger value="windows">Registration Windows ({liveWindows.length})</TabsTrigger>
               <TabsTrigger value="mods">Modification Requests ({pendingLiveMods.length} pending)</TabsTrigger>
-              <TabsTrigger value="programmes">Programmes &amp; Tests</TabsTrigger>
+              <TabsTrigger value="activities">Activities &amp; Events ({liveActivities.length})</TabsTrigger>
+              <TabsTrigger value="training">Training &amp; Attendance ({liveSessions.length})</TabsTrigger>
+              <TabsTrigger value="tests">Mock Tests ({liveMockTests.length})</TabsTrigger>
             </TabsList>
 
             <TabsContent value="applications" className="mt-4 space-y-3">
@@ -1020,14 +1328,861 @@ export function MentorLeapPage() {
               )}
             </TabsContent>
 
-            <TabsContent value="programmes" className="mt-4">
-              <EmptyState
-                icon={Award}
-                title="Programmes, Sessions & Mock Tests are not in live schema"
-                description="Training programme schedules, sessions, and mock test evaluations do not currently have backing tables in Supabase migrations."
-              />
+            <TabsContent value="activities" className="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-12">
+              <Card className="lg:col-span-5">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">Create LEAP Event / Activity</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <form onSubmit={handleLiveCreateActivity} className="space-y-3 text-xs">
+                    <div>
+                      <Label className="text-xs">Activity Title *</Label>
+                      <Input
+                        value={actTitle}
+                        onChange={(e) => setActTitle(e.target.value)}
+                        placeholder="e.g. Cloud Architecture Bootcamp"
+                        className="mt-1 h-9 text-xs"
+                        required
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label className="text-xs">Activity Type</Label>
+                        <select
+                          value={actType}
+                          onChange={(e) =>
+                            setActType(e.target.value as LeapActivityCatalogItem["type"])
+                          }
+                          className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs"
+                        >
+                          <option value="TRAINING">TRAINING</option>
+                          <option value="MEETING">MEETING</option>
+                          <option value="WORKSHOP">WORKSHOP</option>
+                          <option value="OTHER">OTHER</option>
+                        </select>
+                      </div>
+                      <div>
+                        <Label className="text-xs">Target Batch *</Label>
+                        <Input
+                          value={defaultLiveBatch}
+                          onChange={(e) => setLiveFormBatch(e.target.value)}
+                          placeholder="e.g. 11TCS20"
+                          className="mt-1 h-9 font-mono text-xs"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label className="text-xs">Venue *</Label>
+                        <Input
+                          value={actVenue}
+                          onChange={(e) => setActVenue(e.target.value)}
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs">Event Date &amp; Time *</Label>
+                        <Input
+                          value={actDate}
+                          onChange={(e) => setActDate(e.target.value)}
+                          placeholder="e.g. 2026-12-19 · 11:00 AM"
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label className="text-xs">Registration Opens *</Label>
+                        <Input
+                          type="datetime-local"
+                          value={actOpenAt}
+                          onChange={(e) => setActOpenAt(e.target.value)}
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs">Closing Deadline *</Label>
+                        <Input
+                          type="datetime-local"
+                          value={actCloseAt}
+                          onChange={(e) => setActCloseAt(e.target.value)}
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <Label className="text-xs">Description</Label>
+                      <Textarea
+                        value={actDescription}
+                        onChange={(e) => setActDescription(e.target.value)}
+                        className="mt-1 text-xs"
+                      />
+                    </div>
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={liveBusy || !liveModulesAvailable}
+                      className="w-full text-xs"
+                    >
+                      Publish Activity &amp; Deadline
+                    </Button>
+                  </form>
+                </CardContent>
+              </Card>
+
+              <Card className="lg:col-span-7">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">Scheduled LEAP Activities</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {liveActivities.length === 0 ? (
+                    <EmptyState
+                      icon={Award}
+                      title="No LEAP activities scheduled yet"
+                      description="Create an event or workshop on the left with registration opening and closing deadlines."
+                    />
+                  ) : (
+                    liveActivities.map((a) => {
+                      const win = liveWindows.find((w) => w.id === a.windowId);
+                      const st = win ? computeRegistrationWindowStatus(win, nowMs) : "CLOSED";
+                      return (
+                        <div
+                          key={a.id}
+                          className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-border/80 bg-muted/20 p-3.5 text-xs"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge variant="outline" className="font-mono text-[10px]">
+                                {a.activityType}
+                              </Badge>
+                              <Badge variant="secondary" className="font-mono text-[10px]">
+                                {a.batchNo}
+                              </Badge>
+                              <span className="text-sm font-semibold text-foreground">{a.title}</span>
+                              {win && <LeapWindowStatusBadge windowItem={win} nowMs={nowMs} />}
+                            </div>
+                            <p className="text-muted-foreground">
+                              {a.dateLabel} · {a.venue}
+                            </p>
+                            {a.description && (
+                              <p className="text-[11px] text-muted-foreground">{a.description}</p>
+                            )}
+                            {win && <LeapWindowTimingSummary windowItem={win} nowMs={nowMs} />}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs"
+                              onClick={() => setLiveActViewTarget(a)}
+                            >
+                              Registrations ({a.registeredStudents.length})
+                            </Button>
+                            {win &&
+                              (st === "OPEN" ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="destructive"
+                                  disabled={liveBusy}
+                                  className="h-8 text-xs"
+                                  onClick={async () => {
+                                    setLiveBusy(true);
+                                    try {
+                                      await closeLiveLeapWindowRpc(
+                                        win.id,
+                                        "Activity window closed by Mentor"
+                                      );
+                                      await reloadLiveLeap();
+                                      showToast("Activity registration closed.");
+                                    } catch (err) {
+                                      showToast(
+                                        err instanceof Error ? err.message : "Close failed.",
+                                        "err"
+                                      );
+                                    } finally {
+                                      setLiveBusy(false);
+                                    }
+                                  }}
+                                >
+                                  Close
+                                </Button>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={liveBusy}
+                                  className="h-8 text-xs"
+                                  onClick={async () => {
+                                    setLiveBusy(true);
+                                    try {
+                                      await reopenLiveLeapWindowRpc(
+                                        win.id,
+                                        new Date(Date.now() + 3 * 86400_000).toISOString(),
+                                        "Activity deadline extended by Mentor"
+                                      );
+                                      await reloadLiveLeap();
+                                      showToast("Activity registration reopened for 3 days.");
+                                    } catch (err) {
+                                      showToast(
+                                        err instanceof Error ? err.message : "Reopen failed.",
+                                        "err"
+                                      );
+                                    } finally {
+                                      setLiveBusy(false);
+                                    }
+                                  }}
+                                >
+                                  Reopen (+3d)
+                                </Button>
+                              ))}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="training" className="mt-4 space-y-5">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <Card>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="flex items-center gap-2 text-sm">
+                      <PlusCircle className="h-4 w-4 text-primary" />
+                      Create Training Programme
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <form onSubmit={handleLiveCreateProgramme} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                      <Input
+                        value={progTitle}
+                        onChange={(e) => setProgTitle(e.target.value)}
+                        placeholder="Programme title (e.g. DP Sprint)"
+                        className="sm:col-span-2 h-9 text-xs"
+                        required
+                      />
+                      <select
+                        value={progCategory}
+                        onChange={(e) => setProgCategory(e.target.value)}
+                        className="h-9 rounded-lg border border-input bg-background px-2.5 text-xs"
+                      >
+                        <option value="Technical">Technical</option>
+                        <option value="Aptitude">Aptitude</option>
+                        <option value="Soft Skills">Soft Skills</option>
+                        <option value="Placement">Placement</option>
+                      </select>
+                      <Input
+                        value={defaultLiveBatch}
+                        onChange={(e) => setLiveFormBatch(e.target.value)}
+                        placeholder="Batch"
+                        className="h-9 font-mono text-xs"
+                        required
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={liveBusy || !liveModulesAvailable}
+                        className="sm:col-span-4 h-9 text-xs"
+                      >
+                        Create Training Track
+                      </Button>
+                    </form>
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="flex items-center gap-2 text-sm">
+                      <CalendarPlus className="h-4 w-4 text-primary" />
+                      Schedule LEAP Training Session
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <form onSubmit={handleLiveCreateSession} className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+                      <Input
+                        value={sessTitle}
+                        onChange={(e) => setSessTitle(e.target.value)}
+                        placeholder="Session topic title"
+                        className="col-span-2 h-9 text-xs"
+                        required
+                      />
+                      <Input
+                        value={sessTrack}
+                        onChange={(e) => setSessTrack(e.target.value)}
+                        placeholder="Track"
+                        className="h-9 text-xs"
+                      />
+                      <Input
+                        value={defaultLiveBatch}
+                        onChange={(e) => setLiveFormBatch(e.target.value)}
+                        placeholder="Batch"
+                        className="h-9 font-mono text-xs"
+                        required
+                      />
+                      <Input
+                        type="date"
+                        value={sessDate}
+                        onChange={(e) => setSessDate(e.target.value)}
+                        className="h-9 text-xs"
+                        required
+                      />
+                      <Input
+                        value={sessTime}
+                        onChange={(e) => setSessTime(e.target.value)}
+                        placeholder="03:30 PM"
+                        className="h-9 text-xs"
+                      />
+                      <Input
+                        value={liveSessVenue}
+                        onChange={(e) => setLiveSessVenue(e.target.value)}
+                        placeholder="Venue (e.g. Lab 302)"
+                        className="col-span-2 sm:col-span-4 h-9 text-xs"
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={liveBusy || !liveModulesAvailable}
+                        className="col-span-2 h-9 text-xs"
+                      >
+                        Schedule Session
+                      </Button>
+                    </form>
+                  </CardContent>
+                </Card>
+              </div>
+
+              {liveProgrammes.length > 0 && (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  {liveProgrammes.map((p) => (
+                    <Card key={p.id}>
+                      <CardContent className="space-y-1.5 p-4 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <Badge variant="outline" className="text-[10px]">
+                            {p.category}
+                          </Badge>
+                          <span className="font-mono text-[10px] text-muted-foreground">
+                            Batch {p.batchNo} · {p.sessionsCount} session(s)
+                          </span>
+                        </div>
+                        <div className="font-semibold text-foreground">{p.title}</div>
+                        <div className="text-muted-foreground">Coordinator: {p.coordinatorName}</div>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              )}
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-base">
+                    LEAP Sessions &amp; Attendance Controls ({liveSessions.length})
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="px-0 pb-2">
+                  {liveSessions.length === 0 ? (
+                    <div className="px-6 py-4">
+                      <EmptyState
+                        title="No LEAP training sessions scheduled"
+                        description="Schedule a LEAP training session above, then mark cohort attendance or suspend/cancel as needed."
+                      />
+                    </div>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Session</TableHead>
+                          <TableHead>Batch / Track</TableHead>
+                          <TableHead>Title &amp; Venue</TableHead>
+                          <TableHead>Schedule</TableHead>
+                          <TableHead className="text-center">Attendance</TableHead>
+                          <TableHead className="text-center">Status</TableHead>
+                          <TableHead className="text-right">Actions</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {liveSessions.map((s) => (
+                          <TableRow key={s.id}>
+                            <TableCell className="font-mono text-xs font-semibold">
+                              #{s.sessionNumber}
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground">
+                              <span className="font-mono text-foreground">{s.batchNo}</span> · {s.track}
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              <div className="font-medium text-foreground">{s.title}</div>
+                              <div className="text-[11px] text-muted-foreground">{s.venue}</div>
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground">
+                              {s.dateLabel} · {s.timeLabel}
+                            </TableCell>
+                            <TableCell className="text-center font-mono text-xs">
+                              {s.presentCount + s.absentCount > 0
+                                ? `${s.presentCount}P / ${s.absentCount}A`
+                                : "Unmarked"}
+                            </TableCell>
+                            <TableCell className="text-center">
+                              <Badge
+                                variant={
+                                  s.status === "CONDUCTED"
+                                    ? "success"
+                                    : s.status === "SUSPENDED" || s.status === "CANCELLED"
+                                      ? "outline"
+                                      : "warning"
+                                }
+                              >
+                                {s.status}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <div className="inline-flex gap-1.5">
+                                {s.status !== "SUSPENDED" && s.status !== "CANCELLED" && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={liveBusy}
+                                    className="h-7 text-[11px]"
+                                    onClick={() => openLiveAttendanceDialog(s)}
+                                  >
+                                    {s.status === "CONDUCTED" ? "Update Attendance" : "Mark Attendance"}
+                                  </Button>
+                                )}
+                                {s.status === "SCHEDULED" && (
+                                  <>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={liveBusy}
+                                      className="h-7 text-[11px] text-amber-600"
+                                      onClick={() => {
+                                        setLiveSuspendReason("");
+                                        setLiveSuspendSess({ session: s, mode: "SUSPENDED" });
+                                      }}
+                                    >
+                                      Suspend
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={liveBusy}
+                                      className="h-7 text-[11px] text-destructive"
+                                      onClick={() => {
+                                        setLiveSuspendReason("");
+                                        setLiveSuspendSess({ session: s, mode: "CANCELLED" });
+                                      }}
+                                    >
+                                      Cancel
+                                    </Button>
+                                  </>
+                                )}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="tests" className="mt-4 space-y-5">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm">Create LEAP Mock Assessment</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <form onSubmit={handleLiveCreateMockTest} className="grid grid-cols-1 gap-2 sm:grid-cols-6">
+                    <Input
+                      value={testTitle}
+                      onChange={(e) => setTestTitle(e.target.value)}
+                      placeholder="Test title (e.g. System Design Mock #1)"
+                      className="sm:col-span-2 h-9 text-xs"
+                      required
+                    />
+                    <Input
+                      value={defaultLiveBatch}
+                      onChange={(e) => setLiveFormBatch(e.target.value)}
+                      placeholder="Batch"
+                      className="h-9 font-mono text-xs"
+                      required
+                    />
+                    <Input
+                      type="date"
+                      value={testDate}
+                      onChange={(e) => setTestDate(e.target.value)}
+                      className="h-9 text-xs"
+                      required
+                    />
+                    <Input
+                      value={liveTestDuration}
+                      onChange={(e) => setLiveTestDuration(e.target.value)}
+                      placeholder="90 mins"
+                      className="h-9 text-xs"
+                    />
+                    <div className="flex gap-2">
+                      <Input
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={testMaxMarks}
+                        onChange={(e) => setTestMaxMarks(e.target.value)}
+                        placeholder="Max"
+                        className="h-9 w-20 text-xs"
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={liveBusy || !liveModulesAvailable}
+                        className="h-9 flex-1 text-xs"
+                      >
+                        Create
+                      </Button>
+                    </div>
+                  </form>
+                </CardContent>
+              </Card>
+
+              {liveMockTests.length === 0 ? (
+                <EmptyState
+                  title="No LEAP mock assessments created"
+                  description="Create a mock assessment above to record scores or publish results for your cohort."
+                />
+              ) : (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  {liveMockTests.map((t) => (
+                    <Card key={t.id}>
+                      <CardContent className="space-y-3 p-4 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <Badge variant="outline" className="font-mono text-[10px]">
+                            Batch {t.batchNo}
+                          </Badge>
+                          <Badge
+                            variant={
+                              t.status === "PUBLISHED" || t.status === "COMPLETED"
+                                ? "success"
+                                : "warning"
+                            }
+                            className="text-[10px]"
+                          >
+                            {t.status}
+                          </Badge>
+                        </div>
+                        <div className="text-sm font-semibold text-foreground">{t.title}</div>
+                        <div className="text-muted-foreground">
+                          {t.dateLabel} · {t.duration} · Max {t.maxMarks} marks
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={liveBusy}
+                          className="w-full text-xs"
+                          onClick={() => openLiveGradingDialog(t)}
+                        >
+                          Enter Marks / Publish Results
+                        </Button>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              )}
             </TabsContent>
           </Tabs>
+
+          {/* Live Attendance Roster Dialog */}
+          <Dialog
+            open={Boolean(liveAttSess)}
+            onOpenChange={(o) => !o && setLiveAttSess(null)}
+            title={
+              liveAttSess
+                ? `LEAP Attendance — Session #${liveAttSess.sessionNumber}: ${liveAttSess.title}`
+                : "Mark LEAP Attendance"
+            }
+            footer={
+              <>
+                <Button type="button" variant="outline" size="sm" onClick={() => setLiveAttSess(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={liveBusy}
+                  onClick={() => void handleLiveSaveAttendance()}
+                >
+                  {liveBusy ? "Saving..." : "Save Session Attendance"}
+                </Button>
+              </>
+            }
+          >
+            {liveAttSess && (() => {
+              const cohort = getBatchCohortForTarget(liveAttSess.batchNo);
+              return (
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2">
+                    <span className="text-muted-foreground">
+                      Batch <strong className="font-mono text-foreground">{liveAttSess.batchNo}</strong> ·{" "}
+                      {cohort.length} assigned student(s)
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const allPresent: Record<string, "PRESENT" | "ABSENT"> = {};
+                        cohort.forEach((st) => {
+                          allPresent[st.id] = "PRESENT";
+                        });
+                        setLiveAttRoster(allPresent);
+                      }}
+                    >
+                      Mark All Present
+                    </Button>
+                  </div>
+                  {cohort.length === 0 ? (
+                    <div className="rounded-lg border border-border p-4 text-center text-muted-foreground">
+                      No active assigned students found in batch {liveAttSess.batchNo}.
+                    </div>
+                  ) : (
+                    <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                      {cohort.map((st) => {
+                        const state = liveAttRoster[st.id] ?? "PRESENT";
+                        return (
+                          <div
+                            key={st.id}
+                            className="flex items-center justify-between rounded-lg border border-border px-3 py-2"
+                          >
+                            <div>
+                              <span className="font-mono font-semibold text-primary">{st.rollNo}</span>
+                              <span className="ml-2 font-medium text-foreground">{st.name}</span>
+                            </div>
+                            <div className="flex gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={state === "PRESENT" ? "default" : "outline"}
+                                className="h-7 px-2.5 text-[11px]"
+                                onClick={() =>
+                                  setLiveAttRoster((prev) => ({ ...prev, [st.id]: "PRESENT" }))
+                                }
+                              >
+                                Present
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={state === "ABSENT" ? "destructive" : "outline"}
+                                className="h-7 px-2.5 text-[11px]"
+                                onClick={() =>
+                                  setLiveAttRoster((prev) => ({ ...prev, [st.id]: "ABSENT" }))
+                                }
+                              >
+                                Absent
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </Dialog>
+
+          {/* Live Suspend/Cancel Session Dialog */}
+          <Dialog
+            open={Boolean(liveSuspendSess)}
+            onOpenChange={(o) => !o && setLiveSuspendSess(null)}
+            title={
+              liveSuspendSess
+                ? `${liveSuspendSess.mode === "SUSPENDED" ? "Suspend" : "Cancel"} Session #${
+                    liveSuspendSess.session.sessionNumber
+                  }`
+                : "Update Session"
+            }
+            footer={
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setLiveSuspendSess(null)}
+                >
+                  Back
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={liveBusy}
+                  onClick={() => void handleLiveConfirmSuspend()}
+                >
+                  Confirm {liveSuspendSess?.mode}
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-2 text-xs">
+              <Label className="text-xs">Reason *</Label>
+              <Textarea
+                value={liveSuspendReason}
+                onChange={(e) => setLiveSuspendReason(e.target.value)}
+                placeholder="Reason (minimum 3 characters)..."
+                rows={3}
+              />
+            </div>
+          </Dialog>
+
+          {/* Live Activity Registrations Dialog */}
+          <Dialog
+            open={Boolean(liveActViewTarget)}
+            onOpenChange={(o) => !o && setLiveActViewTarget(null)}
+            title={
+              liveActViewTarget
+                ? `Registrations — ${liveActViewTarget.title}`
+                : "Activity Registrations"
+            }
+          >
+            {liveActViewTarget && (
+              <div className="space-y-2 text-xs">
+                {liveActViewTarget.registeredStudents.length === 0 ? (
+                  <p className="text-muted-foreground">No students have registered yet.</p>
+                ) : (
+                  liveActViewTarget.registeredStudents.map((st) => (
+                    <div
+                      key={st.studentId}
+                      className="flex items-center justify-between rounded-lg border border-border px-3 py-2"
+                    >
+                      <span>
+                        <strong className="font-mono text-primary">{st.rollNo}</strong> · {st.name}
+                      </span>
+                      <Badge variant="success" className="text-[10px]">
+                        Registered
+                      </Badge>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </Dialog>
+
+          {/* Live Mock Test Grading Dialog */}
+          <Dialog
+            open={Boolean(liveGradeTest)}
+            onOpenChange={(o) => !o && setLiveGradeTest(null)}
+            title={liveGradeTest ? `Marks Entry — ${liveGradeTest.title}` : "Enter Marks"}
+            footer={
+              <>
+                <Button type="button" variant="outline" size="sm" onClick={() => setLiveGradeTest(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={liveBusy}
+                  onClick={() => void handleLiveSaveMockResults("DRAFT")}
+                >
+                  Save Draft
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={liveBusy}
+                  onClick={() => void handleLiveSaveMockResults("PUBLISHED")}
+                >
+                  Publish Results
+                </Button>
+              </>
+            }
+          >
+            {liveGradeTest && (() => {
+              const cohort = getBatchCohortForTarget(liveGradeTest.batchNo);
+              return (
+                <div className="max-h-80 space-y-2 overflow-y-auto pr-1 text-xs">
+                  {cohort.length === 0 ? (
+                    <p className="text-muted-foreground">
+                      No active assigned students found in batch {liveGradeTest.batchNo}.
+                    </p>
+                  ) : (
+                    cohort.map((st) => {
+                      const entry = liveMarksDraft[st.id] ?? {
+                        score: "",
+                        absent: false,
+                        remarks: "",
+                      };
+                      return (
+                        <div
+                          key={st.id}
+                          className="grid grid-cols-1 gap-2 rounded-lg border border-border p-2.5 sm:grid-cols-12 sm:items-center"
+                        >
+                          <div className="sm:col-span-4">
+                            <span className="font-mono font-semibold text-primary">{st.rollNo}</span>
+                            <div className="truncate font-medium">{st.name}</div>
+                          </div>
+                          <div className="sm:col-span-3">
+                            <Input
+                              type="number"
+                              min={0}
+                              max={liveGradeTest.maxMarks}
+                              disabled={entry.absent}
+                              value={entry.score}
+                              onChange={(e) =>
+                                setLiveMarksDraft((prev) => ({
+                                  ...prev,
+                                  [st.id]: { ...entry, score: e.target.value },
+                                }))
+                              }
+                              placeholder={`0–${liveGradeTest.maxMarks}`}
+                              className="h-8 text-xs"
+                            />
+                          </div>
+                          <label className="inline-flex items-center gap-1.5 sm:col-span-2">
+                            <input
+                              type="checkbox"
+                              checked={entry.absent}
+                              onChange={(e) =>
+                                setLiveMarksDraft((prev) => ({
+                                  ...prev,
+                                  [st.id]: { ...entry, absent: e.target.checked },
+                                }))
+                              }
+                            />
+                            <span>Absent</span>
+                          </label>
+                          <div className="sm:col-span-3">
+                            <Input
+                              value={entry.remarks}
+                              onChange={(e) =>
+                                setLiveMarksDraft((prev) => ({
+                                  ...prev,
+                                  [st.id]: { ...entry, remarks: e.target.value },
+                                }))
+                              }
+                              placeholder="Remarks"
+                              className="h-8 text-xs"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              );
+            })()}
+          </Dialog>
         </div>
       </AppShell>
     );

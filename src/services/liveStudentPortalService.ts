@@ -20,10 +20,13 @@ import type {
   DailyPeriodStatus,
   LeapApplicationHistoryEntry,
   LeapEditableField,
+  LeapMockTestItem,
   LeapModificationRequest,
+  LeapProgramme,
   LeapRegistrationAuditEntry,
   LeapRegistrationWindow,
   LeapStudentApplicationRecord,
+  LeapTrainingSessionItem,
   MentorAnnouncementItem,
   MockUserSession,
   OdRequestRecord,
@@ -1101,6 +1104,34 @@ export async function fetchLiveStudentSapBundle(
   return { semesters, submissions, summaries };
 }
 
+function isMissingLeapSchemaError(
+  err: { code?: string | null; message?: string | null } | null | undefined
+): boolean {
+  if (!err) return false;
+  const code = String(err.code ?? "").trim();
+  const msg = String(err.message ?? "").toLowerCase();
+  return (
+    code === "42P01" ||
+    code === "PGRST205" ||
+    msg.includes("does not exist") ||
+    msg.includes("could not find the table") ||
+    msg.includes("schema cache")
+  );
+}
+
+export interface LiveStudentLeapActivityItem {
+  id: string;
+  windowId: string;
+  activityCode: string;
+  title: string;
+  activityType: "TRAINING" | "MEETING" | "WORKSHOP" | "OTHER";
+  batchNo: string;
+  dateLabel: string;
+  venue: string;
+  description: string;
+  registered: boolean;
+}
+
 export async function fetchLiveStudentLeapBundle(
   session: MockUserSession
 ): Promise<{
@@ -1110,6 +1141,11 @@ export async function fetchLiveStudentLeapBundle(
   assignedMentorUuid: string | null;
   assignedMentorName: string;
   batchNo: string;
+  modulesAvailable: boolean;
+  programmes: LeapProgramme[];
+  sessions: LeapTrainingSessionItem[];
+  activities: LiveStudentLeapActivityItem[];
+  mockTests: LeapMockTestItem[];
 }> {
   const client = requireLiveClient();
   const studentId = session.userId;
@@ -1122,33 +1158,66 @@ export async function fetchLiveStudentLeapBundle(
   if (profRes.error) throw new Error(profRes.error.message);
 
   const batchNo = String(profRes.data?.batch_no ?? "");
+  const batchChoices = Array.from(new Set([batchNo, "All", "ALL"].filter(Boolean)));
   const assignedMentorUuid = profRes.data?.assigned_mentor_id ? String(profRes.data.assigned_mentor_id) : null;
   const assignedMentorName = identity?.mentor?.name ?? session.mentorName ?? "Assigned Mentor";
 
-  const [winRes, appRes, actRes] = await Promise.all([
-    batchNo
-      ? client
-          .from("leap_registration_windows")
-          .select("*")
-          .eq("batch_no", batchNo)
-          .order("opening_at", { ascending: false })
-      : Promise.resolve({ data: [], error: null }),
-    client
-      .from("leap_applications")
-      .select("*")
-      .eq("student_id", studentId)
-      .order("updated_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    client
-      .from("leap_activity_registrations")
-      .select("activity_id")
-      .eq("student_id", studentId),
-  ]);
+  const [winRes, appRes, actRes, progRes, sessRes, sessAttRes, actMetaRes, testRes, testResRows] =
+    await Promise.all([
+      batchChoices.length > 0
+        ? client
+            .from("leap_registration_windows")
+            .select("*")
+            .in("batch_no", batchChoices)
+            .order("opening_at", { ascending: false })
+        : Promise.resolve({ data: [], error: null }),
+      client
+        .from("leap_applications")
+        .select("*")
+        .eq("student_id", studentId)
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      client
+        .from("leap_activity_registrations")
+        .select("activity_id")
+        .eq("student_id", studentId),
+      client.from("leap_programmes").select("*").order("created_at", { ascending: false }),
+      client
+        .from("leap_training_sessions")
+        .select("*")
+        .order("session_date", { ascending: false })
+        .order("session_number", { ascending: false }),
+      client
+        .from("leap_session_attendance")
+        .select("session_id, mark_status")
+        .eq("student_id", studentId),
+      client.from("leap_activities").select("*").order("created_at", { ascending: false }),
+      client.from("leap_mock_tests").select("*").order("test_date", { ascending: false }),
+      client
+        .from("leap_mock_test_results")
+        .select("test_id, scored_marks, is_absent, remarks")
+        .eq("student_id", studentId),
+    ]);
 
   if (winRes.error) throw new Error(winRes.error.message);
   if (appRes.error) throw new Error(appRes.error.message);
   if (actRes.error) throw new Error(actRes.error.message);
+
+  const moduleErrors = [
+    progRes.error,
+    sessRes.error,
+    sessAttRes.error,
+    actMetaRes.error,
+    testRes.error,
+    testResRows.error,
+  ].filter(Boolean);
+  const missingModuleTable = moduleErrors.some((err) => isMissingLeapSchemaError(err));
+  const fatalModuleErr = moduleErrors.find((err) => !isMissingLeapSchemaError(err));
+  if (fatalModuleErr) {
+    throw new Error(fatalModuleErr.message);
+  }
+  const modulesAvailable = !missingModuleTable;
 
   const windowRows = (winRes.data ?? []) as Array<Record<string, any>>;
   const windowIds = windowRows.map((w) => String(w.id));
@@ -1272,16 +1341,120 @@ export async function fetchLiveStudentLeapBundle(
     };
   }
 
+  const registeredActivityIds = ((actRes.data ?? []) as Array<Record<string, any>>).map((a) =>
+    String(a.activity_id)
+  );
+  const registeredSet = new Set(registeredActivityIds);
+
+  const attBySessionId = new Map<string, "PRESENT" | "ABSENT">();
+  for (const a of (sessAttRes.error ? [] : (sessAttRes.data ?? [])) as Array<Record<string, any>>) {
+    attBySessionId.set(
+      String(a.session_id),
+      a.mark_status === "ABSENT" ? "ABSENT" : "PRESENT"
+    );
+  }
+
+  const sessions: LeapTrainingSessionItem[] = (
+    (sessRes.error ? [] : (sessRes.data ?? [])) as Array<Record<string, any>>
+  ).map((s) => ({
+    id: String(s.id),
+    sessionNumber: Number(s.session_number ?? 1),
+    track: String(s.track ?? "General Track"),
+    title: String(s.title ?? ""),
+    dateLabel: String(s.session_date ?? ""),
+    timeLabel: String(s.time_label ?? ""),
+    status: (s.status as LeapTrainingSessionItem["status"]) ?? "SCHEDULED",
+    attendance: attBySessionId.get(String(s.id)),
+  }));
+
+  const programmes: LeapProgramme[] = (
+    (progRes.error ? [] : (progRes.data ?? [])) as Array<Record<string, any>>
+  ).map((p) => {
+    const pid = String(p.id);
+    const titleLower = String(p.title ?? "").toLowerCase();
+    const sessionsCount = sessions.filter((s) => s.track.toLowerCase() === titleLower).length;
+    return {
+      id: pid,
+      title: String(p.title ?? ""),
+      category: String(p.category ?? "Technical"),
+      coordinator: String(p.coordinator_name ?? assignedMentorName),
+      sessionsCount,
+      status: p.status === "COMPLETED" ? "Completed" : application?.enrollmentDecision === "ACCEPTED" ? "Enrolled" : "Available",
+      eligibility: String(p.eligibility ?? "All Enrolled LEAP Students"),
+    };
+  });
+
+  const activities: LiveStudentLeapActivityItem[] = (
+    (actMetaRes.error ? [] : (actMetaRes.data ?? [])) as Array<Record<string, any>>
+  ).map((a) => ({
+    id: String(a.id),
+    windowId: String(a.window_id),
+    activityCode: String(a.activity_code),
+    title: String(a.title ?? ""),
+    activityType: (a.activity_type as LiveStudentLeapActivityItem["activityType"]) ?? "TRAINING",
+    batchNo: String(a.batch_no ?? ""),
+    dateLabel: String(a.event_date_label ?? ""),
+    venue: String(a.venue ?? ""),
+    description: String(a.description ?? ""),
+    registered: registeredSet.has(String(a.activity_code)),
+  }));
+
+  const testResultById = new Map<
+    string,
+    { scoredMarks: number | null; isAbsent: boolean; remarks: string | undefined }
+  >();
+  for (const r of (testResRows.error ? [] : (testResRows.data ?? [])) as Array<Record<string, any>>) {
+    testResultById.set(String(r.test_id), {
+      scoredMarks:
+        r.scored_marks !== null && r.scored_marks !== undefined ? Number(r.scored_marks) : null,
+      isAbsent: Boolean(r.is_absent),
+      remarks: r.remarks ? String(r.remarks) : undefined,
+    });
+  }
+
+  const mockTests: LeapMockTestItem[] = (
+    (testRes.error ? [] : (testRes.data ?? [])) as Array<Record<string, any>>
+  ).map((t) => {
+    const res = testResultById.get(String(t.id));
+    return {
+      id: String(t.id),
+      title: String(t.title ?? ""),
+      dateLabel: String(t.test_date ?? ""),
+      duration: String(t.duration ?? "90 mins"),
+      maxMarks: Number(t.max_marks ?? 100),
+      scoredMarks: res?.scoredMarks ?? null,
+      status: res?.isAbsent
+        ? "ABSENT"
+        : ((t.status as LeapMockTestItem["status"]) ?? "UPCOMING"),
+      remarks: res?.remarks,
+    };
+  });
+
   return {
     windows,
     application,
-    registeredActivityIds: ((actRes.data ?? []) as Array<Record<string, any>>).map((a) =>
-      String(a.activity_id)
-    ),
+    registeredActivityIds,
     assignedMentorUuid,
     assignedMentorName,
     batchNo,
+    modulesAvailable,
+    programmes,
+    sessions,
+    activities,
+    mockTests,
   };
+}
+
+export async function registerLiveLeapActivityRpc(
+  windowId: string,
+  activityCode: string
+): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("register_leap_activity", {
+    p_window_id: windowId,
+    p_activity_id: activityCode,
+  });
+  if (error) throw new Error(error.message);
 }
 
 export async function submitLiveLeapApplication(params: {

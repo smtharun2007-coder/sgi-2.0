@@ -41,6 +41,7 @@ import { Label } from "@/components/ui/label";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   fetchLiveStudentLeapBundle,
+  registerLiveLeapActivityRpc,
   requestLiveLeapModification,
   submitLiveLeapApplication,
 } from "@/services/liveStudentPortalService";
@@ -261,6 +262,17 @@ export function LeapPlacementPage() {
 
     const liveApp = liveLeapBundle?.application ?? null;
     const liveWindows = liveLeapBundle?.windows ?? [];
+    const liveModulesAvailable = liveLeapBundle?.modulesAvailable ?? false;
+    const liveProgrammes = liveLeapBundle?.programmes ?? [];
+    const liveSessions = liveLeapBundle?.sessions ?? [];
+    const liveActivities = liveLeapBundle?.activities ?? [];
+    const liveMockTests = liveLeapBundle?.mockTests ?? [];
+    const liveConductedSessions = liveSessions.filter((s) => s.status === "CONDUCTED");
+    const livePresentSessions = liveConductedSessions.filter((s) => s.attendance === "PRESENT");
+    const liveAttendancePct =
+      liveConductedSessions.length > 0
+        ? Math.round((livePresentSessions.length / liveConductedSessions.length) * 1000) / 10
+        : null;
     const activeEnrollmentWin =
       liveWindows.find((w) => w.id === liveApp?.windowId) ??
       liveWindows.find((w) => w.targetType === "ENROLLMENT") ??
@@ -315,6 +327,22 @@ export function LeapPlacementPage() {
         showToast("LEAP application submitted and persisted to Supabase.");
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to submit LEAP application.", "err");
+      } finally {
+        setLiveSubmitting(false);
+      }
+    };
+
+    const handleLiveRegisterActivity = async (windowId: string, activityCode: string, title: string) => {
+      setLiveSubmitting(true);
+      try {
+        await registerLiveLeapActivityRpc(windowId, activityCode);
+        await reloadLiveLeap();
+        showToast(`Registered for LEAP activity: ${title}`);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to register for LEAP activity.",
+          "err"
+        );
       } finally {
         setLiveSubmitting(false);
       }
@@ -396,10 +424,19 @@ export function LeapPlacementPage() {
             />
           </section>
 
+          {!liveModulesAvailable && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
+              LEAP Events, Training Programmes, Session Attendance, and Mock Tests will appear here after Migration{" "}
+              <code className="font-mono font-semibold">202612060022_leap_events_sessions_attendance_and_tests.sql</code>{" "}
+              is applied in Supabase. Enrollment and Governance remain active.
+            </div>
+          )}
+
           <Tabs value={activeTab} onValueChange={setActiveTab}>
             <TabsList className="flex-wrap">
               <TabsTrigger value="overview">Enrollment &amp; Governance</TabsTrigger>
-              <TabsTrigger value="programmes">Training &amp; Mock Tests</TabsTrigger>
+              <TabsTrigger value="activities">Activities &amp; Events ({liveActivities.length})</TabsTrigger>
+              <TabsTrigger value="programmes">Training &amp; Mock Tests ({liveSessions.length})</TabsTrigger>
             </TabsList>
 
             <TabsContent value="overview" className="space-y-5">
@@ -552,12 +589,262 @@ export function LeapPlacementPage() {
               </div>
             </TabsContent>
 
-            <TabsContent value="programmes">
-              <EmptyState
-                icon={BookMarked}
-                title="Programmes, Sessions & Mock Tests are not in live schema"
-                description="Training schedules, mock tests, and placement preparation resources do not currently have backing tables in Supabase migrations."
-              />
+            <TabsContent value="activities" className="space-y-4">
+              {liveActivities.length === 0 ? (
+                <EmptyState
+                  icon={Calendar}
+                  title="No LEAP activities scheduled yet"
+                  description="LEAP events, workshops, and bootcamps published by your Mentor or Admin will appear here."
+                />
+              ) : (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {liveActivities.map((act) => {
+                    const win = liveWindows.find((w) => w.id === act.windowId);
+                    const winStatus = win ? computeRegistrationWindowStatus(win, nowMs) : "CLOSED";
+                    return (
+                      <Card key={act.id}>
+                        <CardContent className="space-y-2.5 p-4 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Badge variant="outline" className="font-mono text-[10px]">
+                                {act.activityType}
+                              </Badge>
+                              <span className="text-sm font-semibold text-foreground">
+                                {act.title}
+                              </span>
+                            </div>
+                            {win && <LeapWindowStatusBadge windowItem={win} nowMs={nowMs} />}
+                          </div>
+                          <p className="text-muted-foreground">
+                            {act.dateLabel} · {act.venue}
+                          </p>
+                          {act.description && (
+                            <p className="text-[11px] text-muted-foreground">{act.description}</p>
+                          )}
+                          {win && <LeapWindowTimingSummary windowItem={win} nowMs={nowMs} />}
+                          <div className="pt-1">
+                            {act.registered ? (
+                              <Badge variant="success" className="gap-1 text-[10px]">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Registered
+                              </Badge>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={liveSubmitting || winStatus !== "OPEN"}
+                                onClick={() =>
+                                  void handleLiveRegisterActivity(
+                                    act.windowId,
+                                    act.activityCode,
+                                    act.title
+                                  )
+                                }
+                                className="h-8 text-xs"
+                              >
+                                {winStatus === "OPEN"
+                                  ? liveSubmitting
+                                    ? "Registering..."
+                                    : "Register for Event"
+                                  : winStatus === "UPCOMING"
+                                    ? "Opens Soon"
+                                    : "Registration Closed"}
+                              </Button>
+                            )}
+                          </div>
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </TabsContent>
+
+            <TabsContent value="programmes" className="space-y-5">
+              {!liveModulesAvailable ? (
+                <EmptyState
+                  icon={BookMarked}
+                  title="LEAP Programmes, Sessions & Mock Tests awaiting Migration 0022"
+                  description="Once Migration 202612060022_leap_events_sessions_attendance_and_tests.sql is applied, training tracks, LEAP session attendance, and mock assessments will load live here."
+                />
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <KpiCard
+                      label="LEAP Attendance"
+                      value={liveAttendancePct !== null ? `${liveAttendancePct.toFixed(1)}%` : "—"}
+                      subtext={`${livePresentSessions.length} / ${liveConductedSessions.length} conducted session(s)`}
+                      icon={Users}
+                    />
+                    <KpiCard
+                      label="Training Programmes"
+                      value={`${liveProgrammes.length}`}
+                      subtext="Active batch tracks"
+                      icon={BookMarked}
+                    />
+                    <KpiCard
+                      label="Mock Assessments"
+                      value={`${liveMockTests.length}`}
+                      subtext={`${liveMockTests.filter((t) => t.status === "PUBLISHED" || t.status === "COMPLETED").length} published`}
+                      icon={FileSpreadsheet}
+                    />
+                  </div>
+
+                  {liveProgrammes.length > 0 && (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                      {liveProgrammes.map((p) => (
+                        <Card key={p.id}>
+                          <CardContent className="space-y-1.5 p-4 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <Badge variant="outline" className="text-[10px]">
+                                {p.category}
+                              </Badge>
+                              <Badge variant="secondary" className="text-[10px]">
+                                {p.status}
+                              </Badge>
+                            </div>
+                            <div className="font-semibold text-foreground">{p.title}</div>
+                            <div className="text-muted-foreground">
+                              Coordinator: {p.coordinator} · {p.sessionsCount} session(s)
+                            </div>
+                          </CardContent>
+                        </Card>
+                      ))}
+                    </div>
+                  )}
+
+                  <Card>
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-base">
+                        LEAP Training Sessions &amp; Attendance ({liveSessions.length})
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="px-0 pb-2">
+                      {liveSessions.length === 0 ? (
+                        <div className="px-6 py-4">
+                          <EmptyState
+                            title="No LEAP training sessions scheduled yet"
+                            description="Scheduled LEAP sessions and your marked attendance will appear here."
+                          />
+                        </div>
+                      ) : (
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Session</TableHead>
+                              <TableHead>Track</TableHead>
+                              <TableHead>Topic</TableHead>
+                              <TableHead>Schedule</TableHead>
+                              <TableHead className="text-center">Session State</TableHead>
+                              <TableHead className="text-center">Your Attendance</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {liveSessions.map((sess) => (
+                              <TableRow key={sess.id}>
+                                <TableCell className="font-mono text-xs font-semibold">
+                                  #{sess.sessionNumber}
+                                </TableCell>
+                                <TableCell className="text-xs text-muted-foreground">
+                                  {sess.track}
+                                </TableCell>
+                                <TableCell className="text-xs font-medium text-foreground">
+                                  {sess.title}
+                                </TableCell>
+                                <TableCell className="text-xs text-muted-foreground">
+                                  {sess.dateLabel} · {sess.timeLabel}
+                                </TableCell>
+                                <TableCell className="text-center">
+                                  <Badge
+                                    variant={
+                                      sess.status === "CONDUCTED"
+                                        ? "success"
+                                        : sess.status === "SUSPENDED" || sess.status === "CANCELLED"
+                                          ? "outline"
+                                          : "warning"
+                                    }
+                                    className="text-[10px]"
+                                  >
+                                    {sess.status}
+                                  </Badge>
+                                </TableCell>
+                                <TableCell className="text-center">
+                                  {sess.attendance ? (
+                                    <Badge
+                                      variant={
+                                        sess.attendance === "PRESENT" ? "success" : "destructive"
+                                      }
+                                      className="text-[10px]"
+                                    >
+                                      {sess.attendance}
+                                    </Badge>
+                                  ) : (
+                                    <span className="text-[11px] text-muted-foreground">—</span>
+                                  )}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  <Card>
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-base">
+                        LEAP Mock Assessments ({liveMockTests.length})
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      {liveMockTests.length === 0 ? (
+                        <EmptyState
+                          title="No mock assessments scheduled yet"
+                          description="Mock assessments created by your Mentor or Admin will appear here."
+                        />
+                      ) : (
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                          {liveMockTests.map((t) => (
+                            <div
+                              key={t.id}
+                              className="space-y-2 rounded-xl border border-border p-3.5 text-xs"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-foreground">{t.title}</span>
+                                <Badge
+                                  variant={
+                                    t.status === "PUBLISHED" || t.status === "COMPLETED"
+                                      ? "success"
+                                      : t.status === "ABSENT"
+                                        ? "destructive"
+                                        : "warning"
+                                  }
+                                  className="text-[10px]"
+                                >
+                                  {t.status}
+                                </Badge>
+                              </div>
+                              <div className="text-muted-foreground">
+                                {t.dateLabel} · {t.duration} · Max {t.maxMarks}
+                              </div>
+                              <div className="font-mono text-sm font-bold text-primary">
+                                {t.status === "ABSENT"
+                                  ? "Absent"
+                                  : t.scoredMarks !== null
+                                    ? `${t.scoredMarks} / ${t.maxMarks}`
+                                    : "Pending"}
+                              </div>
+                              {t.remarks && (
+                                <div className="text-[11px] text-muted-foreground">{t.remarks}</div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                </>
+              )}
             </TabsContent>
           </Tabs>
 
