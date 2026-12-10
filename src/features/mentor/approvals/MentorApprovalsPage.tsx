@@ -577,16 +577,46 @@ export function MentorApprovalsPage() {
                     Semester Registration Details
                   </div>
                   {isLiveSupabase ? (
-                    <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                      <div>Dept: {formatNum(selectedPayload.department)}</div>
-                      <div>Batch: {formatNum(selectedPayload.batch_no)}</div>
-                      <div>Year: {formatNum(selectedPayload.year_label)}</div>
-                      <div>Academic Year: {formatNum(selectedPayload.academic_year_label)}</div>
-                      <div>Rule Version: v{formatNum(selectedPayload.rule_version, "1")}</div>
-                      <div>
-                        CAT Max: {formatNum(selectedPayload.cat1_max_marks, "100")} /{" "}
-                        {formatNum(selectedPayload.cat2_max_marks, "100")} /{" "}
-                        {formatNum(selectedPayload.cat3_max_marks, "100")}
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                        <div>Dept: {formatNum(selectedPayload.department)}</div>
+                        <div>Batch: {formatNum(selectedPayload.batch_no)}</div>
+                        <div>Year: {formatNum(selectedPayload.year_label)}</div>
+                        <div>Academic Year: {formatNum(selectedPayload.academic_year_label)}</div>
+                        <div>Rule Version: v{formatNum(selectedPayload.rule_version, "1")}</div>
+                        <div>
+                          CAT Max: {formatNum(selectedPayload.cat1_max_marks, "100")} /{" "}
+                          {formatNum(selectedPayload.cat2_max_marks, "100")} /{" "}
+                          {formatNum(selectedPayload.cat3_max_marks, "100")}
+                        </div>
+                      </div>
+                      <div className="border-t border-border/70 pt-2.5">
+                        <div className="mb-1.5 font-semibold text-foreground">
+                          Submitted Semester Subjects ({asArray(selectedPayload.subjects).length})
+                        </div>
+                        {asArray(selectedPayload.subjects).length === 0 ? (
+                          <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                            No explicit subjects payload attached; approval will check institutional curriculum subjects and fail closed if none exist.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            {asArray(selectedPayload.subjects).map((subj, idx) => (
+                              <div
+                                key={`${String(subj.code ?? idx)}-${idx}`}
+                                className="flex items-center justify-between rounded border border-border/70 bg-muted/20 px-2.5 py-1.5 font-mono text-[11px]"
+                              >
+                                <span className="truncate">
+                                  <strong>{formatNum(subj.code)}</strong> ·{" "}
+                                  {formatNum(subj.full_name ?? subj.name)}
+                                </span>
+                                <span className="ml-2 shrink-0 text-muted-foreground">
+                                  {formatNum(subj.credits, "0")} cr ·{" "}
+                                  {subj.is_internal === false ? "Non-Int" : "Internal"}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   ) : (

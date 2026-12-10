@@ -2311,17 +2311,120 @@ export const supabaseSemesterWorkflowApi = {
     });
   },
 
+  async fetchCatalogSubjectsForStudent(params: {
+    department?: string;
+    batchNo?: string;
+    semesterNo: number;
+  }): Promise<
+    Array<{
+      code: string;
+      fullName: string;
+      shortName: string;
+      subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
+      credits: number;
+      isInternal: boolean;
+    }>
+  > {
+    const client = getSupabaseClient();
+    if (!client) throw new Error("Supabase client is not configured.");
+
+    const { data, error } = await client
+      .from("subjects")
+      .select("code, full_name, short_name, subject_type, credits, department, batch_no")
+      .eq("is_active", true)
+      .eq("semester_no", params.semesterNo)
+      .order("code", { ascending: true });
+
+    if (error) throw new Error(error.message);
+
+    const targetDept = (params.department ?? "").trim().toUpperCase();
+    const targetBatch = (params.batchNo ?? "").trim().toUpperCase();
+    const byCode = new Map<
+      string,
+      {
+        priority: number;
+        code: string;
+        fullName: string;
+        shortName: string;
+        subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
+        credits: number;
+        isInternal: boolean;
+      }
+    >();
+
+    for (const row of (data ?? []) as Array<Record<string, any>>) {
+      const rowDept = String(row.department ?? "").trim().toUpperCase();
+      if (targetDept && rowDept !== targetDept && rowDept !== "ALL") continue;
+      const rowBatch = String(row.batch_no ?? "").trim().toUpperCase();
+      if (targetBatch && rowBatch !== targetBatch && rowBatch !== "ALL") continue;
+
+      const code = String(row.code ?? "").trim().toUpperCase();
+      if (!code) continue;
+      const priority = targetBatch && rowBatch === targetBatch ? 0 : 1;
+      const existing = byCode.get(code);
+      if (existing && existing.priority <= priority) continue;
+
+      const rawType = String(row.subject_type ?? "Theory");
+      const subjectType: "Theory" | "Lab" | "Integrated" | "Elective" =
+        rawType === "Lab" || rawType === "Integrated" || rawType === "Elective"
+          ? rawType
+          : "Theory";
+
+      byCode.set(code, {
+        priority,
+        code,
+        fullName: String(row.full_name ?? code),
+        shortName: String(row.short_name ?? row.full_name ?? code).slice(0, 16),
+        subjectType,
+        credits: Number(row.credits ?? 0),
+        isInternal: subjectType !== "Lab",
+      });
+    }
+
+    return Array.from(byCode.values()).map(({ priority: _p, ...item }) => item);
+  },
+
   async registerSemester(
     semesterNo: number,
     academicYearLabel?: string,
-    remarks?: string
+    remarks?: string,
+    subjects?: Array<{
+      code: string;
+      fullName: string;
+      shortName?: string;
+      subjectType?: "Theory" | "Lab" | "Integrated" | "Elective";
+      credits: number;
+      isInternal: boolean;
+    }>
   ) {
     const client = getSupabaseClient();
     if (!client) throw new Error("Supabase client is not configured.");
+    const formattedSubjects =
+      subjects && subjects.length > 0
+        ? subjects.map((s) => ({
+            code: s.code.trim().toUpperCase(),
+            full_name: s.fullName.trim(),
+            short_name: (s.shortName || s.fullName).trim().slice(0, 16),
+            subject_type: s.subjectType ?? (s.isInternal ? "Theory" : "Lab"),
+            credits: s.credits,
+            is_internal: s.isInternal,
+          }))
+        : null;
     const { data, error } = await client.rpc("register_student_semester", {
       p_semester_no: semesterNo,
       p_academic_year_label: academicYearLabel ?? null,
       p_remarks: remarks ?? null,
+      p_subjects: formattedSubjects,
+    });
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async deleteUnapprovedSemesterWorkflow(workflowId: string) {
+    const client = getSupabaseClient();
+    if (!client) throw new Error("Supabase client is not configured.");
+    const { data, error } = await client.rpc("delete_unapproved_semester_workflow", {
+      p_workflow_id: workflowId,
     });
     if (error) throw new Error(error.message);
     return data;

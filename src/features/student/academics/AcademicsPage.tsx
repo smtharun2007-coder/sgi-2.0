@@ -125,16 +125,27 @@ export function AcademicsPage() {
   const [newSemNo, setNewSemNo] = React.useState("5");
   const [newSemAy, setNewSemAy] = React.useState("2026-2027");
   const [newSemMentorId, setNewSemMentorId] = React.useState(session?.mentorCode ?? "");
+  const [newSemRemarks, setNewSemRemarks] = React.useState("");
   const [mentorVerifyMsg, setMentorVerifyMsg] = React.useState("");
   const [registerBusy, setRegisterBusy] = React.useState(false);
   const [registerErr, setRegisterErr] = React.useState("");
+  const [catalogNotice, setCatalogNotice] = React.useState("");
+  const [catalogLoading, setCatalogLoading] = React.useState(false);
   const [newSubjects, setNewSubjects] = React.useState<
-    Array<{ name: string; code: string; credits: string; internal: "yes" | "no" }>
-  >([{ name: "", code: "", credits: "3", internal: "yes" }]);
+    Array<{
+      name: string;
+      code: string;
+      credits: string;
+      subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
+      internal: "yes" | "no";
+    }>
+  >([{ name: "", code: "", credits: "3", subjectType: "Theory", internal: "yes" }]);
 
   // Delete semester & delete pending approval confirmations
   const [deleteSemTarget, setDeleteSemTarget] = React.useState<SemesterRecord | null>(null);
   const [deleteApprovalTarget, setDeleteApprovalTarget] = React.useState<ApprovalItem | null>(null);
+  const [actionBusy, setActionBusy] = React.useState(false);
+  const [actionErr, setActionErr] = React.useState("");
 
   // Correction modal
   const [correctionOpen, setCorrectionOpen] = React.useState(false);
@@ -152,9 +163,63 @@ export function AcademicsPage() {
     }
   }, [data]);
 
+  React.useEffect(() => {
+    if (!addSemOpen || !isLiveSupabase) return;
+    const semInt = Number.parseInt(newSemNo, 10);
+    if (!Number.isFinite(semInt) || semInt < 1 || semInt > 8) return;
+    let cancelled = false;
+    setCatalogLoading(true);
+    setCatalogNotice("");
+    supabaseSemesterWorkflowApi
+      .fetchCatalogSubjectsForStudent({
+        department: session?.department,
+        batchNo: session?.batch,
+        semesterNo: semInt,
+      })
+      .then((catalog) => {
+        if (cancelled) return;
+        if (catalog.length > 0) {
+          setNewSubjects(
+            catalog.map((c) => ({
+              code: c.code,
+              name: c.fullName,
+              credits: String(c.credits),
+              subjectType: c.subjectType,
+              internal: c.isInternal ? "yes" : "no",
+            }))
+          );
+          setCatalogNotice(
+            `Loaded ${catalog.length} curriculum subject(s) for Semester ${semInt}. Review or add subjects below before submitting.`
+          );
+        } else {
+          setNewSubjects([
+            { name: "", code: "", credits: "3", subjectType: "Theory", internal: "yes" },
+          ]);
+          setCatalogNotice(
+            `No pre-configured curriculum subjects matched Semester ${semInt}. Enter your subjects below to include them in the Mentor approval request.`
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNewSubjects([
+            { name: "", code: "", credits: "3", subjectType: "Theory", internal: "yes" },
+          ]);
+          setCatalogNotice("Enter your Semester subjects below before submitting for Mentor approval.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setCatalogLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [addSemOpen, newSemNo, isLiveSupabase, session?.department, session?.batch]);
+
   const showToast = (msg: string) => {
+    setActionErr("");
     setActionToast(msg);
-    window.setTimeout(() => setActionToast(""), 3500);
+    window.setTimeout(() => setActionToast(""), 4000);
   };
 
   if (loading) {
@@ -256,20 +321,60 @@ export function AcademicsPage() {
     setRegisterErr("");
     if (isLiveSupabase) {
       const semInt = Number.parseInt(newSemNo, 10) || 1;
-      if (!newSemMentorId.trim()) {
-        setRegisterErr("Mentor code is required to register a semester.");
+      const nonEmptyRows = newSubjects.filter((s) => s.name.trim() || s.code.trim());
+      if (nonEmptyRows.length === 0) {
+        setRegisterErr("Add at least one semester subject (Code & Name) before submitting registration.");
         return;
+      }
+      const seenCodes = new Set<string>();
+      const preparedSubjects: Array<{
+        code: string;
+        fullName: string;
+        shortName: string;
+        subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
+        credits: number;
+        isInternal: boolean;
+      }> = [];
+      for (const row of nonEmptyRows) {
+        const code = row.code.trim().toUpperCase();
+        const fullName = row.name.trim();
+        const credits = Number.parseInt(row.credits, 10);
+        if (!code || !fullName) {
+          setRegisterErr("Every subject row must include both Subject Code and Subject Name.");
+          return;
+        }
+        if (seenCodes.has(code)) {
+          setRegisterErr(`Duplicate subject code "${code}" found. Keep each subject code unique.`);
+          return;
+        }
+        if (!Number.isFinite(credits) || credits < 0 || credits > 10) {
+          setRegisterErr(`Credits for ${code} must be between 0 and 10.`);
+          return;
+        }
+        seenCodes.add(code);
+        preparedSubjects.push({
+          code,
+          fullName,
+          shortName: fullName.slice(0, 16),
+          subjectType: row.subjectType,
+          credits,
+          isInternal: row.internal === "yes",
+        });
       }
       setRegisterBusy(true);
       try {
         await supabaseSemesterWorkflowApi.registerSemester(
           semInt,
           newSemAy.trim() || "2026-2027",
-          newSemMentorId.trim().toUpperCase()
+          newSemRemarks.trim() || undefined,
+          preparedSubjects
         );
         setAddSemOpen(false);
-        showToast(`Semester ${semInt} registered cleanly and queued for Mentor approval.`);
-        reload();
+        setNewSemRemarks("");
+        showToast(
+          `Semester ${semInt} registered with ${preparedSubjects.length} subject(s) and sent for Mentor approval.`
+        );
+        await reload();
       } catch (err) {
         setRegisterErr(err instanceof Error ? err.message : "Failed to register semester.");
       } finally {
@@ -295,19 +400,62 @@ export function AcademicsPage() {
     };
     setLocalApprovals([req, ...approvalsList]);
     setAddSemOpen(false);
-    setNewSubjects([{ name: "", code: "", credits: "3", internal: "yes" }]);
+    setNewSubjects([{ name: "", code: "", credits: "3", subjectType: "Theory", internal: "yes" }]);
     showToast(`Semester ${semInt} Registration submitted for mentor approval (Local Preview).`);
   };
 
-  const handleDeleteSemesterConfirm = () => {
-    if (!deleteSemTarget || !canMutate) return;
+  const handleDeleteSemesterConfirm = async () => {
+    if (!deleteSemTarget || actionBusy) return;
+    if (isLiveSupabase) {
+      setActionErr("");
+      setActionBusy(true);
+      try {
+        await supabaseSemesterWorkflowApi.deleteUnapprovedSemesterWorkflow(deleteSemTarget.id);
+        const semNo = deleteSemTarget.semesterNumber;
+        setDeleteSemTarget(null);
+        await reload();
+        showToast(`Deleted unstarted Semester ${semNo} registration.`);
+      } catch (err) {
+        setActionErr(
+          err instanceof Error ? err.message : "Unable to delete semester registration."
+        );
+        setDeleteSemTarget(null);
+      } finally {
+        setActionBusy(false);
+      }
+      return;
+    }
+    if (!canMutate) return;
     setLocalSemesters(semesters.filter((s) => s.id !== deleteSemTarget.id));
     showToast(`Removed unstarted Semester ${deleteSemTarget.semesterNumber} from local preview.`);
     setDeleteSemTarget(null);
   };
 
-  const handleDeletePendingApproval = () => {
-    if (!deleteApprovalTarget || !canMutate) return;
+  const handleDeletePendingApproval = async () => {
+    if (!deleteApprovalTarget || actionBusy) return;
+    if (isLiveSupabase) {
+      setActionErr("");
+      setActionBusy(true);
+      try {
+        await supabaseSemesterWorkflowApi.withdrawApproval(
+          deleteApprovalTarget.id,
+          "Withdrawn by student"
+        );
+        const shortId = deleteApprovalTarget.id.slice(0, 8).toUpperCase();
+        setDeleteApprovalTarget(null);
+        await reload();
+        showToast(`Pending approval ${shortId} withdrawn.`);
+      } catch (err) {
+        setActionErr(
+          err instanceof Error ? err.message : "Unable to withdraw pending approval."
+        );
+        setDeleteApprovalTarget(null);
+      } finally {
+        setActionBusy(false);
+      }
+      return;
+    }
+    if (!canMutate) return;
     setLocalApprovals(approvalsList.filter((a) => a.id !== deleteApprovalTarget.id));
     showToast(`Deleted pending approval ${deleteApprovalTarget.id}.`);
     setDeleteApprovalTarget(null);
@@ -400,6 +548,11 @@ export function AcademicsPage() {
         {actionToast && (
           <div role="status" className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
             {actionToast}
+          </div>
+        )}
+        {actionErr && (
+          <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-xs font-medium text-destructive">
+            {actionErr}
           </div>
         )}
 
@@ -727,7 +880,7 @@ export function AcademicsPage() {
           <TabsContent value="approvals" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap gap-1.5">
-                {["all", "pending", "approved", "rejected"].map((key) => (
+                {["all", "pending", "approved", "rejected", "withdrawn"].map((key) => (
                   <button
                     key={key}
                     type="button"
@@ -748,7 +901,7 @@ export function AcademicsPage() {
                 className="h-8 rounded-lg border border-input bg-card px-2.5 text-xs"
               >
                 <option value="all">All Semesters</option>
-                {[1, 2, 3, 4, 5, 6].map((n) => (
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
                   <option key={n} value={String(n)}>Semester {n}</option>
                 ))}
               </select>
@@ -764,7 +917,9 @@ export function AcademicsPage() {
                       <div className="flex items-start justify-between gap-3">
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="font-mono text-[11px] text-muted-foreground">{item.id}</span>
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {item.id.length > 12 ? item.id.slice(0, 8).toUpperCase() : item.id}
+                            </span>
                             <span className="text-sm font-bold text-foreground">{item.type}</span>
                           </div>
                           <div className="mt-1 text-xs text-muted-foreground">
@@ -778,7 +933,9 @@ export function AcademicsPage() {
                                 ? "success"
                                 : item.status === "pending"
                                   ? "warning"
-                                  : "destructive"
+                                  : item.status === "withdrawn"
+                                    ? "outline"
+                                    : "destructive"
                             }
                             className="capitalize"
                           >
@@ -792,7 +949,7 @@ export function AcademicsPage() {
                               className="h-7 w-7 text-muted-foreground hover:text-destructive"
                               onClick={() => setDeleteApprovalTarget(item)}
                               aria-label={`Delete pending request ${item.id}`}
-                              title="Delete pending approval"
+                              title="Withdraw / Delete pending approval"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
@@ -850,9 +1007,23 @@ export function AcademicsPage() {
                 </div>
               ) : null}
               <div className={isLiveSupabase ? "sm:col-span-2" : ""}>
-                <Label className="text-xs">Mentor Code / ID</Label>
+                <Label className="text-xs">
+                  {isLiveSupabase ? "Assigned Faculty Mentor" : "Mentor Code / ID"}
+                </Label>
                 <div className="mt-1 flex gap-2">
-                  <Input value={newSemMentorId} onChange={(e) => setNewSemMentorId(e.target.value)} placeholder="MTR-..." className="h-9 font-mono text-xs" required />
+                  <Input
+                    value={
+                      isLiveSupabase
+                        ? `${data.assignedMentorName ?? "Assigned Mentor"} (${data.assignedMentorCode ?? (newSemMentorId || "Unassigned")})`
+                        : newSemMentorId
+                    }
+                    readOnly={isLiveSupabase}
+                    disabled={isLiveSupabase}
+                    onChange={(e) => setNewSemMentorId(e.target.value)}
+                    placeholder="MTR-..."
+                    className="h-9 font-mono text-xs"
+                    required={!isLiveSupabase}
+                  />
                   {!isLiveSupabase && (
                     <Button
                       type="button"
@@ -867,11 +1038,31 @@ export function AcademicsPage() {
                 </div>
                 {mentorVerifyMsg && <span className="text-[11px] text-primary">{mentorVerifyMsg}</span>}
               </div>
+              {isLiveSupabase && (
+                <div className="sm:col-span-2">
+                  <Label className="text-xs">Registration Remarks (Optional)</Label>
+                  <Input
+                    value={newSemRemarks}
+                    onChange={(e) => setNewSemRemarks(e.target.value)}
+                    placeholder="e.g. Regular Semester 5 registration subjects"
+                    className="mt-1 h-9 text-xs"
+                  />
+                </div>
+              )}
             </div>
 
-            {!isLiveSupabase && (
             <div className="space-y-2.5">
-              <Label className="text-xs">Subjects</Label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label className="text-xs">Semester Subjects (Submitted for Mentor Approval)</Label>
+                {catalogLoading && (
+                  <span className="text-[11px] text-muted-foreground">Loading catalog subjects...</span>
+                )}
+              </div>
+              {catalogNotice && (
+                <div className="rounded-lg border border-border/80 bg-muted/35 px-3 py-2 text-[11px] text-muted-foreground">
+                  {catalogNotice}
+                </div>
+              )}
               {newSubjects.map((row, idx) => (
                 <div key={idx} className="grid grid-cols-12 gap-2">
                   <Input
@@ -899,7 +1090,7 @@ export function AcademicsPage() {
                   <Input
                     type="number"
                     min={0}
-                    max={6}
+                    max={10}
                     value={row.credits}
                     onChange={(e) =>
                       setNewSubjects((prev) =>
@@ -911,17 +1102,24 @@ export function AcademicsPage() {
                   />
                   <select
                     value={row.internal}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const internalVal = e.target.value as "yes" | "no";
                       setNewSubjects((prev) =>
                         prev.map((r, i) =>
-                          i === idx ? { ...r, internal: e.target.value as "yes" | "no" } : r
+                          i === idx
+                            ? {
+                                ...r,
+                                internal: internalVal,
+                                subjectType: internalVal === "no" ? "Lab" : "Theory",
+                              }
+                            : r
                         )
-                      )
-                    }
+                      );
+                    }}
                     className="col-span-2 h-8 rounded-md border border-input bg-background px-1.5 text-xs"
                   >
                     <option value="yes">Internal</option>
-                    <option value="no">Credit</option>
+                    <option value="no">Lab / Non-Int</option>
                   </select>
                   <Button
                     type="button"
@@ -929,7 +1127,7 @@ export function AcademicsPage() {
                     size="icon"
                     className="col-span-1 h-8 w-8 text-muted-foreground hover:text-destructive"
                     disabled={newSubjects.length === 1}
-                    onClick={() => setNewSubjects((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() => setNewSubjects((prev) => prev.filter((_, i) => idx !== i))}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
@@ -943,7 +1141,7 @@ export function AcademicsPage() {
                 onClick={() =>
                   setNewSubjects((prev) => [
                     ...prev,
-                    { name: "", code: "", credits: "3", internal: "yes" },
+                    { name: "", code: "", credits: "3", subjectType: "Theory", internal: "yes" },
                   ])
                 }
               >
@@ -951,43 +1149,53 @@ export function AcademicsPage() {
                 Add Subject Row
               </Button>
             </div>
-            )}
           </form>
         </Dialog>
 
         {/* Confirm Delete Semester Dialog */}
         <Dialog
           open={Boolean(deleteSemTarget)}
-          onOpenChange={(o) => !o && setDeleteSemTarget(null)}
+          onOpenChange={(o) => !o && !actionBusy && setDeleteSemTarget(null)}
           title={`Delete Semester ${deleteSemTarget?.semesterNumber}?`}
-          description="Only unstarted semesters prior to CAT 1 / SGI can be removed."
+          description="Only unstarted semester registrations prior to subject approval can be deleted."
           footer={
             <>
-              <Button type="button" variant="outline" size="sm" onClick={() => setDeleteSemTarget(null)}>Cancel</Button>
-              <Button type="button" variant="destructive" size="sm" onClick={handleDeleteSemesterConfirm}>Yes, Delete</Button>
+              <Button type="button" variant="outline" size="sm" disabled={actionBusy} onClick={() => setDeleteSemTarget(null)}>Cancel</Button>
+              <Button type="button" variant="destructive" size="sm" disabled={actionBusy} onClick={() => void handleDeleteSemesterConfirm()}>
+                {actionBusy ? "Deleting..." : "Yes, Delete"}
+              </Button>
             </>
           }
         >
           <p className="text-xs text-muted-foreground">
-            Confirm deleting Semester {deleteSemTarget?.semesterNumber} from local preview.
+            Confirm deleting Semester {deleteSemTarget?.semesterNumber} registration
+            {isLiveSupabase ? " from your active workspace" : " from local preview"}.
           </p>
         </Dialog>
 
         {/* Confirm Delete Pending Approval Dialog */}
         <Dialog
           open={Boolean(deleteApprovalTarget)}
-          onOpenChange={(o) => !o && setDeleteApprovalTarget(null)}
-          title="Delete Pending Approval?"
-          description="Only pending approval requests can be withdrawn."
+          onOpenChange={(o) => !o && !actionBusy && setDeleteApprovalTarget(null)}
+          title="Withdraw Pending Approval?"
+          description="Only pending approval requests can be withdrawn and returned for editing."
           footer={
             <>
-              <Button type="button" variant="outline" size="sm" onClick={() => setDeleteApprovalTarget(null)}>Cancel</Button>
-              <Button type="button" variant="destructive" size="sm" onClick={handleDeletePendingApproval}>Delete Request</Button>
+              <Button type="button" variant="outline" size="sm" disabled={actionBusy} onClick={() => setDeleteApprovalTarget(null)}>Cancel</Button>
+              <Button type="button" variant="destructive" size="sm" disabled={actionBusy} onClick={() => void handleDeletePendingApproval()}>
+                {actionBusy ? "Withdrawing..." : "Withdraw Request"}
+              </Button>
             </>
           }
         >
           <p className="text-xs text-muted-foreground">
-            Withdraw <strong className="text-foreground">{deleteApprovalTarget?.id}</strong> ({deleteApprovalTarget?.type})?
+            Withdraw{" "}
+            <strong className="text-foreground">
+              {deleteApprovalTarget?.id && deleteApprovalTarget.id.length > 12
+                ? deleteApprovalTarget.id.slice(0, 8).toUpperCase()
+                : deleteApprovalTarget?.id}
+            </strong>{" "}
+            ({deleteApprovalTarget?.type})?
           </p>
         </Dialog>
 

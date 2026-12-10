@@ -24,6 +24,8 @@ import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
+  connectLiveCodingProfile,
+  disconnectLiveCodingProfile,
   fetchLiveStudentCodingBundle,
   resolveLiveAttachmentSignedUrl,
   submitLiveCodingManualClaim,
@@ -89,6 +91,22 @@ export function AchievementsCodingPage() {
 
   const [liveEvidenceFile, setLiveEvidenceFile] = React.useState<File | null>(null);
   const [liveSubmittingClaim, setLiveSubmittingClaim] = React.useState(false);
+  const [liveDraftUrls, setLiveDraftUrls] = React.useState<Record<CodingPlatform, string>>({
+    LeetCode: "",
+    HackerRank: "",
+    GitHub: "",
+  });
+  const [livePlatformBusy, setLivePlatformBusy] = React.useState<CodingPlatform | null>(null);
+
+  React.useEffect(() => {
+    if (!isLiveStudent || !liveCodingBundle) return;
+    const recs = liveCodingBundle.records;
+    setLiveDraftUrls({
+      LeetCode: recs.find((r) => r.platform === "LeetCode")?.profileUrl ?? "",
+      HackerRank: recs.find((r) => r.platform === "HackerRank")?.profileUrl ?? "",
+      GitHub: recs.find((r) => r.platform === "GitHub")?.profileUrl ?? "",
+    });
+  }, [isLiveStudent, liveCodingBundle]);
 
   const profile = React.useMemo(
     () => (isLiveMode ? null : getResolvedStudentProfile()),
@@ -449,6 +467,53 @@ export function AchievementsCodingPage() {
       }
     };
 
+    const handleLiveConnect = async (platform: CodingPlatform) => {
+      if (livePlatformBusy) return;
+      setPlatformErrors((prev) => ({ ...prev, [platform]: "" }));
+      setGlobalError("");
+      setGlobalFeedback("");
+      setLivePlatformBusy(platform);
+      try {
+        const res = await connectLiveCodingProfile(platform, liveDraftUrls[platform] ?? "");
+        await reloadLiveCoding();
+        setGlobalFeedback(
+          res.synced
+            ? `${platform} (@${res.username}) connected and synchronized.`
+            : `${platform} (@${res.username}) connected in database. (${res.syncError ?? "Live sync pending"})`
+        );
+      } catch (err) {
+        setPlatformErrors((prev) => ({
+          ...prev,
+          [platform]:
+            err instanceof Error ? err.message : `Unable to connect ${platform} profile URL.`,
+        }));
+      } finally {
+        setLivePlatformBusy(null);
+      }
+    };
+
+    const handleLiveDisconnect = async (platform: CodingPlatform) => {
+      if (livePlatformBusy) return;
+      setPlatformErrors((prev) => ({ ...prev, [platform]: "" }));
+      setGlobalError("");
+      setGlobalFeedback("");
+      setLivePlatformBusy(platform);
+      try {
+        await disconnectLiveCodingProfile(platform);
+        setLiveDraftUrls((prev) => ({ ...prev, [platform]: "" }));
+        await reloadLiveCoding();
+        setGlobalFeedback(`${platform} profile disconnected.`);
+      } catch (err) {
+        setPlatformErrors((prev) => ({
+          ...prev,
+          [platform]:
+            err instanceof Error ? err.message : `Unable to disconnect ${platform} profile.`,
+        }));
+      } finally {
+        setLivePlatformBusy(null);
+      }
+    };
+
     const openLiveClaimEvidence = async (claimId: string, name: string, path: string) => {
       try {
         const signed = await resolveLiveAttachmentSignedUrl(path, "sgi-attachments");
@@ -484,9 +549,9 @@ export function AchievementsCodingPage() {
                 <span>Live Supabase Coding Snapshots · {studentRollNo}</span>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                Refresh reads via the server-side sync-coding-profiles Edge Function. Note: new
-                coding_profiles URL linking is read-only client-side and managed through LEAP/Admin
-                provisioning.
+                Connect your public LeetCode, HackerRank, and GitHub profile URLs below. Refreshes
+                sync via the server-side sync-coding-profiles Edge Function; Coding Profiles remain
+                independent and never auto-alter SGI scores.
               </p>
             </div>
             <Button
@@ -528,7 +593,7 @@ export function AchievementsCodingPage() {
               subtext={
                 liveLc?.profileUrl
                   ? `${liveLc.leetcode?.easySolved ?? 0} Easy · ${liveLc.leetcode?.mediumSolved ?? 0} Med · ${liveLc.leetcode?.hardSolved ?? 0} Hard`
-                  : "Linked through Admin/LEAP provisioning"
+                  : "Connect LeetCode URL below"
               }
               badgeText={liveLc?.syncStatus ?? "Not Connected"}
               badgeTone={liveLc?.syncStatus === "Synced" ? "positive" : "neutral"}
@@ -548,7 +613,7 @@ export function AchievementsCodingPage() {
                 liveHr?.profileUrl
                   ? liveHr.hackerrank?.badges?.map((b) => b.name).slice(0, 3).join(" · ") ||
                     "Use manual claim below if restricted"
-                  : "Linked through Admin/LEAP provisioning"
+                  : "Connect HackerRank URL below"
               }
               badgeText={liveHr?.syncStatus ?? "Not Connected"}
               badgeTone={liveHr?.syncStatus === "Synced" ? "positive" : "neutral"}
@@ -567,7 +632,7 @@ export function AchievementsCodingPage() {
               subtext={
                 liveGh?.profileUrl
                   ? `${liveGh.github?.totalStars ?? 0} Stars`
-                  : "Linked through Admin/LEAP provisioning"
+                  : "Connect GitHub URL below"
               }
               badgeText={liveGh?.syncStatus ?? "Not Connected"}
               badgeTone={liveGh?.syncStatus === "Synced" ? "positive" : "neutral"}
@@ -579,14 +644,20 @@ export function AchievementsCodingPage() {
             {liveRecords.map((rec) => (
               <PlatformDetailCard
                 key={rec.platform}
-                record={rec}
-                editable={false}
+                record={
+                  livePlatformBusy === rec.platform
+                    ? { ...rec, syncStatus: "Syncing" }
+                    : rec
+                }
+                editable={true}
                 nowMs={nowMs}
-                draftUrl={rec.profileUrl ?? ""}
-                onDraftUrlChange={() => undefined}
-                onConnect={() => undefined}
+                draftUrl={liveDraftUrls[rec.platform] ?? ""}
+                onDraftUrlChange={(next) =>
+                  setLiveDraftUrls((prev) => ({ ...prev, [rec.platform]: next }))
+                }
+                onConnect={() => void handleLiveConnect(rec.platform)}
                 onRefresh={() => void handleLiveRefresh(rec.platform)}
-                onDisconnect={() => undefined}
+                onDisconnect={() => void handleLiveDisconnect(rec.platform)}
                 onSubmitManualClaim={openManualClaimForPlatform}
                 connectionError={platformErrors[rec.platform]}
               />

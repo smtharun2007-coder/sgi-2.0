@@ -333,6 +333,19 @@ export function SemesterDetailPage() {
   >([]);
   const [regConfirm, setRegConfirm] = React.useState("");
   const [editSubsOpen, setEditSubsOpen] = React.useState(false);
+  const [regAy, setRegAy] = React.useState("2026-2027");
+  const [regRemarks, setRegRemarks] = React.useState("");
+  const [regSubjectsDraft, setRegSubjectsDraft] = React.useState<
+    Array<{
+      code: string;
+      name: string;
+      credits: string;
+      subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
+      internal: "yes" | "no";
+    }>
+  >([{ code: "", name: "", credits: "3", subjectType: "Theory", internal: "yes" }]);
+  const [regCatalogMsg, setRegCatalogMsg] = React.useState("");
+  const [regCatalogLoading, setRegCatalogLoading] = React.useState(false);
 
   // Sequential semester step progression & Mentor-approval gating flags
   const [cat1Saved, setCat1Saved] = React.useState(false);
@@ -561,6 +574,77 @@ export function SemesterDetailPage() {
       setCatDrafts(initialCatDrafts);
     }
   }, [semester, isLiveSupabase, liveBundle]);
+
+  React.useEffect(() => {
+    if (!isLiveSupabase) return;
+    const needsRegistrationSubjects =
+      !liveBundle ||
+      !liveBundle.exists ||
+      liveBundle.workflowStatus === "REJECTED" ||
+      (liveBundle.registrationApproved && liveBundle.subjects.length === 0);
+    if (!needsRegistrationSubjects) return;
+
+    let cancelled = false;
+    setRegCatalogLoading(true);
+    setRegCatalogMsg("");
+    if (liveBundle?.academicYearLabel) {
+      setRegAy(liveBundle.academicYearLabel);
+    }
+    supabaseSemesterWorkflowApi
+      .fetchCatalogSubjectsForStudent({
+        department: session?.department,
+        batchNo: session?.batch,
+        semesterNo: semesterNumber,
+      })
+      .then((catalog) => {
+        if (cancelled) return;
+        if (catalog.length > 0) {
+          setRegSubjectsDraft(
+            catalog.map((c) => ({
+              code: c.code,
+              name: c.fullName,
+              credits: String(c.credits),
+              subjectType: c.subjectType,
+              internal: c.isInternal ? "yes" : "no",
+            }))
+          );
+          setRegCatalogMsg(
+            `Loaded ${catalog.length} institutional curriculum subject(s) for Semester ${semesterNumber}. Review or add subjects below before submitting.`
+          );
+        } else {
+          setRegSubjectsDraft([
+            { code: "", name: "", credits: "3", subjectType: "Theory", internal: "yes" },
+          ]);
+          setRegCatalogMsg(
+            `No pre-configured curriculum subjects matched Semester ${semesterNumber}. Enter your subjects below to submit with your registration.`
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRegSubjectsDraft([
+            { code: "", name: "", credits: "3", subjectType: "Theory", internal: "yes" },
+          ]);
+          setRegCatalogMsg("Enter your Semester subjects below before submitting for Mentor approval.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRegCatalogLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isLiveSupabase,
+    liveBundle?.exists,
+    liveBundle?.workflowStatus,
+    liveBundle?.registrationApproved,
+    liveBundle?.subjects.length,
+    liveBundle?.academicYearLabel,
+    semesterNumber,
+    session?.department,
+    session?.batch,
+  ]);
 
   const showToast = (msg: string) => {
     setWorkflowToast(msg);
@@ -794,13 +878,95 @@ export function SemesterDetailPage() {
   const handleRegisterSemester = async () => {
     if (!isLiveSupabase || submittingStep) return;
     setUploadError("");
+    const nonEmptyRows = regSubjectsDraft.filter((r) => r.code.trim() || r.name.trim());
+    if (nonEmptyRows.length === 0) {
+      setUploadError(
+        "Add at least one semester subject (Code & Name) before submitting registration for Mentor approval."
+      );
+      return;
+    }
+    const seenCodes = new Set<string>();
+    const preparedSubjects: Array<{
+      code: string;
+      fullName: string;
+      shortName: string;
+      subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
+      credits: number;
+      isInternal: boolean;
+    }> = [];
+    for (const row of nonEmptyRows) {
+      const code = row.code.trim().toUpperCase();
+      const fullName = row.name.trim();
+      const credits = Number.parseInt(row.credits, 10);
+      if (!code || !fullName) {
+        setUploadError("Every subject row must include both Subject Code and Subject Name.");
+        return;
+      }
+      if (seenCodes.has(code)) {
+        setUploadError(`Duplicate subject code "${code}" found. Keep each subject code unique.`);
+        return;
+      }
+      if (!Number.isFinite(credits) || credits < 0 || credits > 10) {
+        setUploadError(`Credits for ${code} must be between 0 and 10.`);
+        return;
+      }
+      seenCodes.add(code);
+      preparedSubjects.push({
+        code,
+        fullName,
+        shortName: fullName.slice(0, 16),
+        subjectType: row.subjectType,
+        credits,
+        isInternal: row.internal === "yes",
+      });
+    }
+
     setSubmittingStep("REGISTER");
     try {
-      await supabaseSemesterWorkflowApi.registerSemester(semesterNumber);
+      await supabaseSemesterWorkflowApi.registerSemester(
+        semesterNumber,
+        regAy.trim() || undefined,
+        regRemarks.trim() || undefined,
+        preparedSubjects
+      );
+      setRegRemarks("");
       await reload();
-      showToast(`Semester ${semesterNumber} registration submitted for Mentor approval.`);
+      showToast(
+        `Semester ${semesterNumber} registration (${preparedSubjects.length} subject(s)) submitted for Mentor approval.`
+      );
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Failed to register semester.");
+    } finally {
+      setSubmittingStep(null);
+    }
+  };
+
+  const handleWithdrawPendingRequest = async (
+    stepType:
+      | "SEMESTER_REGISTRATION"
+      | "CREDIT_SUBJECTS"
+      | "VERIFICATION"
+      | "FINAL_CA_GRADES"
+      | "SGI_CALCULATION"
+  ) => {
+    if (!isLiveSupabase || !liveBundle || submittingStep) return;
+    const pendingReq = liveBundle.requests.find(
+      (r) => r.approvalType === stepType && r.status === "PENDING"
+    );
+    if (!pendingReq) {
+      setUploadError(`No pending ${stepType.replace(/_/g, " ")} approval request found to withdraw.`);
+      return;
+    }
+    setUploadError("");
+    setSubmittingStep(`WITHDRAW_${stepType}`);
+    try {
+      await supabaseSemesterWorkflowApi.withdrawApproval(pendingReq.id, "Withdrawn by student");
+      await reload();
+      showToast(`${stepType.replace(/_/g, " ")} approval request withdrawn.`);
+    } catch (err) {
+      setUploadError(
+        err instanceof Error ? err.message : "Failed to withdraw pending approval request."
+      );
     } finally {
       setSubmittingStep(null);
     }
@@ -1637,35 +1803,233 @@ export function SemesterDetailPage() {
               </div>
             )}
 
-            {isLiveSupabase && liveBundle && (!liveBundle.exists || !liveBundle.registrationApproved) ? (
+            {isLiveSupabase &&
+            liveBundle &&
+            (!liveBundle.exists ||
+              !liveBundle.registrationApproved ||
+              subjectsState.length === 0) ? (
               <Card>
-                <CardContent className="flex flex-col items-start justify-between gap-3 p-5 sm:flex-row sm:items-center">
-                  <div className="space-y-1 text-xs">
-                    <div className="text-sm font-bold text-foreground">
-                      {!liveBundle.exists
-                        ? `Semester ${semester.semesterNumber} Not Yet Registered`
-                        : liveBundle.workflowStatus === "PENDING_REGISTRATION_APPROVAL"
-                          ? `Semester ${semester.semesterNumber} Registration Pending Mentor Approval`
-                          : `Semester ${semester.semesterNumber} Registration Rejected`}
+                <CardContent className="space-y-4 p-5">
+                  <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+                    <div className="space-y-1 text-xs">
+                      <div className="text-sm font-bold text-foreground">
+                        {!liveBundle.exists
+                          ? `Semester ${semester.semesterNumber} Not Yet Registered`
+                          : liveBundle.workflowStatus === "PENDING_REGISTRATION_APPROVAL"
+                            ? `Semester ${semester.semesterNumber} Registration Pending Mentor Approval`
+                            : liveBundle.registrationApproved && subjectsState.length === 0
+                              ? `Semester ${semester.semesterNumber} Requires Subjects Before Continuing`
+                              : `Semester ${semester.semesterNumber} Registration Returned / Withdrawn`}
+                      </div>
+                      <p className="text-muted-foreground">
+                        {liveBundle.workflowStatus === "PENDING_REGISTRATION_APPROVAL"
+                          ? "Your semester registration and subject list are awaiting Mentor approval. You can withdraw this request below if you need to edit subjects."
+                          : liveBundle.registrationApproved && subjectsState.length === 0
+                            ? "This semester registration was activated with 0 subject records. Add your Semester subjects below and resubmit for Mentor approval to unlock CAT 1–3."
+                            : (liveBundle.registrationRejectedReason ??
+                              "Review or add your Semester subjects below and submit registration to unlock Step 02 (CAT 1 Marks) after Mentor approval.")}
+                      </p>
                     </div>
-                    <p className="text-muted-foreground">
-                      {liveBundle.registrationRejectedReason ??
-                        "Register this semester to request subject allocation and unlock Step 02 (CAT 1 Marks) after Mentor approval."}
-                    </p>
+                    {liveBundle.workflowStatus === "PENDING_REGISTRATION_APPROVAL" && (
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        disabled={Boolean(submittingStep)}
+                        onClick={() => void handleWithdrawPendingRequest("SEMESTER_REGISTRATION")}
+                        className="shrink-0 gap-1.5 text-xs"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {submittingStep === "WITHDRAW_SEMESTER_REGISTRATION"
+                          ? "Withdrawing..."
+                          : "Withdraw Registration"}
+                      </Button>
+                    )}
                   </div>
-                  {(!liveBundle.exists || liveBundle.workflowStatus === "REJECTED") && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={submittingStep === "REGISTER"}
-                      onClick={handleRegisterSemester}
-                    >
-                      {submittingStep === "REGISTER"
-                        ? "Submitting..."
-                        : liveBundle.workflowStatus === "REJECTED"
-                          ? "Resubmit Registration"
-                          : `Register Semester ${semester.semesterNumber}`}
-                    </Button>
+
+                  {liveBundle.workflowStatus === "PENDING_REGISTRATION_APPROVAL" ? (
+                    (() => {
+                      const pendingReg = liveBundle.requests.find(
+                        (r) => r.approvalType === "SEMESTER_REGISTRATION" && r.status === "PENDING"
+                      );
+                      const submittedSubs = Array.isArray(pendingReg?.payload?.subjects)
+                        ? (pendingReg.payload.subjects as Array<Record<string, unknown>>)
+                        : [];
+                      return submittedSubs.length > 0 ? (
+                        <div className="rounded-xl border border-border/80 bg-muted/20 p-3 text-xs">
+                          <div className="mb-2 font-semibold text-foreground">
+                            Submitted Subjects Awaiting Mentor Approval ({submittedSubs.length})
+                          </div>
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            {submittedSubs.map((s, idx) => (
+                              <div
+                                key={`${String(s.code ?? idx)}-${idx}`}
+                                className="flex items-center justify-between rounded-lg border border-border/70 bg-background/70 px-2.5 py-1.5 font-mono text-[11px]"
+                              >
+                                <span className="truncate">
+                                  <strong>{String(s.code ?? "")}</strong> ·{" "}
+                                  {String(s.full_name ?? s.name ?? "")}
+                                </span>
+                                <span className="ml-2 shrink-0 text-muted-foreground">
+                                  {String(s.credits ?? 0)} cr ·{" "}
+                                  {s.is_internal === false ? "Non-Int" : "Internal"}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null;
+                    })()
+                  ) : (
+                    <div className="space-y-3 border-t border-border/70 pt-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                          <Label className="text-xs">Academic Year</Label>
+                          <Input
+                            value={regAy}
+                            onChange={(e) => setRegAy(e.target.value)}
+                            placeholder="2026-2027"
+                            className="mt-1 h-8 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Registration Remarks (Optional)</Label>
+                          <Input
+                            value={regRemarks}
+                            onChange={(e) => setRegRemarks(e.target.value)}
+                            placeholder="e.g. Core & lab subjects for Semester"
+                            className="mt-1 h-8 text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Label className="text-xs">
+                            Semester {semester.semesterNumber} Subjects *
+                          </Label>
+                          {regCatalogLoading && (
+                            <span className="text-[11px] text-muted-foreground">
+                              Checking curriculum catalog...
+                            </span>
+                          )}
+                        </div>
+                        {regCatalogMsg && (
+                          <div className="rounded-lg border border-border/80 bg-muted/30 px-3 py-2 text-[11px] text-muted-foreground">
+                            {regCatalogMsg}
+                          </div>
+                        )}
+                        {regSubjectsDraft.map((row, idx) => (
+                          <div key={idx} className="grid grid-cols-12 gap-2">
+                            <Input
+                              placeholder="Subject Name"
+                              value={row.name}
+                              onChange={(e) =>
+                                setRegSubjectsDraft((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r))
+                                )
+                              }
+                              className="col-span-5 h-8 text-xs"
+                            />
+                            <Input
+                              placeholder="Code"
+                              value={row.code}
+                              onChange={(e) =>
+                                setRegSubjectsDraft((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, code: e.target.value } : r))
+                                )
+                              }
+                              className="col-span-2 h-8 font-mono text-xs"
+                            />
+                            <Input
+                              type="number"
+                              min={0}
+                              max={10}
+                              value={row.credits}
+                              onChange={(e) =>
+                                setRegSubjectsDraft((prev) =>
+                                  prev.map((r, i) =>
+                                    i === idx ? { ...r, credits: e.target.value } : r
+                                  )
+                                )
+                              }
+                              className="col-span-2 h-8 text-xs"
+                            />
+                            <select
+                              aria-label={`Type for subject ${idx + 1}`}
+                              value={row.internal}
+                              onChange={(e) => {
+                                const internalVal = e.target.value as "yes" | "no";
+                                setRegSubjectsDraft((prev) =>
+                                  prev.map((r, i) =>
+                                    i === idx
+                                      ? {
+                                          ...r,
+                                          internal: internalVal,
+                                          subjectType: internalVal === "no" ? "Lab" : "Theory",
+                                        }
+                                      : r
+                                  )
+                                );
+                              }}
+                              className="col-span-2 h-8 rounded-md border border-input bg-background px-1.5 text-xs"
+                            >
+                              <option value="yes">Internal</option>
+                              <option value="no">Lab / Non-Int</option>
+                            </select>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`Remove subject row ${idx + 1}`}
+                              className="col-span-1 h-8 w-8 text-muted-foreground hover:text-destructive"
+                              disabled={regSubjectsDraft.length === 1}
+                              onClick={() =>
+                                setRegSubjectsDraft((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        ))}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 gap-1 text-xs"
+                            onClick={() =>
+                              setRegSubjectsDraft((prev) => [
+                                ...prev,
+                                {
+                                  code: "",
+                                  name: "",
+                                  credits: "3",
+                                  subjectType: "Theory",
+                                  internal: "yes",
+                                },
+                              ])
+                            }
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Add Subject Row
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={Boolean(submittingStep)}
+                            onClick={() => void handleRegisterSemester()}
+                          >
+                            {submittingStep === "REGISTER"
+                              ? "Submitting..."
+                              : liveBundle.workflowStatus === "REJECTED" ||
+                                  (liveBundle.registrationApproved && subjectsState.length === 0)
+                                ? "Resubmit Registration & Subjects"
+                                : `Submit Semester ${semester.semesterNumber} Registration`}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
                   )}
                 </CardContent>
               </Card>
@@ -2053,8 +2417,25 @@ export function SemesterDetailPage() {
                   </div>
                 ) : creditsSubmitted && !isReadOnly ? (
                   <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-300">
-                    <div className="font-semibold">
-                      Pending Mentor Approval — Verification remains locked until Credit Subjects changes are reviewed.
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        Pending Mentor Approval — Verification remains locked until Credit Subjects changes are reviewed.
+                      </span>
+                      {isLiveSupabase && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="destructive"
+                          className="h-7 gap-1 text-xs"
+                          disabled={Boolean(submittingStep)}
+                          onClick={() => void handleWithdrawPendingRequest("CREDIT_SUBJECTS")}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          {submittingStep === "WITHDRAW_CREDIT_SUBJECTS"
+                            ? "Withdrawing..."
+                            : "Withdraw Request"}
+                        </Button>
+                      )}
                     </div>
                     {allowMockPreview && !isLiveSupabase && (
                       <div className="flex flex-wrap gap-2">
@@ -2163,8 +2544,25 @@ export function SemesterDetailPage() {
                   </div>
                 ) : verificationSubmitted && !isReadOnly ? (
                   <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-300">
-                    <div className="font-semibold">
-                      Pending Mentor Approval — Final CA remains locked until Mentor approves the Verification snapshot.
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        Pending Mentor Approval — Final CA remains locked until Mentor approves the Verification snapshot.
+                      </span>
+                      {isLiveSupabase && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="destructive"
+                          className="h-7 gap-1 text-xs"
+                          disabled={Boolean(submittingStep)}
+                          onClick={() => void handleWithdrawPendingRequest("VERIFICATION")}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          {submittingStep === "WITHDRAW_VERIFICATION"
+                            ? "Withdrawing..."
+                            : "Withdraw Request"}
+                        </Button>
+                      )}
                     </div>
                     {allowMockPreview && !isLiveSupabase && (
                       <div className="flex flex-wrap gap-2">
@@ -2615,8 +3013,25 @@ export function SemesterDetailPage() {
                   </div>
                 ) : caSubmitted && !isReadOnly ? (
                   <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-300">
-                    <div className="font-semibold">
-                      Pending Mentor Approval — Calculate SGI remains locked until Final CA Marks &amp; Grades are approved.
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        Pending Mentor Approval — Calculate SGI remains locked until Final CA Marks &amp; Grades are approved.
+                      </span>
+                      {isLiveSupabase && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="destructive"
+                          className="h-7 gap-1 text-xs"
+                          disabled={Boolean(submittingStep)}
+                          onClick={() => void handleWithdrawPendingRequest("FINAL_CA_GRADES")}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          {submittingStep === "WITHDRAW_FINAL_CA_GRADES"
+                            ? "Withdrawing..."
+                            : "Withdraw Request"}
+                        </Button>
+                      )}
                     </div>
                     {allowMockPreview && !isLiveSupabase && (
                       <div className="flex flex-wrap gap-2">
@@ -2861,8 +3276,25 @@ export function SemesterDetailPage() {
                     </div>
                   ) : sgiSubmitted && !isReadOnly ? (
                     <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-300">
-                      <div className="font-semibold">
-                        Projects &amp; SGI Submission Pending Mentor Approval — Student-submitted project contributions are held in pending review until your Mentor approves or rejects them.
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold">
+                          Projects &amp; SGI Submission Pending Mentor Approval — Student-submitted project contributions are held in pending review until your Mentor approves or rejects them.
+                        </span>
+                        {isLiveSupabase && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            className="h-7 gap-1 text-xs"
+                            disabled={Boolean(submittingStep)}
+                            onClick={() => void handleWithdrawPendingRequest("SGI_CALCULATION")}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            {submittingStep === "WITHDRAW_SGI_CALCULATION"
+                              ? "Withdrawing..."
+                              : "Withdraw Request"}
+                          </Button>
+                        )}
                       </div>
                       {allowMockPreview && !isLiveSupabase && (
                         <div className="flex flex-wrap gap-2">

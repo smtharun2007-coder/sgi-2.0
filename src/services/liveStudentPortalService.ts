@@ -1,4 +1,5 @@
 import { getSupabaseClient } from "@/lib/supabase";
+import { validateAndParseCodingProfileUrl } from "@/domain/codingProfileRules";
 import { computeStudentSapSemesterSummary } from "@/domain/sapRules";
 import {
   getSgiGradeLabel,
@@ -249,8 +250,8 @@ export async function fetchLiveStudentAcademicsOverview(
       status,
       startDate: "",
       endDate: "",
-      gpa: resolvedState?.isCurrentVerified ? asNumOrNull(acad?.gpa) : asNumOrNull(acad?.gpa),
-      cgpa: resolvedState?.isCurrentVerified ? asNumOrNull(acad?.cgpa) : asNumOrNull(acad?.cgpa),
+      gpa: resolvedState?.kind === "INVALIDATED" ? null : asNumOrNull(acad?.gpa),
+      cgpa: resolvedState?.kind === "INVALIDATED" ? null : asNumOrNull(acad?.cgpa),
       sgiScore: resolvedState?.isCurrentVerified ? resolvedState.verifiedSgi : null,
       attendancePct: asNumOrNull(acad?.attendance_pct),
       earnedCredits,
@@ -334,11 +335,14 @@ export async function fetchLiveStudentAcademicsOverview(
     const mappedStatus: ApprovalItem["status"] =
       rawStatus === "APPROVED"
         ? "approved"
-        : rawStatus === "REJECTED" || rawStatus === "WITHDRAWN"
-          ? "rejected"
-          : "pending";
+        : rawStatus === "WITHDRAWN"
+          ? "withdrawn"
+          : rawStatus === "REJECTED"
+            ? "rejected"
+            : "pending";
     return {
-      id: String(r.id).slice(0, 8).toUpperCase(),
+      id: String(r.id),
+      workflowId: r.workflow_id ? String(r.workflow_id) : undefined,
       type: String(r.approval_type ?? "WORKFLOW").replace(/_/g, " "),
       semester: Number(r.semester_no ?? 1),
       submittedAt: r.created_at ? new Date(String(r.created_at)).toLocaleDateString() : "",
@@ -946,6 +950,56 @@ export async function triggerLiveCodingProfileSync(platform?: "LeetCode" | "Hack
   }
   if (data && typeof data === "object" && "error" in data && (data as { error?: string }).error) {
     throw new Error(String((data as { error: string }).error));
+  }
+}
+
+export async function connectLiveCodingProfile(
+  platform: "LeetCode" | "HackerRank" | "GitHub",
+  rawUrl: string
+): Promise<{
+  username: string;
+  canonicalUrl: string;
+  synced: boolean;
+  syncError?: string;
+}> {
+  const client = requireLiveClient();
+  const parsed = validateAndParseCodingProfileUrl(rawUrl, platform);
+  const { error } = await client.rpc("connect_student_coding_profile", {
+    p_platform: platform,
+    p_profile_url: parsed.canonicalUrl,
+  });
+  if (error) {
+    throw new Error(error.message || `Unable to connect ${platform} profile.`);
+  }
+  try {
+    await triggerLiveCodingProfileSync(platform);
+    return {
+      username: parsed.username,
+      canonicalUrl: parsed.canonicalUrl,
+      synced: true,
+    };
+  } catch (err) {
+    return {
+      username: parsed.username,
+      canonicalUrl: parsed.canonicalUrl,
+      synced: false,
+      syncError:
+        err instanceof Error
+          ? err.message
+          : "URL saved; live statistics sync will retry automatically.",
+    };
+  }
+}
+
+export async function disconnectLiveCodingProfile(
+  platform: "LeetCode" | "HackerRank" | "GitHub"
+): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("disconnect_student_coding_profile", {
+    p_platform: platform,
+  });
+  if (error) {
+    throw new Error(error.message || `Unable to disconnect ${platform} profile.`);
   }
 }
 

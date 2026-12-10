@@ -134,9 +134,10 @@ export interface ApprovalItem {
   type: string;
   semester: number;
   submittedAt: string;
-  status: "approved" | "pending" | "rejected";
+  status: "approved" | "pending" | "rejected" | "withdrawn";
   reviewer: string;
   remarks?: string;
+  workflowId?: string;
 }
 
 export interface UpcomingMilestone {
