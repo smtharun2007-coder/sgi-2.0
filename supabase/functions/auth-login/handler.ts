@@ -60,16 +60,6 @@ export interface AuthBrokerAdminClient {
     fn: string,
     params?: Record<string, unknown>
   ) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>;
-  from: (table: string) => {
-    select: (columns: string) => {
-      eq: (col: string, val: unknown) => {
-        maybeSingle: () => Promise<{
-          data: BrokerProfileRecord | null;
-          error: { message?: string; code?: string } | null;
-        }>;
-      };
-    };
-  };
   auth: {
     admin: {
       signOut: (
@@ -123,9 +113,6 @@ export interface HandleAuthLoginDeps {
   onChallengeUnconfigured?: () => void;
   applyTimingJitter?: () => Promise<void>;
 }
-
-const SANITIZED_PROFILE_SELECT =
-  "id,role,identifier,roll_no,reg_no,mentor_code,name,phone,department,year_label,section,batch_no,current_semester,assigned_mentor_id,assigned_mentor_code,account_status,avatar_url,profile_completed";
 
 export function parseAllowedOrigins(raw: string | undefined): Set<string> {
   const result = new Set<string>();
@@ -279,6 +266,76 @@ function brokerJson(
       ...(extraHeaders ?? {}),
     },
   });
+}
+
+function isOptionalNullableString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function isOptionalNullableNumber(value: unknown): value is number | null | undefined {
+  return value === undefined || value === null || (typeof value === "number" && Number.isFinite(value));
+}
+
+function isOptionalNullableBoolean(value: unknown): value is boolean | null | undefined {
+  return value === undefined || value === null || typeof value === "boolean";
+}
+
+/**
+ * Runtime type guard for `BrokerProfileRecord` payloads returned by
+ * `resolve_login_profile_for_broker`. Fails closed on missing/invalid fields.
+ */
+export function isBrokerProfileRecord(value: unknown): value is BrokerProfileRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const rec = value as Record<string, unknown>;
+  return (
+    typeof rec.id === "string" &&
+    rec.id.length > 0 &&
+    typeof rec.role === "string" &&
+    typeof rec.identifier === "string" &&
+    typeof rec.name === "string" &&
+    typeof rec.department === "string" &&
+    typeof rec.account_status === "string" &&
+    isOptionalNullableString(rec.roll_no) &&
+    isOptionalNullableString(rec.reg_no) &&
+    isOptionalNullableString(rec.mentor_code) &&
+    isOptionalNullableString(rec.email) &&
+    isOptionalNullableString(rec.phone) &&
+    isOptionalNullableString(rec.year_label) &&
+    isOptionalNullableString(rec.section) &&
+    isOptionalNullableString(rec.batch_no) &&
+    isOptionalNullableNumber(rec.current_semester) &&
+    isOptionalNullableString(rec.assigned_mentor_id) &&
+    isOptionalNullableString(rec.assigned_mentor_code) &&
+    isOptionalNullableString(rec.avatar_url) &&
+    isOptionalNullableBoolean(rec.profile_completed) &&
+    isOptionalNullableString(rec.registration_status) &&
+    isOptionalNullableString(rec.registration_activation_state)
+  );
+}
+
+function parseBrokerLookupResult(
+  data: unknown
+): { valid: true; profile: BrokerProfileRecord | null } | { valid: false } {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { valid: false };
+  }
+  const rec = data as Record<string, unknown>;
+  if (
+    typeof rec.match_count !== "number" ||
+    !Number.isInteger(rec.match_count) ||
+    rec.match_count < 0
+  ) {
+    return { valid: false };
+  }
+  if (rec.match_count !== 1) {
+    return { valid: true, profile: null };
+  }
+  if (!isBrokerProfileRecord(rec.profile)) {
+    return { valid: false };
+  }
+  return { valid: true, profile: rec.profile };
 }
 
 function isRegistrationActivationCleared(profile: {
@@ -633,7 +690,8 @@ export async function handleAuthLogin(
     p_identifier: normIdentifier,
   });
 
-  if (lookupRes.error || !lookupRes.data || typeof lookupRes.data !== "object") {
+  const parsedPreLookup = !lookupRes.error ? parseBrokerLookupResult(lookupRes.data) : { valid: false as const };
+  if (lookupRes.error || !parsedPreLookup.valid) {
     await safeCompleteReservation(deps.adminClient, requestId, "CANCELLED");
     return brokerJson(
       { error: "Authentication service temporarily unavailable.", code: "AUTH_UNAVAILABLE" },
@@ -642,12 +700,7 @@ export async function handleAuthLogin(
     );
   }
 
-  const lookup = lookupRes.data as {
-    match_count?: number;
-    profile?: BrokerProfileRecord | null;
-  };
-
-  const preProfile = lookup.match_count === 1 ? lookup.profile ?? null : null;
+  const preProfile = parsedPreLookup.profile;
   const preEmail = preProfile?.email?.trim() ?? "";
   const preAuthorized =
     Boolean(preProfile) &&
@@ -713,22 +766,15 @@ export async function handleAuthLogin(
   }
 
   // Post-auth TOCTOU check: re-verify live profile state AND registration activation state
-  const freshRes = await deps.adminClient
-    .from("profiles")
-    .select(SANITIZED_PROFILE_SELECT)
-    .eq("id", authUserId)
-    .maybeSingle();
-
   const freshBrokerRes = await deps.adminClient.rpc("resolve_login_profile_for_broker", {
     p_identifier: normIdentifier,
   });
 
-  if (
-    freshRes.error ||
-    freshBrokerRes.error ||
-    !freshBrokerRes.data ||
-    typeof freshBrokerRes.data !== "object"
-  ) {
+  const parsedFreshLookup = !freshBrokerRes.error
+    ? parseBrokerLookupResult(freshBrokerRes.data)
+    : { valid: false as const };
+
+  if (freshBrokerRes.error || !parsedFreshLookup.valid) {
     await deps.adminClient.auth.admin.signOut(session.access_token, "local").catch(() => undefined);
     await safeCompleteReservation(deps.adminClient, requestId, "CANCELLED");
     return brokerJson(
@@ -738,21 +784,13 @@ export async function handleAuthLogin(
     );
   }
 
-  const freshLookup = freshBrokerRes.data as {
-    match_count?: number;
-    profile?: BrokerProfileRecord | null;
-  };
-  const freshBrokerProfile = freshLookup.match_count === 1 ? freshLookup.profile ?? null : null;
-  const freshProfile = freshRes.data;
+  const freshBrokerProfile = parsedFreshLookup.profile;
 
   if (
-    !freshProfile ||
     !freshBrokerProfile ||
-    freshProfile.id !== preProfile.id ||
     freshBrokerProfile.id !== preProfile.id ||
-    freshProfile.account_status !== "Active" ||
+    freshBrokerProfile.id !== authUserId ||
     freshBrokerProfile.account_status !== "Active" ||
-    freshProfile.role !== requestedRole ||
     freshBrokerProfile.role !== requestedRole ||
     !isRegistrationActivationCleared(freshBrokerProfile)
   ) {
@@ -776,7 +814,7 @@ export async function handleAuthLogin(
         expires_at: session.expires_at ?? null,
         token_type: session.token_type ?? "bearer",
       },
-      profile: sanitizeBrokerProfile(freshProfile),
+      profile: sanitizeBrokerProfile(freshBrokerProfile),
     },
     200,
     rawOrigin,

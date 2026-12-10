@@ -425,7 +425,11 @@ function makeBrokerHarness(options?: {
     error?: { message?: string; status?: number; name?: string } | null;
   };
   throwOnSignIn?: boolean;
-  onBeforeFreshProfileRead?: () => void;
+  onBeforeFreshProfileLookup?: () => void;
+  overrideFreshLookupResponse?: (callNo: number) => {
+    data: unknown;
+    error: { message?: string; code?: string } | null;
+  } | null;
   verifyTurnstile?: (p: { secret: string; token: string; remoteIp: string }) => Promise<{ success: boolean; infraError?: boolean }>;
   onChallengeUnconfigured?: () => void;
   allowUnverifiedIpForTest?: boolean;
@@ -456,6 +460,7 @@ function makeBrokerHarness(options?: {
   ];
 
   const signOutAdminMock = vi.fn(async () => ({ data: {}, error: null }));
+  let brokerLookupCount = 0;
   const rpcSpy = vi.fn(async (fn: string, params?: Record<string, unknown>) => {
     if (fn === "reserve_auth_login_buckets") {
       return { data: ledger.reserve(params as any), error: null };
@@ -467,6 +472,14 @@ function makeBrokerHarness(options?: {
       };
     }
     if (fn === "resolve_login_profile_for_broker") {
+      brokerLookupCount += 1;
+      if (brokerLookupCount === 2) {
+        options?.onBeforeFreshProfileLookup?.();
+      }
+      const overridden = options?.overrideFreshLookupResponse?.(brokerLookupCount);
+      if (overridden) {
+        return overridden;
+      }
       const q = String(params?.p_identifier ?? "").toLowerCase();
       const matched = profiles.filter(
         (p) =>
@@ -476,7 +489,7 @@ function makeBrokerHarness(options?: {
           (p.email ?? "").toLowerCase() === q
       );
       if (matched.length === 1) {
-        return { data: { match_count: 1, profile: matched[0] }, error: null };
+        return { data: { match_count: 1, profile: { ...matched[0] } }, error: null };
       }
       return { data: { match_count: matched.length > 1 ? 2 : 0, profile: null }, error: null };
     }
@@ -485,17 +498,6 @@ function makeBrokerHarness(options?: {
 
   const adminClient: AuthBrokerAdminClient = {
     rpc: rpcSpy,
-    from: () => ({
-      select: () => ({
-        eq: (_col: string, val: unknown) => ({
-          maybeSingle: async () => {
-            options?.onBeforeFreshProfileRead?.();
-            const row = profiles.find((p) => p.id === val) ?? null;
-            return { data: row, error: null };
-          },
-        }),
-      }),
-    }),
     auth: {
       admin: {
         signOut: signOutAdminMock,
@@ -846,7 +848,7 @@ describe("SGI 2.0 auth-login broker, rate-limiter, and Migration 0008 security",
   it("handles TOCTOU post-auth suspension by revoking ONLY the new session with local scope", async () => {
     let flipOnCheck = true;
     const h = makeBrokerHarness({
-      onBeforeFreshProfileRead: () => {
+      onBeforeFreshProfileLookup: () => {
         if (flipOnCheck) {
           flipOnCheck = false;
           h.profiles[0].account_status = "Suspended";
@@ -859,6 +861,54 @@ describe("SGI 2.0 auth-login broker, rate-limiter, and Migration 0008 security",
     );
     expect(res.status).toBe(401);
     expect(h.signOutAdminMock).toHaveBeenCalledWith("jwt-access-1", "local");
+  });
+
+  it("fails closed with 503 and local signOut when post-auth RPC fails or returns malformed profile", async () => {
+    const ledgerErr = new InMemoryRateLimitLedger();
+    const rpcErrHarness = makeBrokerHarness({
+      ledger: ledgerErr,
+      overrideFreshLookupResponse: (callNo) =>
+        callNo === 2 ? { data: null, error: { message: "db transient error", code: "57014" } } : null,
+    });
+    const resErr = await rpcErrHarness.invoke(
+      makeBrokerRequest({ identifier: "22CSE048", password: "Password123!", requestedRole: "student" })
+    );
+    expect(resErr.status).toBe(503);
+    const bodyErr = await resErr.json();
+    expect(bodyErr.code).toBe("AUTH_UNAVAILABLE");
+    expect(rpcErrHarness.signOutAdminMock).toHaveBeenCalledWith("jwt-access-1", "local");
+    expect(Array.from(ledgerErr.requests.values())[0].status).toBe("CANCELLED");
+
+    const ledgerMalformed = new InMemoryRateLimitLedger();
+    const malformedHarness = makeBrokerHarness({
+      ledger: ledgerMalformed,
+      overrideFreshLookupResponse: (callNo) =>
+        callNo === 2
+          ? {
+              data: {
+                match_count: 1,
+                profile: {
+                  id: "u-stu-1",
+                  role: "student",
+                  identifier: "22CSE048",
+                  name: 12345,
+                  department: "CSE",
+                  account_status: "Active",
+                },
+              },
+              error: null,
+            }
+          : null,
+    });
+    const resMalformed = await malformedHarness.invoke(
+      makeBrokerRequest({ identifier: "22CSE048", password: "Password123!", requestedRole: "student" })
+    );
+    expect(resMalformed.status).toBe(503);
+    const bodyMalformed = await resMalformed.json();
+    expect(bodyMalformed.code).toBe("AUTH_UNAVAILABLE");
+    expect(bodyMalformed.profile).toBeUndefined();
+    expect(malformedHarness.signOutAdminMock).toHaveBeenCalledWith("jwt-access-1", "local");
+    expect(Array.from(ledgerMalformed.requests.values())[0].status).toBe("CANCELLED");
   });
 
   it("cancels rate-limit reservation cleanly on GoTrue 5xx without burning attempt quota", async () => {

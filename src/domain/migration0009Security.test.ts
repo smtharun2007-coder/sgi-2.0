@@ -849,13 +849,6 @@ describe("Migration 0009 — Companion Edge Function Runtime Security", () => {
           }
           return { data: null, error: { message: "unknown" } };
         }),
-        from: () => ({
-          select: () => ({
-            eq: () => ({
-              maybeSingle: async () => ({ data: prof, error: null }),
-            }),
-          }),
-        }),
         auth: { admin: { signOut: signOutMock } },
       };
 
