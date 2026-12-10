@@ -42,7 +42,10 @@ import {
 } from "@/services/adminSupabaseService";
 import type { SystemGovernanceSettings, SystemHolidayItem } from "@/types/admin";
 
+type SettingsTab = "institution" | "security" | "notifications" | "integrations" | "history";
+
 export function AdminSettingsPage() {
+  const [activeTab, setActiveTab] = React.useState<SettingsTab>("institution");
   const [bundle, setBundle] = React.useState<AdminSettingsBundle | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState("");
@@ -253,6 +256,25 @@ export function AdminSettingsPage() {
           </div>
         )}
 
+        {bundle.telemetryWarnings.length > 0 && (
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:border-amber-700 dark:text-amber-300"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="space-y-1">
+              <div className="font-medium">
+                Some secondary monitoring/history telemetry could not be loaded (settings remain editable):
+              </div>
+              <ul className="list-disc pl-4 space-y-0.5">
+                {bundle.telemetryWarnings.map((warning, idx) => (
+                  <li key={idx}>{warning}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
+
         {feedback && (
           <div className="flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 dark:border-emerald-700 dark:text-emerald-300">
             <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -265,7 +287,7 @@ export function AdminSettingsPage() {
           </div>
         )}
 
-        <Tabs defaultValue="institution">
+        <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as SettingsTab)}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <TabsList className="flex-wrap">
               <TabsTrigger value="institution">Institution &amp; Calendar</TabsTrigger>
@@ -343,6 +365,33 @@ export function AdminSettingsPage() {
                     <Label className="text-xs">Contact Phone</Label>
                     <Input value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} />
                   </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 p-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-foreground">
+                        Student Self-Registration Policy
+                      </span>
+                      <Badge variant={allowSignup ? "success" : "secondary"} className="text-[10px]">
+                        {allowSignup ? "Enabled" : "Disabled"}
+                      </Badge>
+                    </div>
+                    <p className="text-muted-foreground">
+                      Controlled in <strong>Security &amp; Limits</strong>. Mentor/Admin approval and
+                      Turnstile verification remain enforced server-side.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setActiveTab("security")}
+                    className="gap-1.5 text-xs"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Configure in Security &amp; Limits
+                  </Button>
                 </div>
               </CardContent>
             </Card>
@@ -447,18 +496,23 @@ export function AdminSettingsPage() {
                     onChange={(e) => setAttachmentMaxMb(Number(e.target.value) || 5)}
                   />
                 </div>
-                <label className="flex items-center gap-2 sm:col-span-3">
-                  <input
-                    type="checkbox"
-                    checked={allowSignup}
-                    onChange={(e) => setAllowSignup(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-primary"
-                  />
-                  <span>
-                    Allow Student/Mentor Self-Registration (Admin privilege escalation always
-                    blocked server-side)
-                  </span>
-                </label>
+                <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-3 sm:col-span-3">
+                  <label htmlFor="allow-student-self-registration" className="flex items-center gap-2 font-medium text-foreground cursor-pointer">
+                    <input
+                      id="allow-student-self-registration"
+                      type="checkbox"
+                      checked={allowSignup}
+                      onChange={(e) => setAllowSignup(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-primary"
+                    />
+                    <span>Allow Student Self-Registration</span>
+                  </label>
+                  <p className="pl-5 text-[11px] text-muted-foreground">
+                    When enabled, students can submit self-registration requests on /signup;
+                    Mentor/Admin approval and Turnstile verification remain enforced server-side.
+                    Mentor and Admin accounts are always provisioned by an Admin.
+                  </p>
+                </div>
               </CardContent>
             </Card>
           </TabsContent>

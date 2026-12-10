@@ -118,6 +118,9 @@ export interface SystemGovernanceSettings {
   holidays: SystemHolidayItem[];
   sessionTimeoutMinutes: number;
   allowStudentSignup: boolean;
+  requireMentorApprovalForRegistration?: boolean;
+  requireTurnstileForRegistration?: boolean;
+  preservedGovernanceKeys?: Record<string, unknown>;
   notifyAnnouncements: boolean;
   notifyApprovals: boolean;
   emailNotificationsEnabled: boolean;

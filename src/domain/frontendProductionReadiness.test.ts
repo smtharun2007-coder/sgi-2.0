@@ -372,4 +372,26 @@ describe("SGI 2.0 — Frontend Cleanup, Mock Removal & GitHub Readiness", () => 
       "/reset-password#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid"
     );
   });
+
+  it("exposes clear Student Self-Registration discovery & helper copy on AdminSettingsPage without duplicating controls", () => {
+    const settingsSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/admin/settings/AdminSettingsPage.tsx"),
+      "utf8"
+    );
+    const serviceSrc = fs.readFileSync(
+      path.join(ROOT, "src/services/adminSupabaseService.ts"),
+      "utf8"
+    );
+
+    expect(settingsSrc).toContain("Allow Student Self-Registration");
+    expect(settingsSrc).not.toContain("Allow Student/Mentor Self-Registration");
+    expect(settingsSrc).toContain("Mentor/Admin approval and Turnstile verification remain enforced server-side");
+    expect(settingsSrc).toContain("Student Self-Registration Policy");
+    expect(settingsSrc).toContain("Configure in Security &amp; Limits");
+    expect(settingsSrc).toContain("bundle.telemetryWarnings");
+    expect(settingsSrc.match(/id="allow-student-self-registration"/g)?.length).toBe(1);
+    expect(serviceSrc).toContain('"SYSTEM_SETTINGS"');
+    expect(serviceSrc).toContain("requireMentorApprovalForRegistration");
+    expect(serviceSrc).toContain("requireTurnstileForRegistration");
+  });
 });

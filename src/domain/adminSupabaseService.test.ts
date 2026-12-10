@@ -44,6 +44,7 @@ interface FakeClientConfig {
     options?: { body?: Record<string, unknown> }
   ) => Promise<{ data: unknown; error: unknown }>;
   onMutateError?: (table: string, op: string) => { message: string } | null;
+  onSelectError?: (table: string) => { message: string } | null;
 }
 
 function createFakeAdminSupabase(cfg: FakeClientConfig = {}) {
@@ -148,6 +149,12 @@ function createFakeAdminSupabase(cfg: FakeClientConfig = {}) {
       const execute = () => {
         if (mutationErr) {
           return { data: null, count: null, error: mutationErr };
+        }
+        if (log.op === "select") {
+          const selectErr = cfg.onSelectError?.(table) ?? null;
+          if (selectErr) {
+            return { data: null, count: null, error: selectErr };
+          }
         }
         // Special case: caller profile self-lookup during auth verification
         if (
@@ -1069,5 +1076,130 @@ describe("Phase 1 Admin live Supabase integration & security controls", () => {
       },
       leapApplication: null,
     });
+  });
+
+  it("preserves Migration 0009 governance keys on save, loads SYSTEM_SETTINGS audit history, and isolates secondary telemetry errors", async () => {
+    const fake = createFakeAdminSupabase({
+      tables: {
+        system_settings: [
+          {
+            setting_key: SYSTEM_GOVERNANCE_SETTING_KEY,
+            category: "governance",
+            setting_value: {
+              institutionName: "TH Groups Engineering College",
+              contactEmail: "sgi.support@thgroups.edu",
+              allowStudentSignup: false,
+              requireMentorApprovalForRegistration: true,
+              requireTurnstileForRegistration: true,
+              customGovernanceFlag: "preserved",
+            },
+            updated_by: "migration_0009",
+            updated_at: "2026-12-06T00:00:00Z",
+          },
+        ],
+        audit_logs: [
+          {
+            id: "aud-sys-1",
+            action: "SYSTEM_SETTINGS_UPDATED",
+            entity_type: "SYSTEM_SETTINGS",
+            entity_id: SYSTEM_GOVERNANCE_SETTING_KEY,
+            actor_identifier: "ADMIN-001",
+            actor_role: "admin",
+            previous_value: { allowStudentSignup: false },
+            updated_value: { allowStudentSignup: false, sessionTimeoutMinutes: 45 },
+            reason: "Adjusted session timeout",
+            created_at: "2026-12-07T00:00:00Z",
+          },
+        ],
+      },
+      onRpc: (fn, args) => {
+        if (fn === "admin_upsert_system_setting") {
+          return {
+            data: {
+              setting_key: args.p_setting_key,
+              category: args.p_category,
+              setting_value: args.p_setting_value,
+              updated_by: "ADMIN-001",
+              updated_at: "2026-12-10T09:00:00Z",
+            },
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+    });
+
+    const bundle = await fetchAdminSettingsBundle(fake.client);
+    expect(bundle.persistedInDb).toBe(true);
+    expect(bundle.settings.allowStudentSignup).toBe(false);
+    expect(bundle.telemetryWarnings).toEqual([]);
+    expect(bundle.settingsHistory).toHaveLength(1);
+    expect(bundle.settingsHistory[0].entityType).toBe("SETTINGS");
+
+    await saveSystemGovernanceSettingsInDb(
+      {
+        ...bundle.settings,
+        preservedGovernanceKeys: undefined,
+        requireMentorApprovalForRegistration: undefined,
+        requireTurnstileForRegistration: undefined,
+        sessionTimeoutMinutes: 30,
+      },
+      bundle.settings,
+      "Policy hardening",
+      fake.client
+    );
+
+    const upsertCall = fake.rpcCalls.find((c) => c.fn === "admin_upsert_system_setting");
+    expect(upsertCall).toBeDefined();
+    const sentVal = upsertCall!.args.p_setting_value as Record<string, unknown>;
+    expect(sentVal.allowStudentSignup).toBe(false);
+    expect(sentVal.requireMentorApprovalForRegistration).toBe(true);
+    expect(sentVal.requireTurnstileForRegistration).toBe(true);
+    expect(sentVal.customGovernanceFlag).toBe("preserved");
+    expect(sentVal.preservedGovernanceKeys).toBeUndefined();
+
+    const partialFail = createFakeAdminSupabase({
+      tables: {
+        system_settings: [
+          {
+            setting_key: SYSTEM_GOVERNANCE_SETTING_KEY,
+            category: "governance",
+            setting_value: { allowStudentSignup: false },
+            updated_by: "migration_0009",
+            updated_at: "2026-12-06T00:00:00Z",
+          },
+        ],
+      },
+      onSelectError: (table) => {
+        if (
+          table === "audit_logs" ||
+          table === "scheduled_job_runs" ||
+          table === "attendance_threshold_alerts" ||
+          table === "monthly_attendance_reports" ||
+          table === "announcements"
+        ) {
+          return { message: `permission denied for table ${table}` };
+        }
+        return null;
+      },
+    });
+
+    const partialBundle = await fetchAdminSettingsBundle(partialFail.client);
+    expect(partialBundle.persistedInDb).toBe(true);
+    expect(partialBundle.settings.allowStudentSignup).toBe(false);
+    expect(partialBundle.settingsHistory).toEqual([]);
+    expect(partialBundle.jobRuns).toEqual([]);
+    expect(partialBundle.activeBreachAlertsCount).toBe(0);
+    expect(partialBundle.monthlyReportsCount).toBe(0);
+    expect(partialBundle.publishedAnnouncements).toEqual([]);
+    expect(partialBundle.telemetryWarnings).toHaveLength(5);
+
+    const primaryFail = createFakeAdminSupabase({
+      onSelectError: (table) =>
+        table === "system_settings" ? { message: "system_settings read failed" } : null,
+    });
+    await expect(fetchAdminSettingsBundle(primaryFail.client)).rejects.toThrow(
+      "Unable to fetch system settings: system_settings read failed"
+    );
   });
 });

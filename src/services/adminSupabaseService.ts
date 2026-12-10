@@ -174,6 +174,7 @@ export interface AdminSettingsBundle {
   monthlyReportsCount: number;
   publishedAnnouncements: PublishedAnnouncementDispatchCandidate[];
   connectivity: SupabaseConnectivityReport;
+  telemetryWarnings: string[];
 }
 
 export interface PaginatedAuditLogsQuery {
@@ -284,6 +285,7 @@ export function formatAuditJsonValue(raw: unknown): string | undefined {
 function normalizeAuditEntityType(raw: unknown): AdminAuditLogEntry["entityType"] {
   const upper = String(raw || "SETTINGS").trim().toUpperCase();
   if (upper === "PROFILE" || upper === "PROFILES") return "USER";
+  if (upper === "SYSTEM_SETTINGS") return "SETTINGS";
   if (upper === "ANNOUNCEMENTS" || upper === "ANNOUNCEMENT") return "ANNOUNCEMENT";
   const allowed: ReadonlySet<string> = new Set([
     "USER",
@@ -1530,61 +1532,107 @@ export async function fetchAdminSettingsBundle(
 ): Promise<AdminSettingsBundle> {
   const { client } = await requireAuthenticatedAdminClient(clientOverride);
 
-  const [settingRes, historyRes, jobRunsRes, breachCountRes, reportCountRes, annRes, connectivity] =
-    await Promise.all([
-      client
-        .from("system_settings")
-        .select("*")
-        .eq("setting_key", SYSTEM_GOVERNANCE_SETTING_KEY)
-        .maybeSingle(),
+  const settleQuery = async <T extends { error?: { message?: string } | null }>(
+    promise: PromiseLike<T>,
+    label: string
+  ): Promise<{ result: T | null; warning: string | null }> => {
+    try {
+      const result = await promise;
+      if (result?.error) {
+        return {
+          result: null,
+          warning: `${label}: ${result.error.message || "query failed"}`,
+        };
+      }
+      return { result, warning: null };
+    } catch (err) {
+      return {
+        result: null,
+        warning: `${label}: ${err instanceof Error ? err.message : "query threw an error"}`,
+      };
+    }
+  };
+
+  const [
+    settingRes,
+    historyOutcome,
+    jobRunsOutcome,
+    breachCountOutcome,
+    reportCountOutcome,
+    annOutcome,
+    connectivity,
+  ] = await Promise.all([
+    client
+      .from("system_settings")
+      .select("*")
+      .eq("setting_key", SYSTEM_GOVERNANCE_SETTING_KEY)
+      .maybeSingle(),
+    settleQuery(
       client
         .from("audit_logs")
         .select("*")
-        .in("entity_type", ["SETTINGS", "settings"])
+        .in("entity_type", ["SETTINGS", "settings", "SYSTEM_SETTINGS", "system_settings"])
         .order("created_at", { ascending: false })
         .limit(25),
+      "Settings change history unavailable"
+    ),
+    settleQuery(
       client
         .from("scheduled_job_runs")
         .select("*")
         .order("executed_at", { ascending: false })
         .limit(15),
+      "Scheduled job run telemetry unavailable"
+    ),
+    settleQuery(
       client
         .from("attendance_threshold_alerts")
         .select("id", { count: "exact", head: true })
         .eq("is_active_breach", true),
+      "Attendance breach alert count unavailable"
+    ),
+    settleQuery(
       client
         .from("monthly_attendance_reports")
         .select("id", { count: "exact", head: true }),
+      "Monthly attendance report count unavailable"
+    ),
+    settleQuery(
       client
         .from("announcements")
         .select("id, title, category_type, target_role, created_at")
         .eq("status", "PUBLISHED")
         .order("created_at", { ascending: false })
         .limit(10),
-      checkSupabaseConnectivity(client),
-    ]);
+      "Published announcements list unavailable"
+    ),
+    checkSupabaseConnectivity(client),
+  ]);
 
   if (settingRes.error) {
     throw new Error(`Unable to fetch system settings: ${settingRes.error.message}`);
   }
-  if (historyRes.error) {
-    throw new Error(`Unable to fetch settings change history: ${historyRes.error.message}`);
-  }
-  if (jobRunsRes.error) {
-    throw new Error(`Unable to fetch scheduled job runs: ${jobRunsRes.error.message}`);
-  }
-  if (breachCountRes.error) {
-    throw new Error(`Unable to fetch attendance threshold metrics: ${breachCountRes.error.message}`);
-  }
-  if (reportCountRes.error) {
-    throw new Error(`Unable to fetch monthly attendance report counts: ${reportCountRes.error.message}`);
-  }
-  if (annRes.error) {
-    throw new Error(`Unable to fetch published announcements: ${annRes.error.message}`);
-  }
+
+  const telemetryWarnings = [
+    historyOutcome.warning,
+    jobRunsOutcome.warning,
+    breachCountOutcome.warning,
+    reportCountOutcome.warning,
+    annOutcome.warning,
+  ].filter((msg): msg is string => Boolean(msg));
+
+  const historyRes = historyOutcome.result;
+  const jobRunsRes = jobRunsOutcome.result;
+  const breachCountRes = breachCountOutcome.result;
+  const reportCountRes = reportCountOutcome.result;
+  const annRes = annOutcome.result;
 
   const row = settingRes.data as Record<string, any> | null;
-  const rawVal = (row?.setting_value ?? {}) as Partial<
+  const rawValObj =
+    row?.setting_value && typeof row.setting_value === "object" && !Array.isArray(row.setting_value)
+      ? { ...(row.setting_value as Record<string, unknown>) }
+      : {};
+  const rawVal = rawValObj as Partial<
     Omit<SystemGovernanceSettings, "updatedBy" | "updatedAt">
   >;
 
@@ -1595,6 +1643,15 @@ export async function fetchAdminSettingsBundle(
         name: String((h as SystemHolidayItem).name ?? ""),
       }))
     : DEFAULT_INSTITUTIONAL_SETTINGS_DRAFT.holidays;
+
+  const requireMentorApprovalForRegistration =
+    typeof rawVal.requireMentorApprovalForRegistration === "boolean"
+      ? rawVal.requireMentorApprovalForRegistration
+      : true;
+  const requireTurnstileForRegistration =
+    typeof rawVal.requireTurnstileForRegistration === "boolean"
+      ? rawVal.requireTurnstileForRegistration
+      : true;
 
   const settings: SystemGovernanceSettings = {
     institutionName: rawVal.institutionName ?? DEFAULT_INSTITUTIONAL_SETTINGS_DRAFT.institutionName,
@@ -1610,6 +1667,9 @@ export async function fetchAdminSettingsBundle(
       typeof rawVal.allowStudentSignup === "boolean"
         ? rawVal.allowStudentSignup
         : DEFAULT_INSTITUTIONAL_SETTINGS_DRAFT.allowStudentSignup,
+    requireMentorApprovalForRegistration,
+    requireTurnstileForRegistration,
+    preservedGovernanceKeys: rawValObj,
     notifyAnnouncements:
       typeof rawVal.notifyAnnouncements === "boolean"
         ? rawVal.notifyAnnouncements
@@ -1637,8 +1697,8 @@ export async function fetchAdminSettingsBundle(
   return {
     settings,
     persistedInDb: Boolean(row),
-    settingsHistory: (historyRes.data ?? []).map((h) => mapAuditLogRow(h as Record<string, any>)),
-    jobRuns: (jobRunsRes.data ?? []).map((j) => ({
+    settingsHistory: (historyRes?.data ?? []).map((h) => mapAuditLogRow(h as Record<string, any>)),
+    jobRuns: (jobRunsRes?.data ?? []).map((j) => ({
       id: String(j.id),
       jobName: String(j.job_name),
       reportingKey: j.reporting_key ? String(j.reporting_key) : null,
@@ -1649,9 +1709,9 @@ export async function fetchAdminSettingsBundle(
       summary: j.summary ? String(j.summary) : null,
       executedAt: String(j.executed_at),
     })),
-    activeBreachAlertsCount: Number(breachCountRes.count ?? 0),
-    monthlyReportsCount: Number(reportCountRes.count ?? 0),
-    publishedAnnouncements: (annRes.data ?? []).map((a) => ({
+    activeBreachAlertsCount: Number(breachCountRes?.count ?? 0),
+    monthlyReportsCount: Number(reportCountRes?.count ?? 0),
+    publishedAnnouncements: (annRes?.data ?? []).map((a) => ({
       id: String(a.id),
       title: String(a.title),
       categoryType: String(a.category_type),
@@ -1659,6 +1719,7 @@ export async function fetchAdminSettingsBundle(
       createdAt: String(a.created_at),
     })),
     connectivity,
+    telemetryWarnings,
   };
 }
 
@@ -1689,7 +1750,40 @@ export async function saveSystemGovernanceSettingsInDb(
 
   const { client, adminIdentifier } = await requireAuthenticatedAdminClient(clientOverride);
   const nowIso = new Date().toISOString();
+
+  const {
+    updatedBy: _ignoredUpdatedBy,
+    updatedAt: _ignoredUpdatedAt,
+    preservedGovernanceKeys: _ignoredPreservedKeys,
+    ...preservedBase
+  } = (
+    previous.preservedGovernanceKeys &&
+    typeof previous.preservedGovernanceKeys === "object" &&
+    !Array.isArray(previous.preservedGovernanceKeys)
+      ? previous.preservedGovernanceKeys
+      : {}
+  ) as Record<string, unknown>;
+
+  const preservedMentorApproval =
+    typeof nextDraft.requireMentorApprovalForRegistration === "boolean"
+      ? nextDraft.requireMentorApprovalForRegistration
+      : typeof preservedBase.requireMentorApprovalForRegistration === "boolean"
+        ? preservedBase.requireMentorApprovalForRegistration
+        : typeof previous.requireMentorApprovalForRegistration === "boolean"
+          ? previous.requireMentorApprovalForRegistration
+          : true;
+
+  const preservedTurnstile =
+    typeof nextDraft.requireTurnstileForRegistration === "boolean"
+      ? nextDraft.requireTurnstileForRegistration
+      : typeof preservedBase.requireTurnstileForRegistration === "boolean"
+        ? preservedBase.requireTurnstileForRegistration
+        : typeof previous.requireTurnstileForRegistration === "boolean"
+          ? previous.requireTurnstileForRegistration
+          : true;
+
   const cleanValue = {
+    ...preservedBase,
     institutionName: nextDraft.institutionName.trim(),
     contactEmail: nextDraft.contactEmail.trim(),
     contactPhone: nextDraft.contactPhone.trim(),
@@ -1697,6 +1791,8 @@ export async function saveSystemGovernanceSettingsInDb(
     holidays: nextDraft.holidays,
     sessionTimeoutMinutes: nextDraft.sessionTimeoutMinutes,
     allowStudentSignup: Boolean(nextDraft.allowStudentSignup),
+    requireMentorApprovalForRegistration: preservedMentorApproval,
+    requireTurnstileForRegistration: preservedTurnstile,
     notifyAnnouncements: true,
     notifyApprovals: true,
     emailNotificationsEnabled: Boolean(nextDraft.emailNotificationsEnabled),
@@ -1719,6 +1815,7 @@ export async function saveSystemGovernanceSettingsInDb(
   if (rpcSetting && typeof rpcSetting === "object" && "setting_key" in rpcSetting) {
     return {
       ...cleanValue,
+      preservedGovernanceKeys: cleanValue,
       updatedBy: String((rpcSetting as Record<string, any>).updated_by ?? adminIdentifier),
       updatedAt: String((rpcSetting as Record<string, any>).updated_at ?? nowIso),
     };
@@ -1769,6 +1866,7 @@ export async function saveSystemGovernanceSettingsInDb(
 
   return {
     ...cleanValue,
+    preservedGovernanceKeys: cleanValue,
     updatedBy: String(saved.updated_by ?? adminIdentifier),
     updatedAt: String(saved.updated_at ?? nowIso),
   };
