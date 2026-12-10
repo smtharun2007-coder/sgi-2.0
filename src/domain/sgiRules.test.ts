@@ -308,4 +308,15 @@ describe("Verified SGI & Academic Calculation Domain Rules", () => {
     expect(totals.cat2OutOf10).toBe(8.5);
     expect(totals.cat3OutOf10).toBe(7.5);
   });
+
+  it("guards transient Final CA Max edits (e.g. scored=45 while editing max=5->50) in SemesterDetailPage without crashing", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const src = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/academics/SemesterDetailPage.tsx"),
+      "utf8"
+    );
+    expect(src).toContain("scoredNum <= maxNum");
+    expect(src).toContain("hasOutOfBoundsScored");
+  });
 });

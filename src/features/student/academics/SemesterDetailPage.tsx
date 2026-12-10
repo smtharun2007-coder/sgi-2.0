@@ -2848,8 +2848,17 @@ export function SemesterDetailPage() {
                         const entry = caInputs[sub.id] ?? { scored: "", max: "100", grade: "" };
                         const scoredNum = Number.parseFloat(entry.scored);
                         const maxNum = Number.parseFloat(entry.max);
+                        const hasOutOfBoundsScored =
+                          Number.isFinite(scoredNum) &&
+                          Number.isFinite(maxNum) &&
+                          maxNum > 0 &&
+                          (scoredNum < 0 || scoredNum > maxNum);
                         const pct =
-                          Number.isFinite(scoredNum) && Number.isFinite(maxNum) && maxNum > 0
+                          Number.isFinite(scoredNum) &&
+                          Number.isFinite(maxNum) &&
+                          maxNum > 0 &&
+                          scoredNum >= 0 &&
+                          scoredNum <= maxNum
                             ? calculateCaPercent(scoredNum, maxNum)
                             : null;
                         return (
@@ -2906,7 +2915,13 @@ export function SemesterDetailPage() {
                               />
                             </TableCell>
                             <TableCell className="text-center font-mono text-xs font-semibold">
-                              {pct !== null ? `${pct}%` : "—"}
+                              {hasOutOfBoundsScored ? (
+                                <span className="text-[10px] text-destructive">Max &lt; Scored</span>
+                              ) : pct !== null ? (
+                                `${pct}%`
+                              ) : (
+                                "—"
+                              )}
                             </TableCell>
                             <TableCell>
                               <select

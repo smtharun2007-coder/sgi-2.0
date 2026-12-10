@@ -299,7 +299,10 @@ export function AcademicsPage() {
         cat3Max: c3.maxScore,
       });
       const caPct =
-        s.finalCa.state === "published"
+        s.finalCa.state === "published" &&
+        s.finalCa.maxScore > 0 &&
+        s.finalCa.score >= 0 &&
+        s.finalCa.score <= s.finalCa.maxScore
           ? calculateCaPercent(s.finalCa.score, s.finalCa.maxScore)
           : 0;
       const catAvg = catSummary.percentage ?? 0;

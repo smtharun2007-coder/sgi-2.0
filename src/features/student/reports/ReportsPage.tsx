@@ -141,7 +141,10 @@ export function ReportsPage() {
         const c2 = extractCatCellValue(sub.cat2);
         const c3 = extractCatCellValue(sub.cat3);
         const caPct =
-          sub.finalCa.state === "published" && sub.finalCa.maxScore > 0
+          sub.finalCa.state === "published" &&
+          sub.finalCa.maxScore > 0 &&
+          sub.finalCa.score >= 0 &&
+          sub.finalCa.score <= sub.finalCa.maxScore
             ? calculateCaPercent(sub.finalCa.score, sub.finalCa.maxScore)
             : null;
         const toSubjectCatVal = (
@@ -355,7 +358,10 @@ export function ReportsPage() {
             cat3Max: c3.maxScore,
           });
           const caPct =
-            sub.finalCa.state === "published" && sub.finalCa.maxScore > 0
+            sub.finalCa.state === "published" &&
+            sub.finalCa.maxScore > 0 &&
+            sub.finalCa.score >= 0 &&
+            sub.finalCa.score <= sub.finalCa.maxScore
               ? calculateCaPercent(sub.finalCa.score, sub.finalCa.maxScore)
               : null;
           return {
@@ -682,7 +688,11 @@ export function ReportsPage() {
                       const caMax =
                         sub.finalCa.state === "published" ? sub.finalCa.maxScore : null;
                       const caPercent =
-                        caScored !== null && caMax && caMax > 0
+                        caScored !== null &&
+                        caMax &&
+                        caMax > 0 &&
+                        caScored >= 0 &&
+                        caScored <= caMax
                           ? calculateCaPercent(caScored, caMax)
                           : null;
                       return (
