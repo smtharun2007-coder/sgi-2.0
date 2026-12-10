@@ -49,13 +49,12 @@ function asNumOrNull(raw: unknown): number | null {
 }
 
 function mapSubjectCategory(
-  raw: string | null | undefined
+  category: unknown,
+  subjectType: unknown
 ): SemesterSubjectRecord["category"] {
-  const s = String(raw ?? "").toLowerCase();
-  if (s.includes("lab")) return "Lab / Practical";
-  if (s.includes("open")) return "Open Elective";
-  if (s.includes("elective")) return "Professional Elective";
-  if (s.includes("audit") || s.includes("seminar")) return "Audit / Seminar";
+  if (category === "CREDIT_ADDITION") return "Open Elective";
+  if (subjectType === "Lab") return "Lab / Practical";
+  if (subjectType === "Elective") return "Professional Elective";
   return "Core Theory";
 }
 
@@ -107,10 +106,10 @@ export async function fetchLiveStudentAcademicsOverview(
     client
       .from("student_subject_records")
       .select(
-        "id, workflow_id, semester_no, subject_code, subject_name, subject_category, credits, is_internal, faculty_name, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_state, final_ca_marks, subject_grade"
+        "id, workflow_id, semester_no, code, full_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, grade"
       )
       .eq("student_id", studentId)
-      .eq("is_active", true)
+      .neq("credit_status", "REMOVED")
       .order("semester_no", { ascending: true }),
     client
       .from("student_academics")
@@ -163,31 +162,45 @@ export async function fetchLiveStudentAcademicsOverview(
     const caMax = Number(wf.ca_max_marks ?? defaultRule.ca_max_marks ?? 100);
 
     const semSubjs: SemesterSubjectRecord[] = subjectRows
-      .filter((s) => String(s.workflow_id) === String(wf.id))
-      .map((s) => ({
-        id: String(s.id),
-        semesterNumber: semNo,
-        code: String(s.subject_code),
-        name: String(s.subject_name),
-        category: mapSubjectCategory(s.subject_category),
-        credits: Number(s.credits ?? 0),
-        isInternal: Boolean(s.is_internal ?? true),
-        facultyName: String(s.faculty_name ?? "Department Faculty"),
-        cat1: mapMarkCell(s.cat1_state, s.cat1_marks, cat1Max),
-        cat2: mapMarkCell(s.cat2_state, s.cat2_marks, cat2Max),
-        cat3: mapMarkCell(s.cat3_state, s.cat3_marks, cat3Max),
-        assignmentOrPractical: { state: "not_applicable" },
-        finalCa: mapMarkCell(s.final_ca_state, s.final_ca_marks, caMax),
-        endSemExam: { state: "not_applicable" },
-        grade: s.subject_grade ? String(s.subject_grade) : null,
-        resultStatus: wf.sgi_approved
-          ? "Approved"
-          : wf.final_ca_approved
-            ? "Published"
-            : wf.workflow_status === "ACTIVE"
-              ? "Pending Approval"
-              : "Upcoming",
-      }));
+      .filter((s) => String(s.workflow_id) === String(wf.id) && s.credit_status !== "REMOVED")
+      .map((s) => {
+        const caVal =
+          s.final_ca_marks !== null && s.final_ca_marks !== undefined
+            ? Number.parseFloat(String(s.final_ca_marks))
+            : null;
+        return {
+          id: String(s.id),
+          semesterNumber: semNo,
+          code: String(s.code),
+          name: String(s.full_name),
+          category: mapSubjectCategory(s.category, s.subject_type),
+          credits: Number(s.credits ?? 0),
+          isInternal: Boolean(s.is_internal ?? true),
+          facultyName:
+            s.credit_status === "PENDING_ADDITION"
+              ? "Pending Addition Approval"
+              : s.credit_status === "PENDING_DELETION"
+                ? "Pending Removal Approval"
+                : "Faculty Assigned",
+          cat1: mapMarkCell(s.cat1_state, s.cat1_marks, cat1Max),
+          cat2: mapMarkCell(s.cat2_state, s.cat2_marks, cat2Max),
+          cat3: mapMarkCell(s.cat3_state, s.cat3_marks, cat3Max),
+          assignmentOrPractical: { state: "not_applicable" },
+          finalCa:
+            caVal !== null && Number.isFinite(caVal)
+              ? { state: "published", score: caVal, maxScore: caMax }
+              : { state: "not_published" },
+          endSemExam: { state: "not_applicable" },
+          grade: s.grade ? String(s.grade) : null,
+          resultStatus: wf.sgi_approved
+            ? "Approved"
+            : wf.final_ca_approved
+              ? "Published"
+              : wf.workflow_status === "ACTIVE"
+                ? "Pending Approval"
+                : "Upcoming",
+        };
+      });
 
     const plannedCredits = semSubjs.reduce((sum, s) => sum + s.credits, 0);
     const earnedCredits = wf.final_ca_approved

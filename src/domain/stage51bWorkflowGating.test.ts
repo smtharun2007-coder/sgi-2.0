@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { calculateCaPercent, calculateCatTotals, evaluateSemesterWorkflowStage, parseCatToken, validateFinalCaSubjectEntries } from "./sgiRules";
 import {
   createSemesterWorkflowEngine,
@@ -823,5 +823,272 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
     expect(strictPreCat1.cat2Locked).toBe(true);
     expect(strictPreCat1.cat3Locked).toBe(true);
     expect(strictPreCat1.canAccessCredits).toBe(false);
+  });
+
+  it("fetchLiveStudentAcademicsOverview queries production student_subject_records schema and mirrors mapLiveStudentWorkflowBundle subject mapping", async () => {
+    vi.resetModules();
+
+    let capturedSelect = "";
+    const subjectEqCalls: Array<[string, unknown]> = [];
+    const subjectNeqCalls: Array<[string, unknown]> = [];
+
+    const subjectRows = [
+      {
+        id: "sub-core",
+        workflow_id: "wf-5",
+        semester_no: 5,
+        code: "CS3501",
+        full_name: "Compiler Design",
+        subject_type: "Theory",
+        credits: 4,
+        category: "CORE",
+        is_internal: true,
+        credit_status: "ACTIVE",
+        cat1_state: "published",
+        cat1_marks: 42,
+        cat2_state: "absent",
+        cat2_marks: null,
+        cat3_state: "published",
+        cat3_marks: 86,
+        final_ca_marks: 88.5,
+        grade: "A+",
+      },
+      {
+        id: "sub-lab",
+        workflow_id: "wf-5",
+        semester_no: 5,
+        code: "CS3511",
+        full_name: "Compiler Lab",
+        subject_type: "Lab",
+        credits: 2,
+        category: "CORE",
+        is_internal: false,
+        credit_status: "PENDING_DELETION",
+        cat1_state: "not_published",
+        cat1_marks: null,
+        cat2_state: "not_published",
+        cat2_marks: null,
+        cat3_state: "not_published",
+        cat3_marks: null,
+        final_ca_marks: null,
+        grade: null,
+      },
+      {
+        id: "sub-credit",
+        workflow_id: "wf-5",
+        semester_no: 5,
+        code: "OE3591",
+        full_name: "Cloud Architecture",
+        subject_type: "Elective",
+        credits: 3,
+        category: "CREDIT_ADDITION",
+        is_internal: true,
+        credit_status: "PENDING_ADDITION",
+        cat1_state: "published",
+        cat1_marks: 40,
+        cat2_state: "nil",
+        cat2_marks: null,
+        cat3_state: "not_published",
+        cat3_marks: null,
+        final_ca_marks: "",
+        grade: null,
+      },
+      {
+        id: "sub-elective",
+        workflow_id: "wf-5",
+        semester_no: 5,
+        code: "CS3551",
+        full_name: "Distributed Systems",
+        subject_type: "Elective",
+        credits: 3,
+        category: "CORE",
+        is_internal: true,
+        credit_status: "ACTIVE",
+        cat1_state: "not_published",
+        cat1_marks: null,
+        cat2_state: "not_published",
+        cat2_marks: null,
+        cat3_state: "not_published",
+        cat3_marks: null,
+        final_ca_marks: 0,
+        grade: "B+",
+      },
+      {
+        id: "sub-removed",
+        workflow_id: "wf-5",
+        semester_no: 5,
+        code: "CS3599",
+        full_name: "Dropped Subject",
+        subject_type: "Theory",
+        credits: 3,
+        category: "CREDIT_ADDITION",
+        is_internal: true,
+        credit_status: "REMOVED",
+        cat1_state: "published",
+        cat1_marks: 20,
+        cat2_state: "not_published",
+        cat2_marks: null,
+        cat3_state: "not_published",
+        cat3_marks: null,
+        final_ca_marks: 50,
+        grade: null,
+      },
+    ];
+
+    const tableRows: Record<string, any[]> = {
+      student_semester_workflows: [
+        {
+          id: "wf-5",
+          academic_year_label: "2026-2027",
+          semester_no: 5,
+          workflow_status: "ACTIVE",
+          registration_approved: true,
+          credit_subjects_approved: true,
+          verification_approved: true,
+          final_ca_approved: true,
+          sgi_submitted: false,
+          sgi_approved: false,
+          cat1_max_marks: 50,
+          cat2_max_marks: 50,
+          cat3_max_marks: 100,
+          ca_max_marks: 100,
+          last_reopened_reason: null,
+        },
+      ],
+      student_academics: [
+        {
+          id: "acad-5",
+          semester_no: 5,
+          academic_year_label: "2026-2027",
+          cat1_avg: 84,
+          cat2_avg: 0,
+          cat3_avg: 86,
+          gpa: 8.8,
+          cgpa: 8.7,
+          attendance_pct: 92,
+          academic_score: 8.6,
+          skills_score: 7.5,
+          projects_score: 8.0,
+          activities_score: 7.0,
+          discipline_score: 9.0,
+          final_sgi: 8.2,
+          sgi_grade: "A+",
+          approval_status: "VERIFIED",
+          projects_approval_status: "APPROVED",
+          is_current: true,
+          invalidated_at: null,
+          historical_snapshots: [],
+        },
+      ],
+      academic_approval_requests: [],
+      sgi_rule_versions: [
+        { cat1_max_marks: 50, cat2_max_marks: 50, cat3_max_marks: 100, ca_max_marks: 100 },
+      ],
+    };
+
+    const makeBuilder = (table: string) => {
+      let rows =
+        table === "student_subject_records"
+          ? [...subjectRows]
+          : [...(tableRows[table] ?? [])];
+      const builder: any = {
+        select: (cols: string) => {
+          if (table === "student_subject_records") capturedSelect = cols;
+          return builder;
+        },
+        eq: (col: string, val: unknown) => {
+          if (table === "student_subject_records") {
+            subjectEqCalls.push([col, val]);
+          }
+          return builder;
+        },
+        neq: (col: string, val: unknown) => {
+          if (table === "student_subject_records") {
+            subjectNeqCalls.push([col, val]);
+            rows = rows.filter((r) => r[col] !== val);
+          }
+          return builder;
+        },
+        order: () => builder,
+        maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
+        then: (resolve: (val: { data: any[]; error: null }) => void) =>
+          resolve({ data: rows, error: null }),
+      };
+      return builder;
+    };
+
+    vi.doMock("@/lib/supabase", () => ({
+      getSupabaseClient: () => ({ from: (table: string) => makeBuilder(table) }),
+    }));
+    vi.doMock("@/services/profileMediaService", () => ({
+      fetchLiveStudentAndMentorIdentity: async () => ({
+        student: null,
+        mentor: { name: "Dr. Karthik", mentorCode: "MTG000" },
+      }),
+    }));
+
+    try {
+      const { fetchLiveStudentAcademicsOverview } = await import("@/services/liveStudentPortalService");
+      const overview = await fetchLiveStudentAcademicsOverview({
+        userId: "stu-uuid-1",
+        role: "student",
+        identifier: "25CSR000",
+        name: "Student One",
+        department: "CSE",
+        batch: "2026-2030",
+        authMode: "supabase",
+      });
+
+      expect(capturedSelect).toBe(
+        "id, workflow_id, semester_no, code, full_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, grade"
+      );
+      expect(subjectEqCalls).toEqual([["student_id", "stu-uuid-1"]]);
+      expect(subjectNeqCalls).toEqual([["credit_status", "REMOVED"]]);
+
+      expect(overview.semesters).toHaveLength(1);
+      const subjects = overview.semesters[0].subjects;
+      expect(subjects.map((s) => s.code)).toEqual(["CS3501", "CS3511", "OE3591", "CS3551"]);
+
+      expect(subjects[0]).toMatchObject({
+        code: "CS3501",
+        name: "Compiler Design",
+        category: "Core Theory",
+        facultyName: "Faculty Assigned",
+        cat1: { state: "published", score: 42, maxScore: 50 },
+        cat2: { state: "absent" },
+        cat3: { state: "published", score: 86, maxScore: 100 },
+        finalCa: { state: "published", score: 88.5, maxScore: 100 },
+        grade: "A+",
+      });
+      expect(subjects[1]).toMatchObject({
+        code: "CS3511",
+        name: "Compiler Lab",
+        category: "Lab / Practical",
+        facultyName: "Pending Removal Approval",
+        finalCa: { state: "not_published" },
+        grade: null,
+      });
+      expect(subjects[2]).toMatchObject({
+        code: "OE3591",
+        name: "Cloud Architecture",
+        category: "Open Elective",
+        facultyName: "Pending Addition Approval",
+        cat2: { state: "nil" },
+        finalCa: { state: "not_published" },
+        grade: null,
+      });
+      expect(subjects[3]).toMatchObject({
+        code: "CS3551",
+        name: "Distributed Systems",
+        category: "Professional Elective",
+        facultyName: "Faculty Assigned",
+        finalCa: { state: "published", score: 0, maxScore: 100 },
+        grade: "B+",
+      });
+    } finally {
+      vi.doUnmock("@/lib/supabase");
+      vi.doUnmock("@/services/profileMediaService");
+      vi.resetModules();
+    }
   });
 });
