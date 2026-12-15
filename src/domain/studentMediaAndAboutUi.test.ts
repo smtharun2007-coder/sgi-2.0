@@ -167,4 +167,26 @@ describe("Student Dashboard, Profile Media & About/Support UI Enhancements", () 
     expect(sapPrintTsx).toContain("print:break-inside-auto");
     expect(sapPrintTsx).toContain("sgi-print-keep-next");
   });
+
+  it("wires full-screen samv1.mp4 opening intro overlay cleanly in App without blocking recovery or tests", () => {
+    const publicVideoPath = path.join(ROOT_DIR, "public/assets/branding/samv1.mp4");
+    expect(fs.existsSync(publicVideoPath)).toBe(true);
+    expect(fs.statSync(publicVideoPath).size).toBeGreaterThan(0);
+
+    const introTsx = fs.readFileSync(
+      path.join(ROOT_DIR, "src/components/common/AppLaunchVideoIntro.tsx"),
+      "utf8"
+    );
+    const appTsx = fs.readFileSync(path.join(ROOT_DIR, "src/App.tsx"), "utf8");
+
+    expect(introTsx).toContain('src="/assets/branding/samv1.mp4"');
+    expect(introTsx).toContain("autoPlay");
+    expect(introTsx).toContain("muted");
+    expect(introTsx).toContain("playsInline");
+    expect(introTsx).toContain("onEnded={dismiss}");
+    expect(introTsx).toContain("onError={dismiss}");
+    expect(introTsx).toContain("/reset-password");
+    expect(introTsx).toContain("Skip");
+    expect(appTsx).toContain("<AppLaunchVideoIntro />");
+  });
 });
