@@ -6,6 +6,7 @@ import { ThemeProvider } from "@/context/ThemeContext";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getSupabaseClient, isPreviewAuthEnabled } from "@/lib/supabase";
 import { RolePortalGuard } from "@/features/shared/RolePortalGuard";
+import { AppLaunchVideoIntro } from "@/components/common/AppLaunchVideoIntro";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { SignupPage } from "@/features/auth/SignupPage";
 const ResetPasswordPage = React.lazy(() =>
@@ -379,6 +380,7 @@ export function App() {
       <MockAuthProvider>
         <NotificationProvider>
           <AttendanceMonitorBridge />
+          <AppLaunchVideoIntro />
         <BrowserRouter>
           <PasswordRecoveryBridge />
           <PushNavigationBridge />

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { resolvePrivateStorageImageUrl } from "@/services/supabaseStorage";
 import { fetchLiveStudentAndMentorIdentity } from "@/services/profileMediaService";
 
@@ -166,5 +166,53 @@ describe("Student Dashboard, Profile Media & About/Support UI Enhancements", () 
 
     expect(sapPrintTsx).toContain("print:break-inside-auto");
     expect(sapPrintTsx).toContain("sgi-print-keep-next");
+  });
+
+  it("plays samv1.mp4 full-screen without Skip option ONLY in installed standalone phone/PWA mode", async () => {
+    const publicVideoPath = path.join(ROOT_DIR, "public/assets/branding/samv1.mp4");
+    expect(fs.existsSync(publicVideoPath)).toBe(true);
+    expect(fs.statSync(publicVideoPath).size).toBeGreaterThan(0);
+
+    const introTsx = fs.readFileSync(
+      path.join(ROOT_DIR, "src/components/common/AppLaunchVideoIntro.tsx"),
+      "utf8"
+    );
+    const appTsx = fs.readFileSync(path.join(ROOT_DIR, "src/App.tsx"), "utf8");
+
+    expect(introTsx).toContain('src="/assets/branding/samv1.mp4"');
+    expect(introTsx).toContain("autoPlay");
+    expect(introTsx).toContain("muted");
+    expect(introTsx).toContain("playsInline");
+    expect(introTsx).toContain("onEnded={dismiss}");
+    expect(introTsx).toContain("onError={dismiss}");
+    expect(introTsx).not.toContain("Skip");
+    expect(appTsx).toContain("<AppLaunchVideoIntro />");
+
+    const { isStandalonePwaLaunch } = await import("@/components/common/AppLaunchVideoIntro");
+
+    try {
+      // Standard browser tab -> NOT standalone -> no video plays
+      vi.stubGlobal("window", {
+        matchMedia: () => ({ matches: false }),
+        navigator: { standalone: false },
+      });
+      expect(isStandalonePwaLaunch()).toBe(false);
+
+      // Android/Chrome installed shortcut (display-mode: standalone) -> standalone -> plays video
+      vi.stubGlobal("window", {
+        matchMedia: (q: string) => ({ matches: q === "(display-mode: standalone)" }),
+        navigator: { standalone: false },
+      });
+      expect(isStandalonePwaLaunch()).toBe(true);
+
+      // iOS Safari Add-to-Home-Screen (navigator.standalone = true) -> standalone -> plays video
+      vi.stubGlobal("window", {
+        matchMedia: () => ({ matches: false }),
+        navigator: { standalone: true },
+      });
+      expect(isStandalonePwaLaunch()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
