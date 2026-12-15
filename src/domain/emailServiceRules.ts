@@ -135,42 +135,42 @@ export function renderSgiEmailTemplate(
   const appBaseUrl = (vars.appBaseUrl || "https://sgi.thgroups.edu").replace(/\/+$/, "");
   const logoUrl = `${appBaseUrl}/assets/branding/sgi_icon.png`;
 
-  const wrapHtml = (headline: string, bodyHtml: string) => `<!doctype html>
+    const wrapHtml = (headline: string, bodyHtml: string) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0" />
   <title>${escapeHtml(headline)}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#f4f6fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1a1a2e;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:24px 12px;">
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e2e8f0;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 8px 24px rgba(15,23,42,0.06);">
           <tr>
-            <td style="background:linear-gradient(135deg,#1a1a2e 0%,#0f3460 100%);padding:20px 24px;color:#ffffff;">
+            <td style="background:linear-gradient(135deg,#0f172a 0%,#1e293b 55%,#0f3460 100%);padding:24px 28px;color:#ffffff;">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
                   <td width="48" valign="middle">
-                    <img src="${escapeHtml(logoUrl)}" alt="SGI Logo" width="40" height="40" style="display:block;border-radius:8px;background:#ffffff;padding:3px;" />
+                    <img src="${escapeHtml(logoUrl)}" alt="SGI Logo" width="42" height="42" style="display:block;border-radius:10px;background:#ffffff;padding:4px;" />
                   </td>
-                  <td valign="middle" style="padding-left:12px;">
-                    <div style="font-size:16px;font-weight:700;letter-spacing:-0.01em;">SGI — Student Growth Index</div>
-                    <div style="font-size:12px;color:#cbd5e1;">TH GROUPS · Institutional Academic &amp; Growth Portal</div>
+                  <td valign="middle" style="padding-left:14px;">
+                    <div style="font-size:17px;font-weight:700;letter-spacing:-0.01em;color:#ffffff;">SGI — Student Growth Index</div>
+                    <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">TH GROUPS · Institutional Academic &amp; Growth Portal</div>
                   </td>
                 </tr>
               </table>
             </td>
           </tr>
           <tr>
-            <td style="padding:24px;">
-              <h1 style="margin:0 0 12px;font-size:18px;line-height:1.35;color:#1a1a2e;">${escapeHtml(headline)}</h1>
+            <td style="padding:28px;">
+              <h1 style="margin:0 0 14px;font-size:20px;line-height:1.3;font-weight:700;color:#0f172a;">${escapeHtml(headline)}</h1>
               ${bodyHtml}
             </td>
           </tr>
           <tr>
-            <td style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:16px 24px;font-size:11px;line-height:1.5;color:#64748b;">
-              Sent securely by <strong>SGI — Student Growth Index</strong> (TH GROUPS). Do not share passwords, verification links, or recovery tokens with anyone.
+            <td style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:18px 28px;font-size:11px;line-height:1.6;color:#64748b;">
+              Sent securely by <strong>SGI — Student Growth Index</strong> (TH GROUPS). For your protection, never share verification links, OTPs, or recovery URLs with anyone.
             </td>
           </tr>
         </table>
@@ -185,11 +185,22 @@ export function renderSgiEmailTemplate(
     const subject = "SGI Password Recovery Request";
     const html = wrapHtml(
       "Reset Your SGI Account Password",
-      `<p style="margin:0 0 14px;font-size:14px;line-height:1.6;">We received a request to reset the password for your <strong>SGI — Student Growth Index</strong> account.</p>
-       <p style="margin:0 0 20px;"><a href="${escapeHtml(recoveryUrl)}" style="display:inline-block;background-color:#e94560;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 22px;border-radius:8px;">Reset Password</a></p>
-       <p style="margin:0;font-size:12px;line-height:1.5;color:#475569;">This recovery link expires automatically and can only be used once. If you did not request a password reset, you can safely ignore this email.</p>`
+      `<p style="margin:0 0 14px;font-size:14px;line-height:1.65;color:#334155;">We received a request to reset the password for your <strong>SGI — Student Growth Index</strong> account.</p>
+       <p style="margin:0 0 22px;font-size:14px;line-height:1.65;color:#334155;">Select the button below to choose a new password and return safely to the portal:</p>
+       <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 24px;">
+         <tr>
+           <td style="border-radius:10px;background:linear-gradient(135deg,#dc2626 0%,#e94560 100%);">
+             <a href="${escapeHtml(recoveryUrl)}" style="display:inline-block;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:13px 26px;border-radius:10px;">Reset Password</a>
+           </td>
+         </tr>
+       </table>
+       <div style="margin:0 0 18px;padding:14px 16px;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
+         <div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:#64748b;margin-bottom:6px;">Button not working? Copy this secure link</div>
+         <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;word-break:break-all;color:#0f3460;">${escapeHtml(recoveryUrl)}</div>
+       </div>
+       <p style="margin:0;font-size:12px;line-height:1.6;color:#64748b;">This link expires automatically and can only be used once. If you did not request a password reset, no action is required and your password remains unchanged.</p>`
     );
-    const text = `SGI — Student Growth Index\nReset your password using this secure link: ${recoveryUrl}`;
+    const text = `SGI — Student Growth Index (TH GROUPS)\n\nReset your password using this secure one-time link:\n${recoveryUrl}\n\nIf you did not request this, you can safely ignore this email.`;
     return { subject, html, text };
   }
 
