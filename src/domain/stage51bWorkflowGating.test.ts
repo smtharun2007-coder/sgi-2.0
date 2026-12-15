@@ -795,9 +795,9 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
     expect(mentorApprovalsTsx).toContain("supabaseSemesterWorkflowApi.fetchMentorApprovalQueue");
     expect(mentorApprovalsTsx).toContain("supabaseSemesterWorkflowApi.decideApproval");
 
-    // Dashboard, Login & Reset pages use unified /assets/branding/sgi_icon.png
+    // Dashboard & Reset pages use unified /assets/branding/sgi_icon.png; Login starting page shows no logo image (uses full-screen opening video intro)
     expect(brandLogoTsx).toContain("/assets/branding/sgi_icon.png");
-    expect(loginTsx).toContain("/assets/branding/sgi_icon.png");
+    expect(loginTsx).not.toContain("/assets/branding/sgi_icon.png");
     expect(resetTsx).toContain("/assets/branding/sgi_icon.png");
     expect(loginTsx).not.toContain("th-logo-1.jpeg");
     expect(resetTsx).not.toContain("th-logo-1.jpeg");

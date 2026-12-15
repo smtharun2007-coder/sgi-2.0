@@ -1,5 +1,4 @@
 import * as React from "react";
-import { SkipForward } from "lucide-react";
 
 const INTRO_SESSION_KEY = "sgi_opening_video_seen";
 const MAX_INTRO_FALLBACK_MS = 18_000;
@@ -89,15 +88,6 @@ export function AppLaunchVideoIntro() {
         onError={dismiss}
         className="h-full w-full object-cover"
       />
-
-      <button
-        type="button"
-        onClick={dismiss}
-        className="fixed right-5 top-5 z-10 inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-black/55 px-4 py-1.5 text-xs font-semibold text-white backdrop-blur-sm transition-colors hover:bg-black/80"
-      >
-        <span>Skip</span>
-        <SkipForward className="h-3.5 w-3.5" />
-      </button>
     </div>
   );
 }

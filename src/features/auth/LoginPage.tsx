@@ -220,22 +220,15 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: UserRole 
         }}
       />
 
-      {/* Minimal Top Bar: SGI Icon + subtle TH GROUPS corner identity + Independent Light/Dark Toggle */}
+      {/* Minimal Top Bar: subtle SGI / TH GROUPS corner identity + Independent Light/Dark Toggle */}
       <header className="relative z-10 flex items-center justify-between px-5 py-4 sm:px-8 sm:py-5">
-        <div className="flex items-center gap-2.5">
-          <img
-            src="/assets/branding/sgi_icon.png"
-            alt="SGI Icon"
-            className="h-8 w-8 shrink-0 rounded-md object-cover shadow-xs ring-1 ring-white/15"
-          />
-          <div className="flex flex-col leading-none">
-            <span className="font-display text-sm font-semibold tracking-tight text-white/90">
-              SGI
-            </span>
-            <span className="mt-0.5 text-[10px] font-medium uppercase tracking-[0.18em] text-white/55">
-              TH GROUPS
-            </span>
-          </div>
+        <div className="flex flex-col leading-none">
+          <span className="font-display text-sm font-semibold tracking-tight text-white/90">
+            SGI
+          </span>
+          <span className="mt-0.5 text-[10px] font-medium uppercase tracking-[0.18em] text-white/55">
+            TH GROUPS
+          </span>
         </div>
 
         <ThemeToggle className="border-white/15 bg-white/10 text-white transition-colors duration-200 hover:bg-white/20 [&_svg]:text-white" />
@@ -243,15 +236,6 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: UserRole 
 
       {/* Centered Login Stack */}
       <main className="relative z-10 flex flex-1 flex-col items-center justify-center px-4 pb-10 pt-2 sm:px-6">
-        {/* Centered Original SGI Icon directly above Welcome Heading */}
-        <div className="mb-4 inline-flex items-center justify-center rounded-2xl bg-white/10 p-1 shadow-lg ring-1 ring-white/25 backdrop-blur-xs">
-          <img
-            src="/assets/branding/sgi_icon.png"
-            alt="SGI Icon"
-            className="h-[68px] w-[68px] rounded-xl object-cover"
-          />
-        </div>
-
         <div className="mb-6 text-center">
           <h1 className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
             Welcome to SGI
