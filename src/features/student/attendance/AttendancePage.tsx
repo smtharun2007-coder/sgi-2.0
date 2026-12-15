@@ -560,6 +560,7 @@ export function AttendancePage() {
     const subjects = liveBundle?.subjects ?? [];
     const dailyRecords = liveBundle?.dailyRecords ?? [];
     const odRequests = liveBundle?.odRequests ?? [];
+    const hasOpenSemester = Boolean(liveBundle?.hasOpenSemester);
 
     const totalConducted = subjects.reduce((s, r) => s + r.conducted, 0);
     const totalAttended = subjects.reduce((s, r) => s + r.present + r.odApproved, 0);
@@ -590,6 +591,12 @@ export function AttendancePage() {
       if (!session) return;
       setFormError("");
       setFormSuccess("");
+      if (!hasOpenSemester) {
+        setFormError(
+          `No OPEN semester has been created by Admin for batch "${liveBundle?.batchNo || "Unassigned"}". Attendance and OD requests are disabled until Admin creates and opens the semester.`
+        );
+        return;
+      }
       if (!dateFrom) {
         setFormError("Start date is required.");
         return;
@@ -647,6 +654,15 @@ export function AttendancePage() {
         breadcrumbs={[{ label: "Student Portal", to: "/dashboard" }, { label: "Attendance" }]}
       >
         <div className="space-y-6">
+          {!hasOpenSemester && (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+            >
+              <strong>Semester Prerequisite Required:</strong> Admin has not created and opened any semester for batch{" "}
+              <span className="font-mono font-semibold">{liveBundle?.batchNo || "Unassigned"}</span> yet. Attendance records and On-Duty (OD) applications are disabled until a semester is created and marked <strong>OPEN</strong>.
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-4 py-2.5 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-2">
               <Lock className="h-3.5 w-3.5 text-primary" />
@@ -1014,7 +1030,7 @@ export function AttendancePage() {
                       />
                     </div>
 
-                    <Button type="submit" disabled={liveSubmittingOd} className="w-full text-xs">
+                    <Button type="submit" disabled={liveSubmittingOd || !hasOpenSemester} className="w-full text-xs">
                       {liveSubmittingOd ? "Uploading & Submitting..." : "Submit OD Application"}
                     </Button>
                   </form>

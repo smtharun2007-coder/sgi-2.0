@@ -34,7 +34,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
-import { fetchLiveRoleSapBundle } from "@/services/liveRolePortalService";
+import {
+  createSemesterInDb,
+  fetchAcademicConfiguration,
+  updateSemesterStatusInDb,
+} from "@/services/adminSupabaseService";
+import {
+  decideLiveSapSubmission,
+  fetchLiveRoleSapBundle,
+} from "@/services/liveRolePortalService";
+import type { InstitutionalSemesterConfig } from "@/types/admin";
 import {
   canMutatePreviewModule,
   ReadOnlyPreviewBanner,
@@ -66,18 +75,28 @@ export function AdminSapPage() {
   const { session } = useMockAuth();
   const isLiveSupabase = session?.authMode === "supabase" || !isPreviewAuthEnabled();
   const canMutate = !isLiveSupabase && canMutatePreviewModule(session);
+  const canGovernSap = isLiveSupabase ? session?.role === "admin" : canMutate;
   const adminId = session?.role === "admin" ? session.identifier : isLiveSupabase ? "" : "ADMIN-001";
 
   const {
-    data: liveSapBundle,
+    data: liveData,
     loading: liveSapLoading,
     error: liveSapError,
     reload: reloadLiveSap,
   } = usePortalQuery(
-    () =>
-      isLiveSupabase && session ? fetchLiveRoleSapBundle(session) : Promise.resolve(null),
+    async () => {
+      if (!isLiveSupabase || !session) return null;
+      const [sapBundle, adminConfig] = await Promise.all([
+        fetchLiveRoleSapBundle(session),
+        fetchAcademicConfiguration(),
+      ]);
+      return { sapBundle, adminConfig };
+    },
     [isLiveSupabase, session?.userId, session?.authMode]
   );
+
+  const liveSapBundle = liveData?.sapBundle ?? null;
+  const liveAdminConfig = liveData?.adminConfig ?? null;
 
   const [sapState, setSapState] = React.useState(() => loadSapState());
   React.useEffect(() => {
@@ -85,9 +104,41 @@ export function AdminSapPage() {
     return subscribeSapStore(() => setSapState(loadSapState()));
   }, [isLiveSupabase]);
 
+  const effectiveSemesters = React.useMemo<SapSemesterConfig[]>(() => {
+    if (isLiveSupabase) {
+      return (liveAdminConfig?.semesters ?? []).map((s) => ({
+        id: s.id,
+        academicYear: s.academicYearLabel,
+        semesterNumber: s.semesterNo,
+        startDate: s.startDate,
+        endDate: s.endDate,
+        status:
+          s.status === "OPEN" ? "OPEN" : s.status === "LOCKED" ? "LOCKED" : "FINALIZED",
+        openedBy: s.updatedBy,
+        openedAt: s.updatedAt,
+        batchNo: s.batchNo,
+        department: s.department,
+      })) as Array<SapSemesterConfig & { batchNo?: string; department?: string }>;
+    }
+    return sapState.semesters;
+  }, [isLiveSupabase, liveAdminConfig?.semesters, sapState.semesters]);
+
+  const effectiveSubmissions = isLiveSupabase
+    ? liveSapBundle?.submissions ?? []
+    : sapState.submissions;
+
   const [selectedSemId, setSelectedSemId] = React.useState(
     sapState.semesters[0]?.id ?? "2026-2027-SEM5"
   );
+  React.useEffect(() => {
+    if (
+      effectiveSemesters.length > 0 &&
+      !effectiveSemesters.some((s) => s.id === selectedSemId)
+    ) {
+      setSelectedSemId(effectiveSemesters[0].id);
+    }
+  }, [effectiveSemesters, selectedSemId]);
+
   const [deptFilter, setDeptFilter] = React.useState("All");
   const [batchFilter, setBatchFilter] = React.useState("All");
   const [catFilter, setCatFilter] = React.useState<"All" | SapCategoryNumber>("All");
@@ -96,11 +147,29 @@ export function AdminSapPage() {
   >("All");
   const [searchQuery, setSearchQuery] = React.useState("");
 
-  // Create Semester Form
+  // Create Semester Form (linked to Admin Batch -> fetches AY + dates automatically)
+  const [liveBatchNo, setLiveBatchNo] = React.useState("");
   const [newYear, setNewYear] = React.useState("2026 – 2027");
-  const [newSemNo, setNewSemNo] = React.useState("7");
+  const [newSemNo, setNewSemNo] = React.useState("1");
   const [newStart, setNewStart] = React.useState("2027-07-01");
   const [newEnd, setNewEnd] = React.useState("2027-12-31");
+  const [liveBusy, setLiveBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!isLiveSupabase || !liveAdminConfig?.batches.length) return;
+    const chosen =
+      liveAdminConfig.batches.find((b) => b.batchNo === liveBatchNo) ??
+      liveAdminConfig.batches[0];
+    setLiveBatchNo(chosen.batchNo);
+    setNewYear(chosen.academicYearLabel);
+    const matchedAy =
+      liveAdminConfig.academicYears.find((y) => y.id === chosen.academicYearId) ??
+      liveAdminConfig.academicYears.find((y) => y.label === chosen.academicYearLabel);
+    if (matchedAy) {
+      setNewStart(matchedAy.startDate);
+      setNewEnd(matchedAy.endDate);
+    }
+  }, [isLiveSupabase, liveAdminConfig?.batches, liveAdminConfig?.academicYears, liveBatchNo]);
 
   // Semester Lifecycle Modal
   const [lifecycleTarget, setLifecycleTarget] = React.useState<{
@@ -138,10 +207,21 @@ export function AdminSapPage() {
   };
 
   const activeSemester =
-    sapState.semesters.find((s) => s.id === selectedSemId) ?? sapState.semesters[0];
+    effectiveSemesters.find((s) => s.id === selectedSemId) ?? effectiveSemesters[0];
 
   // Build institutional student list across all submissions + cohort roster
   const allStudents = React.useMemo(() => {
+    if (isLiveSupabase) {
+      return (liveSapBundle?.students ?? []).map((s) => ({
+        rollNo: s.rollNo,
+        name: s.name,
+        department: s.department,
+        batchCode: s.batchCode,
+        classSection: s.classSection,
+        mentorName: s.assignedMentorCode || "Assigned Mentor",
+        academicYears: s.academicYears || "",
+      }));
+    }
     const map = new Map<
       string,
       {
@@ -179,7 +259,7 @@ export function AdminSapPage() {
       }
     }
     return Array.from(map.values());
-  }, [sapState.submissions]);
+  }, [isLiveSupabase, liveSapBundle?.students, sapState.submissions]);
 
   const studentSummaryRows = React.useMemo(() => {
     if (!activeSemester) return [];
@@ -197,14 +277,14 @@ export function AdminSapPage() {
           semesterNumber: activeSemester.semesterNumber,
           semesterStatus: activeSemester.status,
           degreeProgram: "BE/BTech",
-          submissions: sapState.submissions,
+          submissions: effectiveSubmissions,
         }),
       }));
-  }, [allStudents, activeSemester, deptFilter, batchFilter, sapState.submissions]);
+  }, [allStudents, activeSemester, deptFilter, batchFilter, effectiveSubmissions]);
 
   const filteredSubmissions = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return sapState.submissions.filter((sub) => {
+    return effectiveSubmissions.filter((sub) => {
       if (deptFilter !== "All" && sub.department !== deptFilter) return false;
       if (batchFilter !== "All" && sub.batchCode !== batchFilter) return false;
       if (catFilter !== "All" && sub.categoryNumber !== catFilter) return false;
@@ -217,12 +297,12 @@ export function AdminSapPage() {
         sub.eventTitle.toLowerCase().includes(q)
       );
     });
-  }, [sapState.submissions, deptFilter, batchFilter, catFilter, statusFilter, searchQuery]);
+  }, [effectiveSubmissions, deptFilter, batchFilter, catFilter, statusFilter, searchQuery]);
 
-  const totalPending = sapState.submissions.filter(
+  const totalPending = effectiveSubmissions.filter(
     (s) => s.status === "PENDING" || s.status === "CLARIFICATION_REQUESTED"
   ).length;
-  const totalPaccApproved = sapState.submissions
+  const totalPaccApproved = effectiveSubmissions
     .filter((s) => s.categoryNumber === 9 && s.status === "APPROVED")
     .reduce((acc, s) => acc + (s.mentorReview?.awardedPoints ?? 0), 0);
 
@@ -250,10 +330,40 @@ export function AdminSapPage() {
     showToast("Exported Semester SAP summary CSV report.");
   };
 
-  const handleCreateSemester = (e: React.FormEvent) => {
+  const handleCreateSemester = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canMutate) {
-      showToast("SAP governance mutations are disabled in Read-only Preview.", "err");
+    if (!canGovernSap || liveBusy) {
+      if (!canGovernSap) showToast("SAP governance mutations are disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (isLiveSupabase) {
+      const batchObj = (liveAdminConfig?.batches ?? []).find((b) => b.batchNo === liveBatchNo);
+      if (!batchObj) {
+        showToast("Create an Academic Year and Batch first before creating a semester.", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        const created = await createSemesterInDb({
+          academicYearId: batchObj.academicYearId,
+          academicYearLabel: batchObj.academicYearLabel,
+          semesterNo: Number(newSemNo),
+          department: batchObj.department,
+          batchNo: batchObj.batchNo,
+          startDate: newStart,
+          endDate: newEnd,
+          status: "OPEN",
+        });
+        setSelectedSemId(created.id);
+        await reloadLiveSap();
+        showToast(
+          `Created & opened Semester ${created.semesterNo} for batch ${created.batchNo} (${created.academicYearLabel}) across SGI, SAP & Attendance.`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not create semester.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
       return;
     }
     try {
@@ -272,11 +382,39 @@ export function AdminSapPage() {
     }
   };
 
-  const confirmLifecycleChange = (e: React.FormEvent) => {
+  const confirmLifecycleChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!lifecycleTarget) return;
-    if (!canMutate) {
+    if (!lifecycleTarget || liveBusy) return;
+    if (!canGovernSap) {
       showToast("SAP lifecycle updates are disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (isLiveSupabase) {
+      const rawSem = (liveAdminConfig?.semesters ?? []).find((s) => s.id === lifecycleTarget.sem.id);
+      if (!rawSem) {
+        showToast("Institutional semester record not found.", "err");
+        return;
+      }
+      const nextDbStatus: InstitutionalSemesterConfig["status"] =
+        lifecycleTarget.targetStatus === "OPEN"
+          ? "OPEN"
+          : lifecycleTarget.targetStatus === "LOCKED"
+            ? "LOCKED"
+            : "CLOSED";
+      setLiveBusy(true);
+      try {
+        await updateSemesterStatusInDb(rawSem, nextDbStatus, lifecycleReason);
+        setLifecycleTarget(null);
+        setLifecycleReason("");
+        await reloadLiveSap();
+        showToast(
+          `Semester ${rawSem.semesterNo} (${rawSem.batchNo}) set to ${nextDbStatus} in Supabase.`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Lifecycle change failed.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
       return;
     }
     try {
@@ -297,11 +435,31 @@ export function AdminSapPage() {
     }
   };
 
-  const confirmExceptionalCorrection = (e: React.FormEvent) => {
+  const confirmExceptionalCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!exceptionalTarget) return;
-    if (!canMutate) {
+    if (!exceptionalTarget || liveBusy) return;
+    if (!canGovernSap) {
       showToast("SAP exceptional corrections are disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (isLiveSupabase) {
+      setLiveBusy(true);
+      try {
+        await decideLiveSapSubmission({
+          submissionId: exceptionalTarget.id,
+          decision: excStatus,
+          awardedPoints: excStatus === "APPROVED" ? Number(excPoints) : 0,
+          remarks: excReason,
+        });
+        setExceptionalTarget(null);
+        setExcReason("");
+        await reloadLiveSap();
+        showToast(`Applied Admin SAP decision (${excStatus}) with immutable audit log.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Correction failed.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
       return;
     }
     try {
@@ -349,7 +507,7 @@ export function AdminSapPage() {
     : null;
 
   if (isLiveSupabase) {
-    if (liveSapLoading && !liveSapBundle) {
+    if (liveSapLoading && !liveData) {
       return (
         <AppShell portal="admin" title="Admin SAP Governance">
           <Skeleton className="h-96 w-full rounded-2xl" />
@@ -363,94 +521,20 @@ export function AdminSapPage() {
         </AppShell>
       );
     }
-
-    const liveSubs = liveSapBundle?.submissions ?? [];
-    const liveSemesters = liveSapBundle?.semesters ?? [];
-    return (
-      <AppShell
-        portal="admin"
-        title="Admin SAP Governance"
-        subtitle="Institutional Student Activity Points Oversight (Live Supabase)"
-        breadcrumbs={[
-          { label: "Admin Portal", to: "/admin/dashboard" },
-          { label: "SAP Governance" },
-        ]}
-      >
-        <div className="space-y-6">
-          <ReadOnlyPreviewBanner
-            moduleName="Admin SAP Governance"
-            description="Live database SAP submissions and semesters are shown below. Creating/locking SAP semesters and editing scoring rules are disabled until dedicated Supabase SAP governance RPCs are implemented."
-          />
-
-          <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <KpiCard label="Configured Semesters" value={`${liveSemesters.length}`} subtext="Institutional SAP windows" icon={Award} />
-            <KpiCard label="Total SAP Submissions" value={`${liveSubs.length}`} subtext={`${liveSubs.filter((s) => s.status === "APPROVED").length} approved`} icon={CheckCircle2} />
-            <KpiCard label="Pending Review" value={`${liveSubs.filter((s) => s.status === "PENDING").length}`} subtext="Max 5.0 points / semester" icon={ClipboardCheck} />
-          </section>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
-              <CardTitle className="text-base">
-                Institutional SAP Submissions ({liveSubs.length})
-              </CardTitle>
-              <Button type="button" size="sm" disabled={!canMutate} className="text-xs">
-                Create &amp; Open SAP Semester
-              </Button>
-            </CardHeader>
-            <CardContent>
-              {liveSubs.length === 0 ? (
-                <EmptyState
-                  icon={Award}
-                  title="No SAP submissions recorded"
-                  description="Student SAP activity entries stored in Supabase will appear here."
-                />
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Roll No</TableHead>
-                      <TableHead>Student</TableHead>
-                      <TableHead>Event</TableHead>
-                      <TableHead>Sem / AY</TableHead>
-                      <TableHead className="text-center">Claimed / Awarded</TableHead>
-                      <TableHead>Status</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {liveSubs.map((sub) => (
-                      <TableRow key={sub.id}>
-                        <TableCell className="font-mono text-xs font-semibold">{sub.studentRoll}</TableCell>
-                        <TableCell className="text-xs">{sub.studentName}</TableCell>
-                        <TableCell className="text-xs">{sub.eventTitle}</TableCell>
-                        <TableCell className="text-xs">Sem {sub.semesterNumber} · {sub.academicYear}</TableCell>
-                        <TableCell className="text-center font-mono text-xs">
-                          {sub.claimedPoints} / {sub.mentorReview?.awardedPoints ?? "—"}
-                        </TableCell>
-                        <TableCell><Badge variant="outline" className="text-[10px]">{sub.status}</Badge></TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
-        </div>
-      </AppShell>
-    );
   }
 
   return (
     <AppShell
       portal="admin"
       title="Admin SAP Governance"
-      subtitle="Institutional Student Activity Points Lifecycle, Rules Configuration, PaCC Oversight & Audit History"
+      subtitle="Institutional Student Activity Points Lifecycle Linked with Batches & Semesters"
       breadcrumbs={[
         { label: "Admin Portal", to: "/admin/dashboard" },
         { label: "SAP Governance" },
       ]}
     >
       <div className="space-y-6">
-        {!canMutate && (
+        {!isLiveSupabase && !canMutate && (
           <ReadOnlyPreviewBanner moduleName="Admin SAP Governance" />
         )}
         {notice && (
@@ -469,10 +553,10 @@ export function AdminSapPage() {
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4 print:hidden">
           <KpiCard
             label="Active SAP Semesters"
-            value={`${sapState.semesters.length}`}
-            subtext={`${sapState.semesters.filter((s) => s.status === "OPEN").length} Open · ${
-              sapState.semesters.filter((s) => s.status === "FINALIZED").length
-            } Finalized`}
+            value={`${effectiveSemesters.length}`}
+            subtext={`${effectiveSemesters.filter((s) => s.status === "OPEN").length} Open · ${
+              effectiveSemesters.filter((s) => s.status === "FINALIZED").length
+            } Closed/Finalized`}
             icon={Award}
           />
           <KpiCard
@@ -490,9 +574,9 @@ export function AdminSapPage() {
             icon={ShieldAlert}
           />
           <KpiCard
-            label="Immutable Audit Entries"
-            value={`${sapState.auditLogs.length}`}
-            subtext="All admin & mentor actions logged"
+            label="Total SAP Submissions"
+            value={`${effectiveSubmissions.length}`}
+            subtext="All admin & mentor actions audited"
             icon={History}
           />
         </section>
@@ -501,10 +585,12 @@ export function AdminSapPage() {
           <TabsList className="flex-wrap print:hidden">
             <TabsTrigger value="semesters">Semester Lifecycle &amp; Student Summaries</TabsTrigger>
             <TabsTrigger value="submissions">
-              Submissions &amp; Exceptional Corrections ({sapState.submissions.length})
+              Submissions &amp; Exceptional Corrections ({effectiveSubmissions.length})
             </TabsTrigger>
             <TabsTrigger value="rules">Scoring Rules Config (Cat 1–8)</TabsTrigger>
-            <TabsTrigger value="audit">Audit History ({sapState.auditLogs.length})</TabsTrigger>
+            {!isLiveSupabase && (
+              <TabsTrigger value="audit">Audit History ({sapState.auditLogs.length})</TabsTrigger>
+            )}
           </TabsList>
 
           {/* TAB 1: Semester Lifecycle + Student Summaries */}
@@ -514,21 +600,55 @@ export function AdminSapPage() {
                 <CardHeader className="pb-3">
                   <CardTitle className="flex items-center gap-2 text-base">
                     <Plus className="h-4 w-4 text-primary" />
-                    Open SAP Academic Semester Window
+                    Open Batch Semester (SGI · SAP · Attendance)
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <form onSubmit={handleCreateSemester} className="space-y-3 text-xs">
-                    <div>
-                      <Label className="text-xs">Academic Year *</Label>
-                      <Input
-                        value={newYear}
-                        onChange={(e) => setNewYear(e.target.value)}
-                        placeholder="e.g., 2026 – 2027"
-                        className="mt-1 h-8 text-xs"
-                        required
-                      />
-                    </div>
+                  <form onSubmit={(e) => void handleCreateSemester(e)} className="space-y-3 text-xs">
+                    {isLiveSupabase ? (
+                      <>
+                        {(liveAdminConfig?.academicYears.length === 0 ||
+                          liveAdminConfig?.batches.length === 0) && (
+                          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+                            Create an Academic Year and Batch first before opening a Semester.
+                          </div>
+                        )}
+                        <div>
+                          <Label className="text-xs">Linked Batch *</Label>
+                          <select
+                            aria-label="SAP semester batch"
+                            value={liveBatchNo}
+                            onChange={(e) => setLiveBatchNo(e.target.value)}
+                            className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+                            required
+                          >
+                            {(liveAdminConfig?.batches ?? []).length === 0 && (
+                              <option value="">Create Batch first</option>
+                            )}
+                            {(liveAdminConfig?.batches ?? []).map((b) => (
+                              <option key={b.id} value={b.batchNo}>
+                                {b.batchNo} · {b.department} ({b.academicYearLabel})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <Label className="text-xs">Academic Year (Fetched from Batch)</Label>
+                          <Input value={newYear} readOnly className="mt-1 h-8 bg-muted/40 text-xs" />
+                        </div>
+                      </>
+                    ) : (
+                      <div>
+                        <Label className="text-xs">Academic Year *</Label>
+                        <Input
+                          value={newYear}
+                          onChange={(e) => setNewYear(e.target.value)}
+                          placeholder="e.g., 2026 – 2027"
+                          className="mt-1 h-8 text-xs"
+                          required
+                        />
+                      </div>
+                    )}
                     <div>
                       <Label className="text-xs">Semester Number (1–8) *</Label>
                       <Input
@@ -553,7 +673,7 @@ export function AdminSapPage() {
                         />
                       </div>
                       <div>
-                        <Label className="text-xs">End Date *</Label>
+                        <Label className="text-xs">Tentative End Date *</Label>
                         <Input
                           type="date"
                           value={newEnd}
@@ -563,8 +683,17 @@ export function AdminSapPage() {
                         />
                       </div>
                     </div>
-                    <Button type="submit" size="sm" disabled={!canMutate} className="w-full text-xs">
-                      Create &amp; Open SAP Semester
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={
+                        !canGovernSap ||
+                        liveBusy ||
+                        (isLiveSupabase && (liveAdminConfig?.batches.length ?? 0) === 0)
+                      }
+                      className="w-full text-xs"
+                    >
+                      {liveBusy ? "Opening..." : "Create & Open SAP Semester"}
                     </Button>
                   </form>
                 </CardContent>
@@ -573,89 +702,101 @@ export function AdminSapPage() {
               <Card className="xl:col-span-8">
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base">
-                    Semester Lifecycle Controls (Open → Locked → Finalized)
+                    Semester Lifecycle Controls (Manual Close / Reopen / Lock)
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3 text-xs">
-                  {sapState.semesters.map((sem) => (
-                    <div
-                      key={sem.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 p-3.5"
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold text-foreground">
-                            {sem.academicYear} · Semester {sem.semesterNumber}
-                          </span>
-                          <Badge
-                            variant={
-                              sem.status === "OPEN"
-                                ? "success"
-                                : sem.status === "LOCKED"
-                                  ? "warning"
-                                  : "default"
-                            }
-                            className="text-[10px]"
-                          >
-                            {sem.status}
-                          </Badge>
-                        </div>
-                        <div className="mt-1 font-mono text-[11px] text-muted-foreground">
-                          Window: {sem.startDate} to {sem.endDate}
-                        </div>
-                      </div>
+                  {effectiveSemesters.length === 0 ? (
+                    <EmptyState
+                      icon={Award}
+                      title="No semesters created yet"
+                      description="Create an Academic Year and Batch first, then open a semester on the left."
+                    />
+                  ) : (
+                    effectiveSemesters.map((sem) => {
+                      const batchTag = (sem as SapSemesterConfig & { batchNo?: string; department?: string }).batchNo;
+                      return (
+                        <div
+                          key={sem.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 p-3.5"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-foreground">
+                                {sem.academicYear} · Semester {sem.semesterNumber}
+                                {batchTag ? ` · ${batchTag}` : ""}
+                              </span>
+                              <Badge
+                                variant={
+                                  sem.status === "OPEN"
+                                    ? "success"
+                                    : sem.status === "LOCKED"
+                                      ? "warning"
+                                      : "default"
+                                }
+                                className="text-[10px]"
+                              >
+                                {sem.status}
+                              </Badge>
+                            </div>
+                            <div className="mt-1 font-mono text-[11px] text-muted-foreground">
+                              Window: {sem.startDate} to {sem.endDate} (Tentative)
+                            </div>
+                          </div>
 
-                      <div className="flex flex-wrap gap-1.5">
-                        {sem.status === "OPEN" && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={!canMutate}
-                            onClick={() => {
-                              setLifecycleReason("");
-                              setLifecycleTarget({ sem, targetStatus: "LOCKED" });
-                            }}
-                            className="h-7 gap-1 text-[11px]"
-                          >
-                            <Lock className="h-3 w-3" />
-                            Lock Semester
-                          </Button>
-                        )}
-                        {sem.status === "LOCKED" && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={!canMutate}
-                            onClick={() => {
-                              setLifecycleReason("");
-                              setLifecycleTarget({ sem, targetStatus: "OPEN" });
-                            }}
-                            className="h-7 gap-1 text-[11px]"
-                          >
-                            <LockOpen className="h-3 w-3" />
-                            Reopen Semester
-                          </Button>
-                        )}
-                        {sem.status !== "FINALIZED" && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={!canMutate}
-                            onClick={() => {
-                              setLifecycleReason("");
-                              setLifecycleTarget({ sem, targetStatus: "FINALIZED" });
-                            }}
-                            className="h-7 gap-1 text-[11px]"
-                          >
-                            <CheckCircle2 className="h-3 w-3" />
-                            Finalize SAP
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                          <div className="flex flex-wrap gap-1.5">
+                            {sem.status === "OPEN" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={!canGovernSap}
+                                onClick={() => {
+                                  setLifecycleReason("");
+                                  setLifecycleTarget({ sem, targetStatus: "LOCKED" });
+                                }}
+                                className="h-7 gap-1 text-[11px]"
+                              >
+                                <Lock className="h-3 w-3" />
+                                Lock Semester
+                              </Button>
+                            )}
+                            {sem.status !== "OPEN" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={!canGovernSap}
+                                onClick={() => {
+                                  setLifecycleReason("");
+                                  setLifecycleTarget({ sem, targetStatus: "OPEN" });
+                                }}
+                                className="h-7 gap-1 text-[11px]"
+                              >
+                                <LockOpen className="h-3 w-3" />
+                                Reopen Semester
+                              </Button>
+                            )}
+                            {sem.status !== "FINALIZED" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={!canGovernSap}
+                                onClick={() => {
+                                  setLifecycleReason("");
+                                  setLifecycleTarget({ sem, targetStatus: "FINALIZED" });
+                                }}
+                                className="h-7 gap-1 text-[11px]"
+                              >
+                                <CheckCircle2 className="h-3 w-3" />
+                                Close Semester
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
                 </CardContent>
               </Card>
             </div>
@@ -688,7 +829,7 @@ export function AdminSapPage() {
                     onChange={(e) => setSelectedSemId(e.target.value)}
                     className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
                   >
-                    {sapState.semesters.map((s) => (
+                    {effectiveSemesters.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.academicYear} · Semester {s.semesterNumber} ({s.status})
                       </option>
@@ -888,7 +1029,7 @@ export function AdminSapPage() {
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={!canMutate}
+                        disabled={!canGovernSap}
                         onClick={() => {
                           setExceptionalTarget(sub);
                           setExcStatus(sub.status === "REJECTED" ? "REJECTED" : "APPROVED");
@@ -1043,15 +1184,15 @@ export function AdminSapPage() {
               >
                 Cancel
               </Button>
-              <Button type="submit" form="admin-sap-lifecycle-form" size="sm" disabled={!canMutate}>
-                Confirm {lifecycleTarget?.targetStatus}
+              <Button type="submit" form="admin-sap-lifecycle-form" size="sm" disabled={!canGovernSap || liveBusy}>
+                {liveBusy ? "Updating..." : `Confirm ${lifecycleTarget?.targetStatus}`}
               </Button>
             </>
           }
         >
           <form
             id="admin-sap-lifecycle-form"
-            onSubmit={confirmLifecycleChange}
+            onSubmit={(e) => void confirmLifecycleChange(e)}
             className="space-y-3 text-xs"
           >
             <Label className="text-xs">Mandatory Audit Reason *</Label>
@@ -1085,15 +1226,15 @@ export function AdminSapPage() {
               >
                 Cancel
               </Button>
-              <Button type="submit" form="admin-sap-exc-form" size="sm" variant="destructive" disabled={!canMutate}>
-                Apply Correction
+              <Button type="submit" form="admin-sap-exc-form" size="sm" variant="destructive" disabled={!canGovernSap || liveBusy}>
+                {liveBusy ? "Applying..." : "Apply Correction"}
               </Button>
             </>
           }
         >
           <form
             id="admin-sap-exc-form"
-            onSubmit={confirmExceptionalCorrection}
+            onSubmit={(e) => void confirmExceptionalCorrection(e)}
             className="space-y-3 text-xs"
           >
             <div>
@@ -1206,7 +1347,7 @@ export function AdminSapPage() {
                       : null,
                 }}
                 summary={printTarget.summary}
-                submissions={sapState.submissions}
+                submissions={effectiveSubmissions}
                 scoringRules={sapState.scoringRules}
               />
             </div>

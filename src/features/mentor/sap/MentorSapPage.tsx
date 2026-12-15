@@ -23,7 +23,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
-import { fetchLiveRoleSapBundle } from "@/services/liveRolePortalService";
+import {
+  decideLiveSapSubmission,
+  fetchLiveRoleSapBundle,
+} from "@/services/liveRolePortalService";
 import {
   canMutatePreviewModule,
   ReadOnlyPreviewBanner,
@@ -80,15 +83,26 @@ export function MentorSapPage() {
   const mentorName =
     session?.role === "mentor" ? session.name : isLiveSupabase ? "" : MOCK_MENTOR_PROFILE.name;
 
+  const effectiveSemesters = isLiveSupabase
+    ? liveSapBundle?.semesters ?? []
+    : sapState.semesters;
+  const effectiveAcademicYears = React.useMemo(
+    () =>
+      isLiveSupabase
+        ? Array.from(new Set(effectiveSemesters.map((s) => s.academicYear)))
+        : sapState.academicYears,
+    [isLiveSupabase, effectiveSemesters, sapState.academicYears]
+  );
+
   // Strictly scope submissions to students assigned to this Mentor
   const assignedSubmissions = React.useMemo(
     () =>
       isLiveSupabase
-        ? []
+        ? liveSapBundle?.submissions ?? []
         : sapState.submissions.filter(
             (s) => s.assignedMentorId.toUpperCase() === mentorId.trim().toUpperCase()
           ),
-    [isLiveSupabase, sapState.submissions, mentorId]
+    [isLiveSupabase, liveSapBundle?.submissions, sapState.submissions, mentorId]
   );
 
   const [queueFilter, setQueueFilter] = React.useState<
@@ -117,6 +131,9 @@ export function MentorSapPage() {
 
   // Print Report Selector State
   const assignedStudentList = React.useMemo(() => {
+    if (isLiveSupabase) {
+      return liveSapBundle?.students ?? [];
+    }
     const map = new Map<string, { rollNo: string; name: string; classSection: string; department: string; academicYears: string }>();
     for (const s of assignedSubmissions) {
       if (!map.has(s.studentRoll)) {
@@ -143,14 +160,15 @@ export function MentorSapPage() {
       }
     }
     return Array.from(map.values());
-  }, [assignedSubmissions, mentorId]);
+  }, [isLiveSupabase, liveSapBundle?.students, assignedSubmissions, mentorId]);
 
   const [reportStudentRoll, setReportStudentRoll] = React.useState(
     assignedStudentList[0]?.rollNo ?? ""
   );
   const [reportSemId, setReportSemId] = React.useState(
-    sapState.semesters[0]?.id ?? ""
+    effectiveSemesters[0]?.id ?? ""
   );
+  const [reviewBusy, setReviewBusy] = React.useState(false);
   const [previewDoc, setPreviewDoc] = React.useState<ViewableDocument | null>(null);
   const [notice, setNotice] = React.useState<{ text: string; tone: "ok" | "err" } | null>(
     null
@@ -170,6 +188,15 @@ export function MentorSapPage() {
     }
   }, [assignedStudentList, reportStudentRoll]);
 
+  React.useEffect(() => {
+    if (
+      effectiveSemesters.length > 0 &&
+      !effectiveSemesters.some((s) => s.id === reportSemId)
+    ) {
+      setReportSemId(effectiveSemesters[0].id);
+    }
+  }, [effectiveSemesters, reportSemId]);
+
   const filteredQueue = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return assignedSubmissions.filter((sub) => {
@@ -178,94 +205,7 @@ export function MentorSapPage() {
       if (semFilter !== "All" && String(sub.semesterNumber) !== semFilter) return false;
       if (catFilter !== "All" && sub.categoryNumber !== catFilter) return false;
       if (!q) return true;
-      if (isLiveSupabase) {
-    if (liveSapLoading && !liveSapBundle) {
       return (
-        <AppShell portal="mentor" title="Mentor SAP Approval Console">
-          <Skeleton className="h-96 w-full rounded-2xl" />
-        </AppShell>
-      );
-    }
-    if (liveSapError) {
-      return (
-        <AppShell portal="mentor" title="Mentor SAP Approval Console">
-          <ErrorState message={liveSapError} onRetry={() => void reloadLiveSap()} />
-        </AppShell>
-      );
-    }
-
-    const liveSubs = liveSapBundle?.submissions ?? [];
-    const pendingLiveSubs = liveSubs.filter((s) => s.status === "PENDING");
-    return (
-      <AppShell
-        portal="mentor"
-        title="Mentor SAP Approval Console"
-        subtitle={`Assigned Mentor: ${mentorName || session?.name || ""} · Live SAP Submissions`}
-        breadcrumbs={[
-          { label: "Mentor Portal", to: "/mentor/dashboard" },
-          { label: "SAP Approvals" },
-        ]}
-      >
-        <div className="space-y-6">
-          <ReadOnlyPreviewBanner
-            moduleName="Mentor SAP Approval Console"
-            description="Live database SAP submissions are listed below. Mentor SAP approval/rejection actions remain read-only until dedicated SAP write RPCs are added to Supabase."
-          />
-          <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <KpiCard label="Total Cohort SAP Rows" value={`${liveSubs.length}`} subtext="Stored in Supabase" icon={Award} />
-            <KpiCard label="Pending Review" value={`${pendingLiveSubs.length}`} subtext="Awaiting SAP decision RPC" icon={Clock} />
-            <KpiCard
-              label="Approved Submissions"
-              value={`${liveSubs.filter((s) => s.status === "APPROVED").length}`}
-              subtext="Max 5.0 pts / semester"
-              icon={CheckCircle2}
-            />
-          </section>
-
-          {liveSubs.length === 0 ? (
-            <EmptyState
-              icon={Award}
-              title="No SAP submissions found for assigned students"
-              description="Student SAP activity submissions stored in Supabase will appear here."
-            />
-          ) : (
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">
-                  Cohort SAP Submissions ({liveSubs.length})
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3 text-xs">
-                {liveSubs.map((sub) => (
-                  <div
-                    key={sub.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 p-3.5"
-                  >
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-bold text-primary">{sub.studentRoll}</span>
-                        <span className="font-semibold text-foreground">{sub.studentName}</span>
-                        <Badge variant="outline">{sub.status}</Badge>
-                      </div>
-                      <p className="mt-1 text-muted-foreground">
-                        {sub.eventTitle} · Sem {sub.semesterNumber} ({sub.academicYear}) · Claimed{" "}
-                        {sub.claimedPoints} pts
-                      </p>
-                    </div>
-                    <Button type="button" size="sm" disabled={!canMutate} className="text-xs">
-                      Review Locked
-                    </Button>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          )}
-        </div>
-      </AppShell>
-    );
-  }
-
-  return (
         sub.id.toLowerCase().includes(q) ||
         sub.studentName.toLowerCase().includes(q) ||
         sub.studentRoll.toLowerCase().includes(q) ||
@@ -295,11 +235,35 @@ export function MentorSapPage() {
     setReviewRemarks("");
   };
 
-  const confirmReviewDecision = (e: React.FormEvent) => {
+  const canReview = isLiveSupabase ? session?.role === "mentor" : canMutate;
+
+  const confirmReviewDecision = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reviewTarget) return;
-    if (!canMutate) {
+    if (!reviewTarget || reviewBusy) return;
+    if (!canReview) {
       showToast("SAP review decisions are disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (isLiveSupabase) {
+      setReviewBusy(true);
+      try {
+        await decideLiveSapSubmission({
+          submissionId: reviewTarget.sub.id,
+          decision: reviewTarget.decision,
+          awardedPoints:
+            reviewTarget.decision === "APPROVED" ? Number(awardedInput) : 0,
+          remarks: reviewRemarks,
+        });
+        showToast(
+          `SAP submission marked ${reviewTarget.decision} in Supabase.`
+        );
+        setReviewTarget(null);
+        await reloadLiveSap();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Review failed.", "err");
+      } finally {
+        setReviewBusy(false);
+      }
       return;
     }
     try {
@@ -346,12 +310,12 @@ export function MentorSapPage() {
   };
 
   const activeReportSemester =
-    sapState.semesters.find((s) => s.id === reportSemId) ?? sapState.semesters[0];
+    effectiveSemesters.find((s) => s.id === reportSemId) ?? effectiveSemesters[0];
   const selectedReportStu =
     assignedStudentList.find((s) => s.rollNo === reportStudentRoll) ??
     assignedStudentList[0];
   const resolvedDefaultPhoto =
-    selectedReportStu?.rollNo === "22CSE048"
+    !isLiveSupabase && selectedReportStu?.rollNo === "22CSE048"
       ? getResolvedStudentProfile().photoUrl
       : null;
 
@@ -362,7 +326,7 @@ export function MentorSapPage() {
         semesterNumber: activeReportSemester.semesterNumber,
         semesterStatus: activeReportSemester.status,
         degreeProgram: "BE/BTech",
-        submissions: sapState.submissions,
+        submissions: assignedSubmissions,
       })
     : null;
 
@@ -381,90 +345,20 @@ export function MentorSapPage() {
         </AppShell>
       );
     }
-
-    const liveSubs = liveSapBundle?.submissions ?? [];
-    const pendingLiveSubs = liveSubs.filter((s) => s.status === "PENDING");
-    return (
-      <AppShell
-        portal="mentor"
-        title="Mentor SAP Approval Console"
-        subtitle={`Assigned Mentor: ${mentorName || session?.name || ""} · Live SAP Submissions`}
-        breadcrumbs={[
-          { label: "Mentor Portal", to: "/mentor/dashboard" },
-          { label: "SAP Approvals" },
-        ]}
-      >
-        <div className="space-y-6">
-          <ReadOnlyPreviewBanner
-            moduleName="Mentor SAP Approval Console"
-            description="Live database SAP submissions are listed below. Mentor SAP approval/rejection actions remain read-only until dedicated SAP write RPCs are added to Supabase."
-          />
-          <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <KpiCard label="Total Cohort SAP Rows" value={`${liveSubs.length}`} subtext="Stored in Supabase" icon={Award} />
-            <KpiCard label="Pending Review" value={`${pendingLiveSubs.length}`} subtext="Awaiting SAP decision RPC" icon={Clock} />
-            <KpiCard
-              label="Approved Submissions"
-              value={`${liveSubs.filter((s) => s.status === "APPROVED").length}`}
-              subtext="Max 5.0 pts / semester"
-              icon={CheckCircle2}
-            />
-          </section>
-
-          {liveSubs.length === 0 ? (
-            <EmptyState
-              icon={Award}
-              title="No SAP submissions found for assigned students"
-              description="Student SAP activity submissions stored in Supabase will appear here."
-            />
-          ) : (
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">
-                  Cohort SAP Submissions ({liveSubs.length})
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3 text-xs">
-                {liveSubs.map((sub) => (
-                  <div
-                    key={sub.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 p-3.5"
-                  >
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-bold text-primary">{sub.studentRoll}</span>
-                        <span className="font-semibold text-foreground">{sub.studentName}</span>
-                        <Badge variant="outline">{sub.status}</Badge>
-                      </div>
-                      <p className="mt-1 text-muted-foreground">
-                        {sub.eventTitle} · Sem {sub.semesterNumber} ({sub.academicYear}) · Claimed{" "}
-                        {sub.claimedPoints} pts
-                      </p>
-                    </div>
-                    <Button type="button" size="sm" disabled={!canMutate} className="text-xs">
-                      Review Locked
-                    </Button>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          )}
-        </div>
-      </AppShell>
-    );
   }
 
   return (
     <AppShell
       portal="mentor"
       title="Mentor SAP Approval Console"
-      subtitle={`Assigned Mentor: ${mentorName} (${mentorId}) · Independent 2026–27 KEC SAP Review`}
+      subtitle={`Assigned Mentor: ${mentorName || session?.name || ""} (${mentorId || session?.identifier || ""}) · Independent 2026–27 KEC SAP Review`}
       breadcrumbs={[
         { label: "Mentor Portal", to: "/mentor/dashboard" },
         { label: "SAP Approvals" },
       ]}
     >
       <div className="space-y-6">
-        {!canMutate && (
+        {!isLiveSupabase && !canMutate && (
           <ReadOnlyPreviewBanner moduleName="Mentor SAP Approval Console" />
         )}
         {notice && (
@@ -560,7 +454,7 @@ export function MentorSapPage() {
                     className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
                   >
                     <option value="All">All Academic Years</option>
-                    {sapState.academicYears.map((y) => (
+                    {effectiveAcademicYears.map((y) => (
                       <option key={y} value={y}>
                         {y}
                       </option>
@@ -607,101 +501,14 @@ export function MentorSapPage() {
                   />
                 ) : (
                   filteredQueue.map((sub) => {
-                    const semCfg = sapState.semesters.find(
+                    const semCfg = effectiveSemesters.find(
                       (s) =>
                         s.academicYear === sub.academicYear &&
                         s.semesterNumber === sub.semesterNumber
                     );
-                    const semBlocked = semCfg?.status !== "OPEN";
+                    const semBlocked = semCfg ? semCfg.status !== "OPEN" : false;
 
-                    if (isLiveSupabase) {
-    if (liveSapLoading && !liveSapBundle) {
-      return (
-        <AppShell portal="mentor" title="Mentor SAP Approval Console">
-          <Skeleton className="h-96 w-full rounded-2xl" />
-        </AppShell>
-      );
-    }
-    if (liveSapError) {
-      return (
-        <AppShell portal="mentor" title="Mentor SAP Approval Console">
-          <ErrorState message={liveSapError} onRetry={() => void reloadLiveSap()} />
-        </AppShell>
-      );
-    }
-
-    const liveSubs = liveSapBundle?.submissions ?? [];
-    const pendingLiveSubs = liveSubs.filter((s) => s.status === "PENDING");
-    return (
-      <AppShell
-        portal="mentor"
-        title="Mentor SAP Approval Console"
-        subtitle={`Assigned Mentor: ${mentorName || session?.name || ""} · Live SAP Submissions`}
-        breadcrumbs={[
-          { label: "Mentor Portal", to: "/mentor/dashboard" },
-          { label: "SAP Approvals" },
-        ]}
-      >
-        <div className="space-y-6">
-          <ReadOnlyPreviewBanner
-            moduleName="Mentor SAP Approval Console"
-            description="Live database SAP submissions are listed below. Mentor SAP approval/rejection actions remain read-only until dedicated SAP write RPCs are added to Supabase."
-          />
-          <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <KpiCard label="Total Cohort SAP Rows" value={`${liveSubs.length}`} subtext="Stored in Supabase" icon={Award} />
-            <KpiCard label="Pending Review" value={`${pendingLiveSubs.length}`} subtext="Awaiting SAP decision RPC" icon={Clock} />
-            <KpiCard
-              label="Approved Submissions"
-              value={`${liveSubs.filter((s) => s.status === "APPROVED").length}`}
-              subtext="Max 5.0 pts / semester"
-              icon={CheckCircle2}
-            />
-          </section>
-
-          {liveSubs.length === 0 ? (
-            <EmptyState
-              icon={Award}
-              title="No SAP submissions found for assigned students"
-              description="Student SAP activity submissions stored in Supabase will appear here."
-            />
-          ) : (
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">
-                  Cohort SAP Submissions ({liveSubs.length})
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3 text-xs">
-                {liveSubs.map((sub) => (
-                  <div
-                    key={sub.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 p-3.5"
-                  >
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-bold text-primary">{sub.studentRoll}</span>
-                        <span className="font-semibold text-foreground">{sub.studentName}</span>
-                        <Badge variant="outline">{sub.status}</Badge>
-                      </div>
-                      <p className="mt-1 text-muted-foreground">
-                        {sub.eventTitle} · Sem {sub.semesterNumber} ({sub.academicYear}) · Claimed{" "}
-                        {sub.claimedPoints} pts
-                      </p>
-                    </div>
-                    <Button type="button" size="sm" disabled={!canMutate} className="text-xs">
-                      Review Locked
-                    </Button>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          )}
-        </div>
-      </AppShell>
-    );
-  }
-
-  return (
+                    return (
                       <div
                         key={sub.id}
                         className="space-y-2.5 rounded-xl border border-border/80 bg-muted/25 p-4 text-xs"
@@ -802,7 +609,7 @@ export function MentorSapPage() {
                             <Button
                               type="button"
                               size="sm"
-                              disabled={!canMutate || semBlocked}
+                              disabled={!canReview || semBlocked}
                               onClick={() => openReviewModal(sub, "APPROVED")}
                               className="h-8 gap-1 text-xs"
                             >
@@ -813,7 +620,7 @@ export function MentorSapPage() {
                               type="button"
                               size="sm"
                               variant="outline"
-                              disabled={!canMutate || semBlocked}
+                              disabled={!canReview || semBlocked}
                               onClick={() =>
                                 openReviewModal(sub, "CLARIFICATION_REQUESTED")
                               }
@@ -825,7 +632,7 @@ export function MentorSapPage() {
                               type="button"
                               size="sm"
                               variant="destructive"
-                              disabled={!canMutate || semBlocked}
+                              disabled={!canReview || semBlocked}
                               onClick={() => openReviewModal(sub, "REJECTED")}
                               className="h-8 gap-1 text-xs"
                             >
@@ -947,7 +754,7 @@ export function MentorSapPage() {
                     onChange={(e) => setReportSemId(e.target.value)}
                     className="mt-1 block h-8 rounded-lg border border-input bg-background px-2.5 text-xs"
                   >
-                    {sapState.semesters.map((sem) => (
+                    {effectiveSemesters.map((sem) => (
                       <option key={sem.id} value={sem.id}>
                         {sem.academicYear} · Sem {sem.semesterNumber} ({sem.status})
                       </option>
@@ -987,7 +794,7 @@ export function MentorSapPage() {
                   photoUrl: resolvedDefaultPhoto,
                 }}
                 summary={reportSummary}
-                submissions={sapState.submissions}
+                submissions={assignedSubmissions}
                 scoringRules={sapState.scoringRules}
               />
             )}
@@ -1022,10 +829,10 @@ export function MentorSapPage() {
                 type="submit"
                 form="mentor-sap-review-form"
                 size="sm"
-                disabled={!canMutate}
+                disabled={!canReview || reviewBusy}
                 variant={reviewTarget?.decision === "REJECTED" ? "destructive" : "default"}
               >
-                Confirm {reviewTarget?.decision}
+                {reviewBusy ? "Saving..." : `Confirm ${reviewTarget?.decision}`}
               </Button>
             </>
           }

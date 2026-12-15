@@ -95,14 +95,17 @@ export async function handleAdminManageUsers(
       const identifier = cleanHeaderText(payload.identifier);
       const name = cleanHeaderText(payload.name);
       const department = cleanHeaderText(payload.department);
-      const batchNo = cleanHeaderText(payload.batch_no) || "All";
-      const yearLabel = cleanHeaderText(payload.year_label) || "III Year";
-      const section = cleanHeaderText(payload.section) || "A";
+      const batchNo = role === "admin" ? "All" : cleanHeaderText(payload.batch_no) || "All";
+      const yearLabel =
+        role === "student" ? cleanHeaderText(payload.year_label) || "III Year" : "All";
+      const section = role === "student" ? cleanHeaderText(payload.section) || "A" : "All";
       const phone = cleanHeaderText(payload.phone);
       const regNo = payload.reg_no ? cleanHeaderText(payload.reg_no) : null;
       const requestedMentorCode = cleanHeaderText(payload.assigned_mentor_code);
       const currentSemester =
-        payload.current_semester !== undefined ? Number(payload.current_semester) : 5;
+        payload.current_semester !== undefined && payload.current_semester !== null
+          ? Number(payload.current_semester)
+          : 1;
 
       if (!email || !EMAIL_RE.test(email)) {
         return jsonResponse({ error: "Valid email address is required." }, 400);

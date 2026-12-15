@@ -93,13 +93,13 @@ export function AdminAcademicsPage() {
   const [ayEnd, setAyEnd] = React.useState("2028-05-30");
   const [ayStatus, setAyStatus] = React.useState<AcademicYearConfig["status"]>("UPCOMING");
 
-  // Semester Form
+  // Semester Form (Batch linked -> Academic Year & Start/End Dates fetched automatically)
   const [semAy, setSemAy] = React.useState("");
-  const [semNo, setSemNo] = React.useState(5);
-  const [semDept, setSemDept] = React.useState("CSE");
+  const [semNo, setSemNo] = React.useState(1);
+  const [semDept, setSemDept] = React.useState("");
   const [semBatch, setSemBatch] = React.useState("");
-  const [semStart, setSemStart] = React.useState("2026-07-01");
-  const [semEnd, setSemEnd] = React.useState("2026-12-20");
+  const [semStart, setSemStart] = React.useState("");
+  const [semEnd, setSemEnd] = React.useState("");
   const [semModal, setSemModal] = React.useState<{
     sem: InstitutionalSemesterConfig;
     nextStatus: InstitutionalSemesterConfig["status"];
@@ -177,15 +177,33 @@ export function AdminAcademicsPage() {
         setExcPct(activeRule.attendanceExcellentPct);
       }
 
-      if (next.academicYears.length > 0) {
-        const preferredAy =
-          next.academicYears.find((y) => y.status === "ACTIVE") ?? next.academicYears[0];
-        setSemAy((prev) =>
-          prev && next.academicYears.some((y) => y.label === prev) ? prev : preferredAy.label
-        );
-      }
       if (next.batches.length > 0) {
-        setSemBatch((prev) => prev || next.batches[0].batchNo);
+        const selectedBatchObj =
+          next.batches.find((b) => b.batchNo === semBatch) ?? next.batches[0];
+        setSemBatch(selectedBatchObj.batchNo);
+        setSemDept(selectedBatchObj.department);
+        setSemAy(selectedBatchObj.academicYearLabel);
+        const linkedYear =
+          next.academicYears.find((y) => y.id === selectedBatchObj.academicYearId) ??
+          next.academicYears.find((y) => y.label === selectedBatchObj.academicYearLabel);
+        if (linkedYear) {
+          setSemStart(linkedYear.startDate);
+          setSemEnd(linkedYear.endDate);
+        }
+      } else {
+        setSemBatch("");
+        setSemDept("");
+        if (next.academicYears.length > 0) {
+          const preferredAy =
+            next.academicYears.find((y) => y.status === "ACTIVE") ?? next.academicYears[0];
+          setSemAy((prev) =>
+            prev && next.academicYears.some((y) => y.label === prev) ? prev : preferredAy.label
+          );
+          setSemStart(preferredAy.startDate);
+          setSemEnd(preferredAy.endDate);
+        } else {
+          setSemAy("");
+        }
       }
     } catch (err) {
       setBundle(null);
@@ -243,6 +261,22 @@ export function AdminAcademicsPage() {
     }
   };
 
+  const handleSelectSemBatch = (nextBatchNo: string) => {
+    setSemBatch(nextBatchNo);
+    if (!bundle) return;
+    const matchedBatch = bundle.batches.find((b) => b.batchNo === nextBatchNo);
+    if (!matchedBatch) return;
+    setSemDept(matchedBatch.department);
+    setSemAy(matchedBatch.academicYearLabel);
+    const matchedYear =
+      bundle.academicYears.find((y) => y.id === matchedBatch.academicYearId) ??
+      bundle.academicYears.find((y) => y.label === matchedBatch.academicYearLabel);
+    if (matchedYear) {
+      setSemStart(matchedYear.startDate);
+      setSemEnd(matchedYear.endDate);
+    }
+  };
+
   const handleCreateSemester = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bundle) return;
@@ -250,18 +284,26 @@ export function AdminAcademicsPage() {
     setFeedback("");
     setSubmitting(true);
     try {
-      const matchedYear = bundle.academicYears.find((y) => y.label === semAy);
+      const matchedBatch = bundle.batches.find((b) => b.batchNo === semBatch);
+      if (!matchedBatch) {
+        throw new Error(
+          "Create and select an institutional Batch (after creating an Academic Year) before provisioning a semester."
+        );
+      }
+      const matchedYear =
+        bundle.academicYears.find((y) => y.id === matchedBatch.academicYearId) ??
+        bundle.academicYears.find((y) => y.label === matchedBatch.academicYearLabel);
       if (!matchedYear) {
-        throw new Error("Create or select an Academic Year before provisioning a semester.");
+        throw new Error("Create or link an Academic Year for this batch before provisioning a semester.");
       }
       const created = await createSemesterInDb({
         academicYearId: matchedYear.id,
         academicYearLabel: matchedYear.label,
         semesterNo: semNo,
-        department: semDept,
-        batchNo: semBatch,
-        startDate: semStart,
-        endDate: semEnd,
+        department: matchedBatch.department,
+        batchNo: matchedBatch.batchNo,
+        startDate: semStart || matchedYear.startDate,
+        endDate: semEnd || matchedYear.endDate,
         status: "OPEN",
       });
       await loadConfig();
@@ -900,28 +942,50 @@ export function AdminAcademicsPage() {
                   End dates are tentative — semesters never auto-close by date. Admin closes, reopens, or locks semesters manually anytime below, and an OPEN semester automatically becomes that batch&apos;s active displayed semester.
                 </p>
               </CardHeader>
-              <CardContent>
+              <CardContent className="space-y-3">
+                {(bundle.academicYears.length === 0 || bundle.batches.length === 0) && (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                    {bundle.academicYears.length === 0
+                      ? "Step 1 required: Create an Academic Year in the Academic Years tab, then create a Batch in Users & Mentors before adding a semester."
+                      : "Step 2 required: Create at least one Batch in Users & Mentors before provisioning a semester."}
+                  </div>
+                )}
                 <form onSubmit={(e) => void handleCreateSemester(e)} className="grid gap-3 sm:grid-cols-3 lg:grid-cols-7">
                   <select
-                    aria-label="Semester academic year"
-                    value={semAy}
-                    onChange={(e) => setSemAy(e.target.value)}
+                    aria-label="Semester batch"
+                    value={semBatch}
+                    onChange={(e) => handleSelectSemBatch(e.target.value)}
                     className="h-9 rounded-md border border-input bg-background px-2 text-xs"
                     required
                   >
-                    {bundle.academicYears.length === 0 && (
-                      <option value="">Create Academic Year first</option>
+                    {bundle.batches.length === 0 && (
+                      <option value="">Create Batch first</option>
                     )}
-                    {bundle.academicYears.map((y) => (
-                      <option key={y.id} value={y.label}>
-                        {y.label}
+                    {bundle.batches.map((b) => (
+                      <option key={b.id} value={b.batchNo}>
+                        {b.batchNo} · {b.department} ({b.academicYearLabel})
                       </option>
                     ))}
                   </select>
                   <Input
+                    aria-label="Linked academic year"
+                    title="Academic Year fetched from selected Batch"
+                    value={semAy || "Auto from Batch"}
+                    readOnly
+                    className="bg-muted/40 text-xs"
+                  />
+                  <Input
+                    aria-label="Linked department"
+                    title="Department fetched from selected Batch"
+                    value={semDept || "Auto from Batch"}
+                    readOnly
+                    className="bg-muted/40 text-xs"
+                  />
+                  <Input
                     type="number"
                     min={1}
                     max={8}
+                    aria-label="Semester number"
                     value={semNo}
                     onChange={(e) => setSemNo(Number(e.target.value) || 1)}
                     placeholder="Sem #"
@@ -929,23 +993,9 @@ export function AdminAcademicsPage() {
                     required
                   />
                   <Input
-                    value={semDept}
-                    onChange={(e) => setSemDept(e.target.value)}
-                    placeholder="Dept (e.g. CSE)"
-                    className="text-xs"
-                    required
-                  />
-                  <Input
-                    value={semBatch}
-                    onChange={(e) => setSemBatch(e.target.value)}
-                    placeholder="Batch No (e.g. 11TCS20)"
-                    className="text-xs"
-                    required
-                  />
-                  <Input
                     type="date"
                     aria-label="Semester start date"
-                    title="Semester Start Date"
+                    title="Start Date fetched from linked Academic Year"
                     value={semStart}
                     onChange={(e) => setSemStart(e.target.value)}
                     className="text-xs"
@@ -954,7 +1004,7 @@ export function AdminAcademicsPage() {
                   <Input
                     type="date"
                     aria-label="Tentative semester end date"
-                    title="Tentative End Date (closing is manual by Admin)"
+                    title="Tentative End Date fetched from linked Academic Year (closing is manual by Admin)"
                     value={semEnd}
                     onChange={(e) => setSemEnd(e.target.value)}
                     className="text-xs"
@@ -963,7 +1013,12 @@ export function AdminAcademicsPage() {
                   <Button
                     type="submit"
                     size="sm"
-                    disabled={submitting || bundle.academicYears.length === 0}
+                    disabled={
+                      submitting ||
+                      bundle.academicYears.length === 0 ||
+                      bundle.batches.length === 0 ||
+                      !semBatch
+                    }
                     className="text-xs"
                   >
                     Add Semester

@@ -394,4 +394,135 @@ describe("SGI 2.0 — Frontend Cleanup, Mock Removal & GitHub Readiness", () => 
     expect(serviceSrc).toContain("requireMentorApprovalForRegistration");
     expect(serviceSrc).toContain("requireTurnstileForRegistration");
   });
+
+  it("omits manual semester input on Student Signup and hides Year/Section for Mentor/Admin account creation", async () => {
+    const signupSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/auth/SignupPage.tsx"),
+      "utf8"
+    );
+    const adminUsersSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/admin/users/AdminUsersPage.tsx"),
+      "utf8"
+    );
+
+    expect(signupSrc).not.toContain("Semester (1-8)");
+    expect(adminUsersSrc).toContain('formRole === "student"');
+    expect(adminUsersSrc).toContain("{editingUser && (");
+    expect(adminUsersSrc).not.toMatch(/setFormSem\(5\)/);
+
+    vi.resetModules();
+    const { ThemeProvider } = await import("@/context/ThemeContext");
+    const { SignupPage } = await import("@/features/auth/SignupPage");
+
+    const signupHtml = renderToStaticMarkup(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(MemoryRouter, null, React.createElement(SignupPage, { defaultRole: "student" }))
+      )
+    );
+    expect(signupHtml).toContain("Batch No *");
+    expect(signupHtml).toContain("Year Label *");
+    expect(signupHtml).not.toContain("Semester (1-8)");
+  });
+
+  it("enforces Academic Year -> Batch -> Semester hierarchy and blocks SGI, SAP & Attendance without an OPEN batch semester", () => {
+    const adminUsersSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/admin/users/AdminUsersPage.tsx"),
+      "utf8"
+    );
+    const adminAcademicsSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/admin/academics/AdminAcademicsPage.tsx"),
+      "utf8"
+    );
+    const academicsSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/student/academics/AcademicsPage.tsx"),
+      "utf8"
+    );
+    const semDetailSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/student/academics/SemesterDetailPage.tsx"),
+      "utf8"
+    );
+    const sapSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/student/achievements/SapStudentSection.tsx"),
+      "utf8"
+    );
+    const stuAttSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/student/attendance/AttendancePage.tsx"),
+      "utf8"
+    );
+    const mentorAttSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/mentor/attendance/MentorAttendancePage.tsx"),
+      "utf8"
+    );
+    const migration0026 = fs.readFileSync(
+      path.join(
+        ROOT,
+        "supabase/migrations/202612060026_hierarchy_prerequisites_and_semester_gating.sql"
+      ),
+      "utf8"
+    );
+
+    // 1. Batch creation requires Academic Year and omits Semester No input
+    expect(adminUsersSrc).not.toContain("newBatchSem");
+    expect(adminUsersSrc).not.toContain("Current Semester");
+    expect(adminUsersSrc).toContain("academicYears.length === 0");
+
+    // 2. Semester creation requires Batch, links Batch/AY/Department, fetches dates, closes manually
+    expect(adminAcademicsSrc).toContain('aria-label="Semester batch"');
+    expect(adminAcademicsSrc).toContain("bundle.batches.length === 0");
+    expect(adminAcademicsSrc).toContain("setSemStart(matchedYear.startDate)");
+    expect(adminAcademicsSrc).toContain("setSemEnd(matchedYear.endDate)");
+    expect(adminAcademicsSrc).toContain("semesters never auto-close by date");
+
+    // 3. Student SGI, SAP, and Attendance + Mentor Attendance enforce OPEN batch semester gate
+    expect(academicsSrc).toContain("openBatchSemesters");
+    expect(academicsSrc).toContain("canSubmitLiveRegistration");
+    expect(semDetailSrc).toContain("registrationBlockedBySemester");
+    expect(sapSrc).toContain("hasOpenSemester");
+    expect(stuAttSrc).toContain("hasOpenSemester");
+    expect(mentorAttSrc).toContain("activeOpenSemester");
+
+    // 4. Forward-only Migration 0026 enforces all prerequisites & gates in PostgreSQL
+    expect(migration0026).toContain("trg_enforce_batch_academic_year");
+    expect(migration0026).toContain("trg_enforce_semester_batch_link");
+    expect(migration0026).toContain("trg_enforce_od_request_open_semester");
+    expect(migration0026).toContain("trg_enforce_sap_open_semester");
+    expect(migration0026).toContain("CREATE OR REPLACE FUNCTION public.register_student_semester");
+    expect(migration0026).toContain("CREATE OR REPLACE FUNCTION public.mentor_mark_attendance_session");
+    expect(migration0026).toContain("SET search_path = pg_catalog, public, pg_temp");
+
+    // 5. Migration 0027 provides live SAP write RPCs linked to Admin semesters & removes ReadOnlyPreviewBanner from live SAP
+    const migration0027 = fs.readFileSync(
+      path.join(
+        ROOT,
+        "supabase/migrations/202612060027_live_sap_write_rpcs_and_semester_link.sql"
+      ),
+      "utf8"
+    );
+    expect(migration0027).toContain("CREATE OR REPLACE FUNCTION public.submit_student_sap_activity");
+    expect(migration0027).toContain("CREATE OR REPLACE FUNCTION public.respond_sap_clarification");
+    expect(migration0027).toContain("CREATE OR REPLACE FUNCTION public.decide_sap_submission");
+    expect(migration0027).toContain("FROM public.semesters s");
+    expect(migration0027).toContain("SET search_path = pg_catalog, public, pg_temp");
+
+    expect(sapSrc).not.toContain("until a dedicated SAP write RPC is enabled");
+    expect(sapSrc).toContain("submitLiveSapActivity");
+    expect(sapSrc).toContain("respondLiveSapClarification");
+
+    const mentorSapSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/mentor/sap/MentorSapPage.tsx"),
+      "utf8"
+    );
+    expect(mentorSapSrc).not.toContain("until dedicated SAP write RPCs are added");
+    expect(mentorSapSrc).toContain("decideLiveSapSubmission");
+
+    const adminSapSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/admin/sap/AdminSapPage.tsx"),
+      "utf8"
+    );
+    expect(adminSapSrc).not.toContain("until dedicated Supabase SAP governance RPCs are implemented");
+    expect(adminSapSrc).toContain("createSemesterInDb");
+    expect(adminSapSrc).toContain("updateSemesterStatusInDb");
+  });
 });

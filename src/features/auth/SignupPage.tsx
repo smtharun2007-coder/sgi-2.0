@@ -47,7 +47,6 @@ export function SignupPage({ defaultRole = "student" }: { defaultRole?: "student
   const [yearFrom, setYearFrom] = React.useState("2022");
   const [yearTo, setYearTo] = React.useState("2026");
   const [yearLabel, setYearLabel] = React.useState("III Year");
-  const [currentSemester, setCurrentSemester] = React.useState("5");
   const [classSection, setClassSection] = React.useState("A");
   const [phone, setPhone] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -139,7 +138,6 @@ export function SignupPage({ defaultRole = "student" }: { defaultRole?: "student
         yearLabel: yearLabel.trim() || "I Year",
         batchNo: batchNo.trim(),
         section: classSection.trim() || "A",
-        currentSemester: Number(currentSemester) || 1,
         password,
         ...(challengeState.turnstileToken
           ? { turnstileToken: challengeState.turnstileToken }
@@ -465,7 +463,7 @@ export function SignupPage({ defaultRole = "student" }: { defaultRole?: "student
               </div>
 
               {role === "student" && (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
                     <Label className="text-xs">Programme *</Label>
                     <Input value={programme} onChange={(e) => setProgramme(e.target.value)} placeholder="B.E." className="mt-1 h-9 text-xs" />
@@ -473,10 +471,6 @@ export function SignupPage({ defaultRole = "student" }: { defaultRole?: "student
                   <div>
                     <Label className="text-xs">Year Label *</Label>
                     <Input value={yearLabel} onChange={(e) => setYearLabel(e.target.value)} placeholder="III Year" className="mt-1 h-9 text-xs" />
-                  </div>
-                  <div>
-                    <Label className="text-xs">Semester (1-8) *</Label>
-                    <Input type="number" min={1} max={8} value={currentSemester} onChange={(e) => setCurrentSemester(e.target.value)} className="mt-1 h-9 text-xs" />
                   </div>
                   <div>
                     <Label className="text-xs">Section</Label>

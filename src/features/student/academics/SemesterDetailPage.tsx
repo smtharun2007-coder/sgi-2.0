@@ -586,6 +586,11 @@ export function SemesterDetailPage() {
       });
       setCaInputs(initialCa);
       setCatDrafts(initialCatDrafts);
+      if (liveBundle.batchAcademicYearLabel) {
+        setRegAy(liveBundle.batchAcademicYearLabel);
+      } else if (liveBundle.academicYearLabel) {
+        setRegAy(liveBundle.academicYearLabel);
+      }
       return;
     }
 
@@ -932,9 +937,24 @@ export function SemesterDetailPage() {
     ? (session?.identifier ?? "").trim().toUpperCase() || "INT22CSE0048"
     : "INT22CSE0048";
 
+  const registrationBlockedBySemester =
+    isLiveSupabase &&
+    Boolean(liveBundle) &&
+    !liveBundle?.exists &&
+    liveBundle?.batchSemesterStatus !== undefined &&
+    liveBundle?.batchSemesterStatus !== "OPEN";
+
   const handleRegisterSemester = async () => {
     if (!isLiveSupabase || submittingStep) return;
     setUploadError("");
+    if (registrationBlockedBySemester) {
+      setUploadError(
+        liveBundle?.batchSemesterStatus
+          ? `Semester ${semester?.semesterNumber ?? semesterNumber} for your batch is ${liveBundle.batchSemesterStatus}. SGI registration is closed.`
+          : `Semester ${semester?.semesterNumber ?? semesterNumber} has not been created by Admin for your batch yet. SGI semester registration is unavailable.`
+      );
+      return;
+    }
     const nonEmptyRows = regSubjectsDraft.filter((r) => r.code.trim() || r.name.trim());
     if (nonEmptyRows.length === 0) {
       setUploadError(
@@ -1904,6 +1924,17 @@ export function SemesterDetailPage() {
                     )}
                   </div>
 
+                  {registrationBlockedBySemester && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
+                    >
+                      {liveBundle?.batchSemesterStatus
+                        ? `Semester ${semester.semesterNumber} for your batch is ${liveBundle.batchSemesterStatus}. SGI registration is closed until Admin reopens it.`
+                        : `Semester ${semester.semesterNumber} has not been created by Admin for your batch yet. Students cannot submit SGI semester registration until Admin creates and opens the semester.`}
+                    </div>
+                  )}
+
                   {liveBundle.workflowStatus === "PENDING_REGISTRATION_APPROVAL" ? (
                     (() => {
                       const pendingReg = liveBundle.requests.find(
@@ -2074,7 +2105,7 @@ export function SemesterDetailPage() {
                           <Button
                             type="button"
                             size="sm"
-                            disabled={Boolean(submittingStep)}
+                            disabled={Boolean(submittingStep) || registrationBlockedBySemester}
                             onClick={() => void handleRegisterSemester()}
                           >
                             {submittingStep === "REGISTER"

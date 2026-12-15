@@ -1545,6 +1545,8 @@ export interface LiveSemesterWorkflowBundle {
   semesterNo: number;
   workflowId: string | null;
   academicYearLabel: string;
+  batchSemesterStatus?: "OPEN" | "CLOSED" | "LOCKED" | null;
+  batchAcademicYearLabel?: string | null;
   workflowStatus: "NOT_REGISTERED" | "PENDING_REGISTRATION_APPROVAL" | "ACTIVE" | "REJECTED" | "FINALIZED";
   registrationApproved: boolean;
   registrationRejectedReason: string | null;
@@ -2257,6 +2259,47 @@ export const supabaseSemesterWorkflowApi = {
 
     if (wfErr) throw new Error(wfErr.message);
 
+    let batchSemesterStatus: "OPEN" | "CLOSED" | "LOCKED" | null | undefined = undefined;
+    let batchAcademicYearLabel: string | null = null;
+    try {
+      const { data: profRow } = await client
+        .from("profiles")
+        .select("batch_no, department")
+        .eq("id", studentId)
+        .maybeSingle();
+      const batchNo = String(profRow?.batch_no ?? "").trim();
+      const dept = String(profRow?.department ?? "").trim();
+      if (batchNo && batchNo.toUpperCase() !== "ALL") {
+        const { data: semRows, error: semErr } = await client
+          .from("semesters")
+          .select("semester_no, academic_year_label, batch_no, department, status, updated_at")
+          .eq("semester_no", semesterNo)
+          .order("updated_at", { ascending: false });
+        if (!semErr && Array.isArray(semRows)) {
+          const matching = (semRows as Array<Record<string, any>>).filter(
+            (s) =>
+              String(s.batch_no ?? "").trim().toUpperCase() === batchNo.toUpperCase() &&
+              (!dept ||
+                ["ALL", dept.toUpperCase()].includes(String(s.department ?? "").trim().toUpperCase()))
+          );
+          const picked =
+            matching.find((s) => s.status === "OPEN") ?? matching[0] ?? null;
+          if (picked) {
+            const rawSt = String(picked.status ?? "").toUpperCase();
+            batchSemesterStatus =
+              rawSt === "OPEN" || rawSt === "CLOSED" || rawSt === "LOCKED" ? rawSt : null;
+            batchAcademicYearLabel = picked.academic_year_label
+              ? String(picked.academic_year_label)
+              : null;
+          } else {
+            batchSemesterStatus = null;
+          }
+        }
+      }
+    } catch {
+      // Non-fatal in minimal mocked test clients
+    }
+
     let ruleRow: Record<string, any> | null = null;
     if (wfRow?.rule_version) {
       const { data: rr } = await client
@@ -2281,7 +2324,7 @@ export const supabaseSemesterWorkflowApi = {
     }
 
     if (!wfRow) {
-      return mapLiveStudentWorkflowBundle({
+      const base = mapLiveStudentWorkflowBundle({
         semesterNo,
         wfRow: null,
         subjectRows: [],
@@ -2289,6 +2332,12 @@ export const supabaseSemesterWorkflowApi = {
         ruleRow,
         academicRow: null,
       });
+      return {
+        ...base,
+        academicYearLabel: batchAcademicYearLabel || base.academicYearLabel,
+        batchSemesterStatus,
+        batchAcademicYearLabel,
+      };
     }
 
     const [subjRes, reqRes, acadRes, docRes] = await Promise.all([
@@ -2328,7 +2377,7 @@ export const supabaseSemesterWorkflowApi = {
     if (acadRes.error) throw new Error(acadRes.error.message);
     if (docRes.error) throw new Error(docRes.error.message);
 
-    return mapLiveStudentWorkflowBundle({
+    const mapped = mapLiveStudentWorkflowBundle({
       semesterNo,
       wfRow: wfRow as Record<string, any>,
       subjectRows: (subjRes.data ?? []) as Array<Record<string, any>>,
@@ -2337,6 +2386,11 @@ export const supabaseSemesterWorkflowApi = {
       ruleRow,
       academicRow: (acadRes.data as Record<string, any> | null) ?? null,
     });
+    return {
+      ...mapped,
+      batchSemesterStatus,
+      batchAcademicYearLabel,
+    };
   },
 
   async fetchCatalogSubjectsForStudent(params: {

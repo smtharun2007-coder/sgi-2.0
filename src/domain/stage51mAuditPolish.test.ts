@@ -53,10 +53,8 @@ const ROOT = process.cwd();
 
 describe("Stage 5.1M — Final Non-Critical Audit Polish", () => {
   it("renders preview-only mutation buttons as disabled in non-preview/live safety boundary and keeps read-only controls enabled", () => {
-    const pages = [
+    const previewOnlyPages = [
       ["AchievementsCodingPage", React.createElement(AchievementsCodingPage)],
-      ["AdminSapPage", React.createElement(AdminSapPage)],
-      ["MentorSapPage", React.createElement(MentorSapPage)],
       ["MentorLeapPage", React.createElement(MentorLeapPage)],
     ] as const;
 
@@ -73,22 +71,27 @@ describe("Stage 5.1M — Final Non-Critical Audit Polish", () => {
         )
       );
 
-    for (const [_name, el] of pages) {
+    for (const [_name, el] of previewOnlyPages) {
       const html = wrapRender(el);
       expect(html).toContain("Read-only Preview");
       expect(html).toContain("disabled");
     }
+    // Live SAP pages do NOT render Read-only Preview in authenticated supabase mode,
+    // and still disable mutations safely when no batches / wrong role.
+    const adminSapHtml = wrapRender(React.createElement(AdminSapPage));
+    expect(adminSapHtml).not.toContain("Read-only Preview");
+    expect(adminSapHtml).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?Create &amp; Open SAP Semester/);
+
+    const mentorSapHtml = wrapRender(React.createElement(MentorSapPage));
+    expect(mentorSapHtml).not.toContain("Read-only Preview");
+
     // Check that rendered AchievementsCodingPage disables "Refresh All" & "Submit for Mentor Verification"
     const codingHtml = wrapRender(React.createElement(AchievementsCodingPage));
     expect(codingHtml).toContain("Read-only Preview");
     expect(codingHtml).toContain("Refresh All");
     expect(codingHtml).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?Refresh All/);
 
-    // Check that rendered AdminSapPage disables "Create & Open SAP Semester"
-    const adminSapHtml = wrapRender(React.createElement(AdminSapPage));
-    expect(adminSapHtml).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?Create &amp; Open SAP Semester/);
-
-    // Verify source files combine disabled={!canMutate} with callback guards
+    // Verify source files combine disabled={!canMutate} with callback guards for preview controls
     for (const rel of [
       "src/features/student/achievements/AchievementsCodingPage.tsx",
       "src/features/mentor/leap/MentorLeapPage.tsx",

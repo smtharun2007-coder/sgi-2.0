@@ -557,6 +557,7 @@ export function MentorAttendancePage() {
     }
 
     const liveBatches = liveBundle?.batches ?? [];
+    const liveSemesters = liveBundle?.semesters ?? [];
     const liveStudents = liveBundle?.students ?? [];
     const liveSessions = liveBundle?.sessions ?? [];
     const liveOds = liveBundle?.odRequests ?? [];
@@ -564,6 +565,12 @@ export function MentorAttendancePage() {
     const activeBatch =
       liveBatches.find((b) => b.batchNo === selectedBatchCode) ?? liveBatches[0] ?? null;
     const activeBatchNo = activeBatch?.batchNo ?? session?.batch ?? "";
+    const activeOpenSemester =
+      liveSemesters.find(
+        (s) =>
+          s.batchNo.trim().toUpperCase() === activeBatchNo.trim().toUpperCase() &&
+          s.status === "OPEN"
+      ) ?? null;
     const scopedStudents = activeBatchNo
       ? liveStudents.filter((s) => s.batchNo === activeBatchNo)
       : liveStudents;
@@ -573,6 +580,13 @@ export function MentorAttendancePage() {
       setLiveActionNotice(null);
       if (!activeBatchNo) {
         setLiveActionNotice({ text: "Select an assigned batch before marking attendance.", tone: "err" });
+        return;
+      }
+      if (!activeOpenSemester) {
+        setLiveActionNotice({
+          text: `Attendance blocked: No OPEN semester has been created by Admin for batch "${activeBatchNo}".`,
+          tone: "err",
+        });
         return;
       }
       if (!liveSubjectCode.trim()) {
@@ -587,9 +601,9 @@ export function MentorAttendancePage() {
       try {
         await markLiveAttendanceSessionRpc({
           batchNo: activeBatchNo,
-          department: activeBatch?.department ?? session?.department ?? "CSE",
-          academicYear: activeBatch?.academicYear ?? "2026-2027",
-          semesterNo: activeBatch?.semesterNo ?? scopedStudents[0]?.currentSemester ?? 1,
+          department: activeOpenSemester.department || activeBatch?.department || session?.department || "CSE",
+          academicYear: activeOpenSemester.academicYearLabel || activeBatch?.academicYear || "2026-2027",
+          semesterNo: activeOpenSemester.semesterNo,
           sessionDate: selectedDate || new Date().toISOString().slice(0, 10),
           periodNo: livePeriodNo,
           halfDaySlot: liveHalfDaySlot,
@@ -711,6 +725,15 @@ export function MentorAttendancePage() {
                   <CardTitle className="text-base">Mark Cohort Attendance Session</CardTitle>
                 </CardHeader>
                 <CardContent>
+                  {!activeOpenSemester && activeBatchNo && (
+                    <div
+                      role="alert"
+                      className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200"
+                    >
+                      <strong>Semester Prerequisite Required:</strong> Admin has not created and opened a semester for batch{" "}
+                      <span className="font-mono font-semibold">{activeBatchNo}</span> yet. Attendance marking is blocked until a semester is created and marked <strong>OPEN</strong>.
+                    </div>
+                  )}
                   <form onSubmit={handleLiveSaveSession} className="space-y-4 text-xs">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                       <div>
@@ -849,7 +872,7 @@ export function MentorAttendancePage() {
                         />
                         <span>Lock session immediately after saving</span>
                       </label>
-                      <Button type="submit" disabled={liveBusy || scopedStudents.length === 0} className="text-xs">
+                      <Button type="submit" disabled={liveBusy || scopedStudents.length === 0 || !activeOpenSemester} className="text-xs">
                         {liveBusy ? "Saving Session..." : "Save Attendance Session"}
                       </Button>
                     </div>

@@ -516,6 +516,47 @@ describe("Phase 1 Admin live Supabase integration & security controls", () => {
     await expect(
       setUserAccountStatus("admin-uuid-1", "Suspended", "Self check", fake.client)
     ).rejects.toThrow(/cannot deactivate or suspend their own active session/i);
+
+    // Mentor creation without yearLabel/section/currentSemester normalizes to "All" and semester 1
+    await createUserAccount(
+      {
+        role: "mentor",
+        identifier: "MTR-CSE-099",
+        name: "Dr. Meera",
+        email: "meera@thgroups.edu",
+        password: "StrongPassword!1",
+        department: "CSE",
+        batchNo: "11TCS20",
+      },
+      "Provision mentor without year/sec",
+      fake.client
+    );
+    const mentorCallPayload = fake.fnCalls[4].body?.payload as Record<string, unknown>;
+    expect(mentorCallPayload.year_label).toBe("All");
+    expect(mentorCallPayload.section).toBe("All");
+    expect(mentorCallPayload.current_semester).toBe(1);
+    expect(mentorCallPayload.batch_no).toBe("11TCS20");
+
+    // Student creation without explicit currentSemester safely defaults to 1
+    await createUserAccount(
+      {
+        role: "student",
+        identifier: "25CSR101",
+        name: "Aarav S",
+        email: "aarav@thgroups.edu",
+        password: "StrongPassword!1",
+        department: "CSE",
+        yearLabel: "I Year",
+        section: "A",
+        batchNo: "14TCS01",
+      },
+      "Provision student without manual semester prompt",
+      fake.client
+    );
+    const studentCallPayload = fake.fnCalls[5].body?.payload as Record<string, unknown>;
+    expect(studentCallPayload.year_label).toBe("I Year");
+    expect(studentCallPayload.section).toBe("A");
+    expect(studentCallPayload.current_semester).toBe(1);
   });
 
   it("persists academic configuration CRUD, SGI rule versions, batches, and requires non-swallowed audit RPCs", async () => {
@@ -701,6 +742,81 @@ describe("Phase 1 Admin live Supabase integration & security controls", () => {
     expect(fake.tables.sgi_rule_versions[0].is_active).toBe(false);
     expect(fake.tables.sgi_rule_versions[1].cat1_max_marks).toBe(60);
     expect(fake.rpcCalls.filter((c) => c.fn === "admin_create_audit_log").length).toBe(9);
+  });
+
+  it("enforces Academic Year -> Batch -> Semester prerequisites and auto-fetches AY dates", async () => {
+    const fake = createFakeAdminSupabase({
+      tables: {
+        profiles: [
+          {
+            id: "mentor-1",
+            role: "mentor",
+            identifier: "MTR-CSE-014",
+            account_status: "Active",
+          },
+        ],
+      },
+    });
+
+    await expect(
+      createBatchInDb(
+        {
+          batchNo: "99TCS01",
+          academicYearId: "",
+          academicYearLabel: "2026 – 2027",
+          department: "CSE",
+          yearLabel: "I Year",
+          section: "A",
+          assignedMentorCode: "MTR-CSE-014",
+          status: "ACTIVE",
+        },
+        fake.client
+      )
+    ).rejects.toThrow(/Academic Year/i);
+
+    const ay = await createAcademicYearInDb(
+      { label: "2027 – 2028", startDate: "2027-07-10", endDate: "2028-05-25", status: "ACTIVE" },
+      fake.client
+    );
+
+    const noSemBatch = await createBatchInDb(
+      {
+        batchNo: "14TCS02",
+        academicYearId: ay.id,
+        academicYearLabel: ay.label,
+        department: "CSE",
+        yearLabel: "I Year",
+        section: "A",
+        assignedMentorCode: "MTR-CSE-014",
+        status: "ACTIVE",
+      },
+      fake.client
+    );
+    expect(noSemBatch.batchNo).toBe("14TCS02");
+
+    await expect(
+      createSemesterInDb(
+        {
+          semesterNo: 1,
+          batchNo: "NONEXISTENT-BATCH",
+          status: "OPEN",
+        },
+        fake.client
+      )
+    ).rejects.toThrow(/does not exist/i);
+
+    const autoDateSem = await createSemesterInDb(
+      {
+        semesterNo: 1,
+        batchNo: "14TCS02",
+        status: "OPEN",
+      },
+      fake.client
+    );
+    expect(autoDateSem.department).toBe("CSE");
+    expect(autoDateSem.academicYearLabel).toBe(ay.label);
+    expect(autoDateSem.startDate).toBe("2027-07-10");
+    expect(autoDateSem.endDate).toBe("2028-05-25");
   });
 
   it("never swallows audit RPC failures and queries public.audit_logs with normalized filters", async () => {

@@ -188,7 +188,6 @@ export function AdminUsersPage() {
   const [newBatchDept, setNewBatchDept] = React.useState("CSE");
   const [newBatchYear, setNewBatchYear] = React.useState("III Year");
   const [newBatchSec, setNewBatchSec] = React.useState("A");
-  const [newBatchSem, setNewBatchSem] = React.useState(5);
   const [newBatchMentor, setNewBatchMentor] = React.useState("");
 
   React.useEffect(() => {
@@ -278,23 +277,43 @@ export function AdminUsersPage() {
 
   const submitLockRef = React.useRef(false);
 
+  const applyRoleDefaults = (targetRole: UserRole) => {
+    setFormRole(targetRole);
+    if (targetRole === "student") {
+      const initialBatch = batches[0];
+      setFormDept(initialBatch?.department ?? "CSE");
+      setFormYear(initialBatch?.yearLabel ?? "III Year");
+      setFormSec(initialBatch?.section ?? "A");
+      setFormBatch(initialBatch?.batchNo ?? "All");
+      setFormSem(initialBatch?.semesterNo ?? 1);
+      setFormMentor(initialBatch?.assignedMentorCode ?? mentors[0]?.identifier ?? "");
+      return;
+    }
+    setFormYear("All");
+    setFormSec("All");
+    setFormSem(1);
+    setFormMentor("");
+    setFormRegNo("");
+    if (targetRole === "mentor") {
+      setFormDept("CSE");
+      setFormBatch(batches[0]?.batchNo ?? "All");
+    } else {
+      setFormDept("Administration");
+      setFormBatch("All");
+    }
+  };
+
   const openCreateUser = (defaultRole: UserRole = "student") => {
     setActionError("");
     setEditingUser(null);
-    setFormRole(defaultRole);
     setFormId("");
     setFormRegNo("");
     setFormName("");
     setFormEmail("");
     setFormPassword("");
     setFormPhone("");
-    setFormDept(defaultRole === "admin" ? "Administration" : "CSE");
-    setFormYear(defaultRole === "admin" ? "All" : "III Year");
-    setFormSec(defaultRole === "admin" ? "All" : "A");
-    setFormBatch(defaultRole === "admin" ? "All" : batches[0]?.batchNo ?? "All");
-    setFormSem(5);
-    setFormMentor(defaultRole === "student" ? mentors[0]?.identifier ?? "" : "");
     setFormReason("");
+    applyRoleDefaults(defaultRole);
     setUserModalOpen(true);
   };
 
@@ -309,9 +328,9 @@ export function AdminUsersPage() {
     setFormPassword("");
     setFormPhone(user.phone);
     setFormDept(user.department);
-    setFormYear(user.yearLabel);
-    setFormSec(user.section);
-    setFormBatch(user.batchNo);
+    setFormYear(user.role === "student" ? user.yearLabel : "All");
+    setFormSec(user.role === "student" ? user.section : "All");
+    setFormBatch(user.role === "admin" ? "All" : user.batchNo);
     setFormSem(user.currentSemester);
     setFormMentor(user.assignedMentorCode ?? "");
     setFormReason("");
@@ -333,10 +352,10 @@ export function AdminUsersPage() {
             name: formName,
             phone: formPhone,
             department: formDept,
-            yearLabel: formYear,
-            section: formSec,
-            batchNo: formBatch,
-            currentSemester: formSem,
+            yearLabel: editingUser.role === "student" ? formYear : "All",
+            section: editingUser.role === "student" ? formSec : "All",
+            batchNo: editingUser.role === "admin" ? "All" : formBatch,
+            currentSemester: editingUser.role === "student" ? formSem : 1,
             regNo: editingUser.role === "student" ? formRegNo || null : undefined,
             assignedMentorCode: editingUser.role === "student" ? formMentor : undefined,
           },
@@ -344,6 +363,11 @@ export function AdminUsersPage() {
         );
         setFeedback(`Updated profile for ${updated.name} (${updated.identifier}) and logged audit entry.`);
       } else {
+        const matchedBatch = batches.find(
+          (b) => b.batchNo.trim().toUpperCase() === formBatch.trim().toUpperCase()
+        );
+        const resolvedCreateSemester =
+          formRole === "student" ? matchedBatch?.semesterNo ?? 1 : 1;
         const created = await createUserAccount(
           {
             role: formRole,
@@ -353,10 +377,10 @@ export function AdminUsersPage() {
             password: formPassword,
             phone: formPhone,
             department: formDept,
-            yearLabel: formYear,
-            section: formSec,
-            batchNo: formBatch,
-            currentSemester: formSem,
+            yearLabel: formRole === "student" ? formYear : "All",
+            section: formRole === "student" ? formSec : "All",
+            batchNo: formRole === "admin" ? "All" : formBatch,
+            currentSemester: resolvedCreateSemester,
             regNo: formRole === "student" ? formRegNo : undefined,
             assignedMentorCode: formRole === "student" ? formMentor : undefined,
           },
@@ -446,7 +470,6 @@ export function AdminUsersPage() {
         department: newBatchDept,
         yearLabel: newBatchYear,
         section: newBatchSec,
-        semesterNo: newBatchSem,
         assignedMentorCode: newBatchMentor,
         status: "ACTIVE",
       });
@@ -831,6 +854,7 @@ export function AdminUsersPage() {
                 <Button
                   type="button"
                   size="sm"
+                  disabled={academicYears.length === 0 || mentors.length === 0}
                   onClick={() => setBatchOpen(true)}
                   className="h-8 gap-1.5 text-xs"
                 >
@@ -839,6 +863,11 @@ export function AdminUsersPage() {
                 </Button>
               </CardHeader>
               <CardContent className="px-0 pb-2">
+                {academicYears.length === 0 && !loadingCatalog && (
+                  <div className="mx-6 mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                    Academic Year required: Create an Academic Year in Academics &amp; Rules before creating a Batch.
+                  </div>
+                )}
                 {loadingCatalog ? (
                   <div className="px-6 py-4 space-y-2">
                     <Skeleton className="h-10 w-full" />
@@ -1225,7 +1254,7 @@ export function AdminUsersPage() {
                 id="usr-role"
                 value={formRole}
                 disabled={Boolean(editingUser)}
-                onChange={(e) => setFormRole(e.target.value as UserRole)}
+                onChange={(e) => applyRoleDefaults(e.target.value as UserRole)}
                 className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs disabled:opacity-60"
               >
                 <option value="student">Student</option>
@@ -1319,7 +1348,15 @@ export function AdminUsersPage() {
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div
+            className={
+              formRole === "student"
+                ? "grid grid-cols-2 gap-3 sm:grid-cols-4"
+                : formRole === "mentor"
+                  ? "grid grid-cols-2 gap-3"
+                  : "grid grid-cols-1 gap-3"
+            }
+          >
             <div className="space-y-1">
               <Label htmlFor="usr-dept" className="text-xs">
                 Department
@@ -1331,40 +1368,71 @@ export function AdminUsersPage() {
                 required
               />
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="usr-year" className="text-xs">
-                Year Label
-              </Label>
-              <Input
-                id="usr-year"
-                value={formYear}
-                onChange={(e) => setFormYear(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="usr-batch" className="text-xs">
-                Batch No
-              </Label>
-              <Input
-                id="usr-batch"
-                value={formBatch}
-                onChange={(e) => setFormBatch(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="usr-sec" className="text-xs">
-                Section
-              </Label>
-              <Input
-                id="usr-sec"
-                value={formSec}
-                onChange={(e) => setFormSec(e.target.value)}
-              />
-            </div>
+            {formRole === "student" && (
+              <div className="space-y-1">
+                <Label htmlFor="usr-year" className="text-xs">
+                  Year Label
+                </Label>
+                <Input
+                  id="usr-year"
+                  value={formYear}
+                  onChange={(e) => setFormYear(e.target.value)}
+                />
+              </div>
+            )}
+            {formRole !== "admin" && (
+              <div className="space-y-1">
+                <Label htmlFor="usr-batch" className="text-xs">
+                  Batch No
+                </Label>
+                <Input
+                  id="usr-batch"
+                  list="usr-batch-options"
+                  value={formBatch}
+                  onChange={(e) => {
+                    const nextBatch = e.target.value;
+                    setFormBatch(nextBatch);
+                    if (!editingUser && formRole === "student") {
+                      const matched = batches.find(
+                        (b) => b.batchNo.trim().toUpperCase() === nextBatch.trim().toUpperCase()
+                      );
+                      if (matched) {
+                        setFormDept(matched.department);
+                        setFormYear(matched.yearLabel);
+                        setFormSec(matched.section);
+                        setFormSem(matched.semesterNo);
+                        if (matched.assignedMentorCode) {
+                          setFormMentor(matched.assignedMentorCode);
+                        }
+                      }
+                    }
+                  }}
+                />
+                <datalist id="usr-batch-options">
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.batchNo}>
+                      {b.department} · {b.yearLabel} Sec {b.section} (Sem {b.semesterNo})
+                    </option>
+                  ))}
+                </datalist>
+              </div>
+            )}
+            {formRole === "student" && (
+              <div className="space-y-1">
+                <Label htmlFor="usr-sec" className="text-xs">
+                  Section
+                </Label>
+                <Input
+                  id="usr-sec"
+                  value={formSec}
+                  onChange={(e) => setFormSec(e.target.value)}
+                />
+              </div>
+            )}
           </div>
 
           {formRole === "student" && (
-            <div className="grid grid-cols-3 gap-2">
+            <div className={editingUser ? "grid grid-cols-3 gap-2" : "grid grid-cols-2 gap-3"}>
               <div className="space-y-1">
                 <Label htmlFor="usr-regno" className="text-xs">
                   Reg No (Optional)
@@ -1394,19 +1462,21 @@ export function AdminUsersPage() {
                   ))}
                 </select>
               </div>
-              <div className="space-y-1">
-                <Label htmlFor="usr-sem" className="text-xs">
-                  Semester
-                </Label>
-                <Input
-                  id="usr-sem"
-                  type="number"
-                  min={1}
-                  max={8}
-                  value={formSem}
-                  onChange={(e) => setFormSem(Number(e.target.value) || 1)}
-                />
-              </div>
+              {editingUser && (
+                <div className="space-y-1">
+                  <Label htmlFor="usr-sem" className="text-xs">
+                    Semester
+                  </Label>
+                  <Input
+                    id="usr-sem"
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={formSem}
+                    onChange={(e) => setFormSem(Number(e.target.value) || 1)}
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -1607,33 +1677,24 @@ export function AdminUsersPage() {
               <Input value={newBatchSec} onChange={(e) => setNewBatchSec(e.target.value)} required />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <Label className="text-xs">Current Semester</Label>
-              <Input
-                type="number"
-                min={1}
-                max={8}
-                value={newBatchSem}
-                onChange={(e) => setNewBatchSem(Number(e.target.value) || 1)}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs">Assigned Mentor</Label>
-              <select
-                value={newBatchMentor}
-                onChange={(e) => setNewBatchMentor(e.target.value)}
-                className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-                required
-              >
-                {mentors.length === 0 && <option value="">No active mentors found</option>}
-                {mentors.map((m) => (
-                  <option key={m.id} value={m.identifier}>
-                    {m.identifier} · {m.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div className="space-y-1">
+            <Label className="text-xs">Assigned Mentor</Label>
+            <select
+              value={newBatchMentor}
+              onChange={(e) => setNewBatchMentor(e.target.value)}
+              className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+              required
+            >
+              {mentors.length === 0 && <option value="">No active mentors found</option>}
+              {mentors.map((m) => (
+                <option key={m.id} value={m.identifier}>
+                  {m.identifier} · {m.name}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-muted-foreground">
+              Semester numbers are linked separately when creating a Semester in Academics &amp; Rules.
+            </p>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" size="sm" disabled={submitting} onClick={() => setBatchOpen(false)}>

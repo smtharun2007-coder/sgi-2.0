@@ -31,7 +31,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
-import { fetchLiveStudentSapBundle } from "@/services/liveStudentPortalService";
+import {
+  fetchLiveStudentSapBundle,
+  respondLiveSapClarification,
+  submitLiveSapActivity,
+} from "@/services/liveStudentPortalService";
 import {
   PACC_ACTIVITY_TYPES,
   SAP_CATEGORIES,
@@ -116,9 +120,11 @@ function deriveYearLabel(semNo: number): string {
 
 export function SapStudentSection() {
   const { session } = useMockAuth();
+  const [liveSubmitting, setLiveSubmitting] = React.useState(false);
+
   const isLiveStudent = session?.role === "student" && session?.authMode === "supabase";
   const isLiveMode = session?.authMode === "supabase" || !isPreviewAuthEnabled();
-  const canMutate = !isLiveMode && canMutatePreviewModule(session);
+  const canMutate = isLiveStudent || (!isLiveMode && canMutatePreviewModule(session));
 
   const {
     data: liveSapBundle,
@@ -145,21 +151,45 @@ export function SapStudentSection() {
   const studentName =
     session?.role === "student" ? session.name : resolvedProfile?.name ?? "";
 
+  const effectiveSemesters = isLiveStudent
+    ? liveSapBundle?.semesters ?? []
+    : sapState.semesters;
+  const effectiveSubmissions = isLiveStudent
+    ? liveSapBundle?.submissions ?? []
+    : sapState.submissions;
+  const effectiveAcademicYears = React.useMemo(
+    () =>
+      isLiveStudent
+        ? Array.from(new Set(effectiveSemesters.map((s) => s.academicYear)))
+        : sapState.academicYears,
+    [isLiveStudent, effectiveSemesters, sapState.academicYears]
+  );
+
   const [subView, setSubView] = React.useState<"overview" | "submit" | "print">("overview");
   const [selectedYear, setSelectedYear] = React.useState(
-    sapState.academicYears[0] ?? "2026 – 2027"
+    effectiveAcademicYears[0] ?? "2026 – 2027"
   );
+
+  React.useEffect(() => {
+    if (
+      effectiveAcademicYears.length > 0 &&
+      !effectiveAcademicYears.includes(selectedYear)
+    ) {
+      const openSem = effectiveSemesters.find((s) => s.status === "OPEN");
+      setSelectedYear(openSem?.academicYear ?? effectiveAcademicYears[0]);
+    }
+  }, [effectiveAcademicYears, effectiveSemesters, selectedYear]);
 
   const yearSemesters = React.useMemo(
     () =>
-      sapState.semesters
+      effectiveSemesters
         .filter((s) => s.academicYear === selectedYear)
         .sort((a, b) => a.semesterNumber - b.semesterNumber),
-    [sapState.semesters, selectedYear]
+    [effectiveSemesters, selectedYear]
   );
 
   const [selectedSemNo, setSelectedSemNo] = React.useState<number>(
-    yearSemesters[0]?.semesterNumber ?? 5
+    yearSemesters[0]?.semesterNumber ?? 1
   );
 
   React.useEffect(() => {
@@ -167,12 +197,13 @@ export function SapStudentSection() {
       yearSemesters.length > 0 &&
       !yearSemesters.some((s) => s.semesterNumber === selectedSemNo)
     ) {
-      setSelectedSemNo(yearSemesters[0].semesterNumber);
+      const openInYear = yearSemesters.find((s) => s.status === "OPEN");
+      setSelectedSemNo((openInYear ?? yearSemesters[0]).semesterNumber);
     }
   }, [yearSemesters, selectedSemNo]);
 
   const activeSemester =
-    yearSemesters.find((s) => s.semesterNumber === selectedSemNo) ?? sapState.semesters[0];
+    yearSemesters.find((s) => s.semesterNumber === selectedSemNo) ?? effectiveSemesters[0] ?? null;
 
   const degreeProgram = (resolvedProfile?.programme ?? "").startsWith("B.Sc")
     ? ("BSc" as const)
@@ -186,22 +217,22 @@ export function SapStudentSection() {
         studentRoll,
         academicYear: activeSemester?.academicYear ?? selectedYear,
         semesterNumber: activeSemester?.semesterNumber ?? selectedSemNo,
-        semesterStatus: activeSemester?.status ?? "OPEN",
+        semesterStatus: activeSemester?.status ?? "LOCKED",
         degreeProgram,
-        submissions: sapState.submissions,
+        submissions: effectiveSubmissions,
       }),
-    [studentRoll, activeSemester, selectedYear, selectedSemNo, degreeProgram, sapState.submissions]
+    [studentRoll, activeSemester, selectedYear, selectedSemNo, degreeProgram, effectiveSubmissions]
   );
 
   const semesterSubmissions = React.useMemo(
     () =>
-      sapState.submissions.filter(
+      effectiveSubmissions.filter(
         (s) =>
           s.studentRoll === studentRoll &&
           s.academicYear === (activeSemester?.academicYear ?? selectedYear) &&
           s.semesterNumber === (activeSemester?.semesterNumber ?? selectedSemNo)
       ),
-    [sapState.submissions, studentRoll, activeSemester, selectedYear, selectedSemNo]
+    [effectiveSubmissions, studentRoll, activeSemester, selectedYear, selectedSemNo]
   );
 
   const [historyFilter, setHistoryFilter] = React.useState<
@@ -248,11 +279,26 @@ export function SapStudentSection() {
   const [eventTitle, setEventTitle] = React.useState("");
   const [isMultiDay, setIsMultiDay] = React.useState(false);
   const [startDate, setStartDate] = React.useState(
-    activeSemester?.startDate ?? "2026-09-01"
+    activeSemester?.startDate || new Date().toISOString().slice(0, 10)
   );
   const [endDate, setEndDate] = React.useState(
-    activeSemester?.startDate ?? "2026-09-01"
+    activeSemester?.startDate || new Date().toISOString().slice(0, 10)
   );
+
+  React.useEffect(() => {
+    if (activeSemester?.startDate) {
+      setStartDate((prev) =>
+        prev >= activeSemester.startDate && (!activeSemester.endDate || prev <= activeSemester.endDate)
+          ? prev
+          : activeSemester.startDate
+      );
+      setEndDate((prev) =>
+        prev >= activeSemester.startDate && (!activeSemester.endDate || prev <= activeSemester.endDate)
+          ? prev
+          : activeSemester.startDate
+      );
+    }
+  }, [activeSemester?.id, activeSemester?.startDate, activeSemester?.endDate]);
   const [isPhysical, setIsPhysical] = React.useState(true);
   const [description, setDescription] = React.useState("");
   const [claimedPoints, setClaimedPoints] = React.useState<number>(5);
@@ -309,12 +355,18 @@ export function SapStudentSection() {
     setFormError("");
     setFormSuccess("");
     if (!canMutate) {
-      setFormError("SAP submissions are disabled in Read-only Preview until live Supabase SAP RPC wiring is active.");
+      setFormError("SAP submissions are disabled in Read-only Preview.");
+      return;
+    }
+    if (!activeSemester) {
+      setFormError(
+        "Admin has not created any semester for your batch yet. SAP submissions are disabled."
+      );
       return;
     }
     if (!canSubmit) {
       setFormError(
-        `Semester ${activeSemester?.semesterNumber} is ${activeSemester?.status}. Submissions are closed.`
+        `Semester ${activeSemester.semesterNumber} is ${activeSemester.status}. Submissions are closed.`
       );
       return;
     }
@@ -343,11 +395,50 @@ export function SapStudentSection() {
     setPreviewSubmitOpen(true);
   };
 
-  const confirmFinalSubmit = () => {
-    if (!activeSemester) return;
+  const confirmFinalSubmit = async () => {
+    if (!activeSemester || liveSubmitting) return;
     if (!canMutate) {
       setFormError("SAP submissions are disabled in Read-only Preview.");
       setPreviewSubmitOpen(false);
+      return;
+    }
+    if (isLiveStudent) {
+      setLiveSubmitting(true);
+      try {
+        const res = await submitLiveSapActivity({
+          semesterNumber: activeSemester.semesterNumber,
+          categoryNumber,
+          ruleId: categoryNumber === 9 ? undefined : ruleId,
+          paccActivityType: categoryNumber === 9 ? paccType : undefined,
+          organizerDetails: categoryNumber === 9 ? organizerDetails : undefined,
+          eventTitle,
+          isMultiDay,
+          startDate,
+          endDate: isMultiDay ? endDate : startDate,
+          isPhysicalParticipation: isPhysical,
+          description,
+          suggestedPoints: categoryNumber === 9 ? null : suggestion.suggestedPoints,
+          claimedPoints,
+          claimDifferenceReason: claimDiffReason,
+          proofLink,
+        });
+        setPreviewSubmitOpen(false);
+        setEventTitle("");
+        setDescription("");
+        setClaimDiffReason("");
+        setProofLink("");
+        setProofLabel("");
+        setFormSuccess(
+          `SAP activity saved for Semester ${res.semesterNo} (${res.academicYear}) and routed to your Mentor for approval.`
+        );
+        setSubView("overview");
+        await reloadLiveSap();
+      } catch (err) {
+        setPreviewSubmitOpen(false);
+        setFormError(err instanceof Error ? err.message : "SAP submission failed.");
+      } finally {
+        setLiveSubmitting(false);
+      }
       return;
     }
     try {
@@ -393,11 +484,31 @@ export function SapStudentSection() {
     }
   };
 
-  const handleSubmitClarification = (e: React.FormEvent) => {
+  const handleSubmitClarification = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!clarTarget) return;
+    if (!clarTarget || liveSubmitting) return;
     if (!canMutate) {
       setFormError("SAP clarification replies are disabled in Read-only Preview.");
+      return;
+    }
+    if (isLiveStudent) {
+      setLiveSubmitting(true);
+      try {
+        await respondLiveSapClarification({
+          submissionId: clarTarget.id,
+          message: clarMsg,
+          updatedProofLink: clarProofLink.trim() || undefined,
+        });
+        setClarTarget(null);
+        setClarMsg("");
+        setClarProofLink("");
+        setFormSuccess("Clarification submitted to Mentor for re-review.");
+        await reloadLiveSap();
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : "Could not send clarification.");
+      } finally {
+        setLiveSubmitting(false);
+      }
       return;
     }
     try {
@@ -418,7 +529,7 @@ export function SapStudentSection() {
 
   const handleSubmitCorrectionRequest = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!corrTarget) return;
+    if (!corrTarget || isLiveStudent) return;
     if (!canMutate) {
       setFormError("SAP correction requests are disabled in Read-only Preview.");
       return;
@@ -452,82 +563,21 @@ export function SapStudentSection() {
     if (liveSapError) {
       return <ErrorState message={liveSapError} onRetry={() => void reloadLiveSap()} />;
     }
-    const liveSubmissions = liveSapBundle?.submissions ?? [];
-    const liveSummaries = liveSapBundle?.summaries ?? [];
-    const activeLiveSummary = liveSummaries[0];
-    return (
-      <div className="space-y-5">
-        <ReadOnlyPreviewBanner
-          moduleName="SAP Activity Submissions"
-          description="Live database records are displayed below. Student SAP submissions and Mentor point decisions currently use read-only SELECT access in Supabase migrations until a dedicated SAP write RPC is enabled."
-        />
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <KpiCard
-            label="SAP Points (/ 5)"
-            value={
-              activeLiveSummary
-                ? `${(activeLiveSummary.finalizedSapOutOf5 ?? activeLiveSummary.computedSapOutOf5).toFixed(2)} / 5`
-                : "0.00 / 5"
-            }
-            subtext="Capped at 5.0 points per semester (separate from SGI)"
-            icon={Award}
-          />
-          <KpiCard
-            label="Logged Submissions"
-            value={`${liveSubmissions.length}`}
-            subtext={`${liveSubmissions.filter((s) => s.status === "APPROVED").length} approved`}
-            icon={CheckCircle2}
-          />
-          <KpiCard
-            label="Pending / Review"
-            value={`${liveSubmissions.filter((s) => s.status === "PENDING" || s.status === "CLARIFICATION_REQUESTED").length}`}
-            subtext="Awaiting Mentor verification"
-            icon={Clock}
-          />
-        </section>
-
-        {liveSubmissions.length === 0 ? (
-          <EmptyState
-            icon={Award}
-            title="No SAP submissions recorded"
-            description="Verified Student Activity Point (SAP) records stored in Supabase for your account will appear here."
-          />
-        ) : (
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-base">
-                SAP Submission History ({liveSubmissions.length})
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2.5 text-xs">
-              {liveSubmissions.map((sub) => (
-                <div
-                  key={sub.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 p-3"
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {sapStatusBadge(sub.status)}
-                      <span className="font-semibold text-foreground">{sub.eventTitle}</span>
-                    </div>
-                    <p className="mt-1 text-muted-foreground">
-                      Semester {sub.semesterNumber} · {sub.academicYear} · Claimed {sub.claimedPoints}{" "}
-                      pts{sub.mentorReview ? ` · Awarded ${sub.mentorReview.awardedPoints} pts` : ""}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </CardContent>
-          </Card>
-        )}
-      </div>
-    );
   }
 
   return (
     <div className="space-y-5">
-      {!canMutate && (
+      {!isLiveStudent && !canMutate && (
         <ReadOnlyPreviewBanner moduleName="SAP Activity Points Preview" />
+      )}
+      {isLiveStudent && liveSapBundle && !liveSapBundle.hasOpenSemester && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+        >
+          <strong>Semester Prerequisite Required:</strong> Admin has not created and opened a semester for batch{" "}
+          <span className="font-mono font-semibold">{liveSapBundle.batchNo || "Unassigned"}</span> yet. Students cannot submit SAP registration/activity requests until an institutional semester is created and marked <strong>OPEN</strong>.
+        </div>
       )}
       {/* Header Controls: Academic Year + Semester + View Switcher */}
       <Card>
@@ -537,10 +587,14 @@ export function SapStudentSection() {
               <Label className="text-[11px] text-muted-foreground">Academic Year</Label>
               <select
                 value={selectedYear}
+                disabled={effectiveAcademicYears.length === 0}
                 onChange={(e) => setSelectedYear(e.target.value)}
-                className="mt-1 block h-8 rounded-lg border border-input bg-background px-2.5 text-xs"
+                className="mt-1 block h-8 rounded-lg border border-input bg-background px-2.5 text-xs disabled:opacity-60"
               >
-                {sapState.academicYears.map((y) => (
+                {effectiveAcademicYears.length === 0 && (
+                  <option value="">No Academic Year / Semester Created</option>
+                )}
+                {effectiveAcademicYears.map((y) => (
                   <option key={y} value={y}>
                     {y}
                   </option>
@@ -550,10 +604,14 @@ export function SapStudentSection() {
             <div>
               <Label className="text-[11px] text-muted-foreground">Semester</Label>
               <select
-                value={selectedSemNo}
+                value={yearSemesters.length > 0 ? selectedSemNo : ""}
+                disabled={yearSemesters.length === 0}
                 onChange={(e) => setSelectedSemNo(Number(e.target.value))}
-                className="mt-1 block h-8 rounded-lg border border-input bg-background px-2.5 text-xs"
+                className="mt-1 block h-8 rounded-lg border border-input bg-background px-2.5 text-xs disabled:opacity-60"
               >
+                {yearSemesters.length === 0 && (
+                  <option value="">No Semester Created</option>
+                )}
                 {yearSemesters.map((s) => (
                   <option key={s.id} value={s.semesterNumber}>
                     Semester {s.semesterNumber} ({s.status})
@@ -606,11 +664,19 @@ export function SapStudentSection() {
         </CardContent>
       </Card>
 
-      {!canSubmit && activeSemester && (
+      {!canSubmit && (
         <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-200 print:hidden">
           <Lock className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            <strong>Semester {activeSemester.status}:</strong> New SAP submissions and direct edits are disabled. Existing SAP records remain available for viewing and printing.
+            {activeSemester ? (
+              <>
+                <strong>Semester {activeSemester.status}:</strong> New SAP submissions and direct edits are disabled. Existing SAP records remain available for viewing and printing.
+              </>
+            ) : (
+              <>
+                <strong>No Semester Created:</strong> Admin has not created and opened a semester for this batch yet. SAP submissions are disabled.
+              </>
+            )}
           </div>
         </div>
       )}
@@ -818,7 +884,7 @@ export function SapStudentSection() {
                           <Button
                             type="button"
                             size="sm"
-                            disabled={!canMutate}
+                            disabled={!canMutate || liveSubmitting}
                             onClick={() => {
                               setClarTarget(sub);
                               setClarMsg("");
@@ -829,7 +895,7 @@ export function SapStudentSection() {
                             Respond to Clarification
                           </Button>
                         )}
-                        {canSubmit && (
+                        {!isLiveStudent && canSubmit && (
                           <Button
                             type="button"
                             size="sm"
@@ -1150,7 +1216,7 @@ export function SapStudentSection() {
                 >
                   Cancel
                 </Button>
-                <Button type="submit" disabled={!canMutate} className="gap-1.5 text-xs">
+                <Button type="submit" disabled={!canMutate || liveSubmitting} className="gap-1.5 text-xs">
                   <Eye className="h-3.5 w-3.5" />
                   Preview &amp; Submit to Mentor
                 </Button>
@@ -1168,13 +1234,18 @@ export function SapStudentSection() {
             regNo: resolvedProfile?.regNo ?? "",
             yearLabel: deriveYearLabel(summary.semesterNumber),
             classSection: resolvedProfile?.classSection ?? "",
-            department: resolvedProfile?.department ?? "",
-            academicYears: resolvedProfile?.academicYears ?? "",
-            mentorName: resolvedProfile?.mentorName ?? "",
+            department:
+              resolvedProfile?.department ?? liveSapBundle?.department ?? session?.department ?? "",
+            academicYears: resolvedProfile?.academicYears ?? activeSemester?.academicYear ?? "",
+            mentorName:
+              resolvedProfile?.mentorName ??
+              liveSapBundle?.assignedMentorCode ??
+              session?.mentorName ??
+              "",
             photoUrl: resolvedProfile?.photoUrl ?? null,
           }}
           summary={summary}
-          submissions={sapState.submissions}
+          submissions={effectiveSubmissions}
           scoringRules={sapState.scoringRules}
         />
       )}
@@ -1184,7 +1255,7 @@ export function SapStudentSection() {
         open={previewSubmitOpen}
         onOpenChange={setPreviewSubmitOpen}
         title="Confirm SAP Submission Preview"
-        description={`Verify all activity details before sending to ${resolvedProfile?.mentorName ?? "Mentor"} (${resolvedProfile?.mentorId ?? ""}). Submitted items cannot be edited directly.`}
+        description={`Verify all activity details before sending to ${resolvedProfile?.mentorName ?? session?.mentorName ?? "Mentor"} (${resolvedProfile?.mentorId ?? liveSapBundle?.assignedMentorCode ?? session?.mentorCode ?? ""}). Submitted items cannot be edited directly.`}
         maxWidthClass="max-w-xl"
         footer={
           <>
@@ -1192,12 +1263,13 @@ export function SapStudentSection() {
               type="button"
               variant="outline"
               size="sm"
+              disabled={liveSubmitting}
               onClick={() => setPreviewSubmitOpen(false)}
             >
               Back to Edit
             </Button>
-            <Button type="button" size="sm" disabled={!canMutate} onClick={confirmFinalSubmit}>
-              Confirm &amp; Submit SAP Activity
+            <Button type="button" size="sm" disabled={!canMutate || liveSubmitting} onClick={() => void confirmFinalSubmit()}>
+              {liveSubmitting ? "Submitting..." : "Confirm & Submit SAP Activity"}
             </Button>
           </>
         }
@@ -1269,8 +1341,8 @@ export function SapStudentSection() {
             <Button type="button" variant="outline" size="sm" onClick={() => setClarTarget(null)}>
               Cancel
             </Button>
-            <Button type="submit" form="sap-clar-form" size="sm" disabled={!canMutate}>
-              Send Clarification
+            <Button type="submit" form="sap-clar-form" size="sm" disabled={!canMutate || liveSubmitting}>
+              {liveSubmitting ? "Sending..." : "Send Clarification"}
             </Button>
           </>
         }

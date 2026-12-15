@@ -1,6 +1,9 @@
 import { getSupabaseClient } from "@/lib/supabase";
 import { doesLeapSessionMatchProgramme } from "@/domain/leapRules";
-import { computeStudentSapSemesterSummary } from "@/domain/sapRules";
+import {
+  SAP_CATEGORIES,
+  computeStudentSapSemesterSummary,
+} from "@/domain/sapRules";
 import { getSgiGradeLabel } from "@/domain/sgiRules";
 import type { LiveMonthlyAttendanceReport } from "@/services/liveStudentPortalService";
 import {
@@ -364,9 +367,11 @@ export async function fetchLiveRoleAttendanceBundle(
 
   const [batchRes, semRes, stuRes, subjRes, sessRes, recRes, odRes] = await Promise.all([
     client.from("batches").select("batch_no, department, academic_year_label, semester_no, assigned_mentor_code, status").eq("status", "ACTIVE"),
-    isAdmin
-      ? client.from("semesters").select("id, academic_year_id, academic_year_label, semester_no, department, batch_no, start_date, end_date, status, reopen_count, updated_by, updated_at").order("academic_year_label", { ascending: false }).order("semester_no", { ascending: false })
-      : Promise.resolve({ data: [], error: null }),
+    client
+      .from("semesters")
+      .select("id, academic_year_id, academic_year_label, semester_no, department, batch_no, start_date, end_date, status, reopen_count, updated_by, updated_at")
+      .order("academic_year_label", { ascending: false })
+      .order("semester_no", { ascending: false }),
     studentsQuery,
     client.from("subjects").select("code, full_name, batch_no, semester_no").eq("is_active", true),
     client.from("attendance_sessions").select("*").order("session_date", { ascending: false }).limit(250),
@@ -624,9 +629,21 @@ export async function triggerLiveAdminCodingSync(params: {
   }
 }
 
+export interface LiveRoleSapStudentInfo {
+  id: string;
+  rollNo: string;
+  name: string;
+  department: string;
+  batchCode: string;
+  classSection: string;
+  academicYears: string;
+  assignedMentorCode: string;
+}
+
 export async function fetchLiveRoleSapBundle(session: MockUserSession): Promise<{
   semesters: SapSemesterConfig[];
   submissions: SapSubmission[];
+  students: LiveRoleSapStudentInfo[];
   summaries: ReturnType<typeof computeStudentSapSemesterSummary>[];
 }> {
   const client = requireLiveClient();
@@ -635,34 +652,52 @@ export async function fetchLiveRoleSapBundle(session: MockUserSession): Promise<
 
   let stuQ = client
     .from("profiles")
-    .select("id, roll_no, identifier, name")
-    .eq("role", "student");
+    .select("id, roll_no, identifier, name, department, batch_no, section, academic_years, assigned_mentor_code")
+    .eq("role", "student")
+    .order("identifier", { ascending: true });
   if (session.role === "mentor") stuQ = stuQ.eq("assigned_mentor_id", uid);
 
   const [stuRes, semRes, subRes] = await Promise.all([
     stuQ,
-    client.from("semesters").select("id, academic_year_label, semester_no, status").order("semester_no", { ascending: true }),
+    client
+      .from("semesters")
+      .select("id, academic_year_label, semester_no, department, batch_no, start_date, end_date, status")
+      .order("academic_year_label", { ascending: false })
+      .order("semester_no", { ascending: true }),
     client.from("sap_submissions").select("*").order("created_at", { ascending: false }),
   ]);
   if (stuRes.error) throw new Error(stuRes.error.message);
   if (semRes.error) throw new Error(semRes.error.message);
   if (subRes.error) throw new Error(subRes.error.message);
 
-  const students = (stuRes.data ?? []) as Array<Record<string, any>>;
-  const stuNameMap = new Map(students.map((s) => [String(s.id), String(s.name ?? s.identifier)]));
+  const studentsRaw = (stuRes.data ?? []) as Array<Record<string, any>>;
+  const students: LiveRoleSapStudentInfo[] = studentsRaw.map((s) => ({
+    id: String(s.id),
+    rollNo: String(s.roll_no || s.identifier || ""),
+    name: String(s.name ?? s.identifier ?? ""),
+    department: String(s.department ?? ""),
+    batchCode: String(s.batch_no ?? ""),
+    classSection: String(s.section ?? ""),
+    academicYears: String(s.academic_years ?? ""),
+    assignedMentorCode: String(s.assigned_mentor_code ?? ""),
+  }));
+  const stuMap = new Map(students.map((s) => [s.id, s]));
 
   const semestersMap = new Map<string, SapSemesterConfig>();
   for (const s of (semRes.data ?? []) as Array<Record<string, any>>) {
     const key = `${s.academic_year_label}::${s.semester_no}`;
-    if (!semestersMap.has(key)) {
+    const mappedStatus: SapSemesterConfig["status"] =
+      s.status === "OPEN" ? "OPEN" : s.status === "LOCKED" ? "LOCKED" : "FINALIZED";
+    const existing = semestersMap.get(key);
+    if (!existing || (existing.status !== "OPEN" && mappedStatus === "OPEN")) {
       semestersMap.set(key, {
         id: String(s.id),
         academicYear: String(s.academic_year_label),
         semesterNumber: Number(s.semester_no),
-        startDate: "",
-        endDate: "",
-        status: s.status === "OPEN" ? "OPEN" : s.status === "LOCKED" ? "LOCKED" : "FINALIZED",
-        openedBy: "system",
+        startDate: String(s.start_date ?? ""),
+        endDate: String(s.end_date ?? ""),
+        status: mappedStatus,
+        openedBy: "admin",
         openedAt: "",
       });
     }
@@ -670,46 +705,64 @@ export async function fetchLiveRoleSapBundle(session: MockUserSession): Promise<
   const semesters = Array.from(semestersMap.values());
 
   const submissions: SapSubmission[] = ((subRes.data ?? []) as Array<Record<string, any>>).map((r) => {
+    const stu = stuMap.get(String(r.student_id));
     const awarded = asNumOrNull(r.awarded_points);
     const createdAt = String(r.created_at ?? "");
+    const catNo = Number(r.category_number) as SapSubmission["categoryNumber"];
+    const catMeta = SAP_CATEGORIES.find((c) => c.categoryNumber === catNo);
+    const startDate = r.start_date ? String(r.start_date) : createdAt.slice(0, 10);
+    const endDate = r.end_date ? String(r.end_date) : startDate;
     return {
       id: String(r.id),
       studentRoll: String(r.student_roll),
-      studentName: stuNameMap.get(String(r.student_id)) ?? String(r.student_roll),
-      department: "",
-      batchCode: "",
-      classSection: "",
+      studentName: stu?.name ?? String(r.student_roll),
+      department: stu?.department ?? "",
+      batchCode: stu?.batchCode ?? "",
+      classSection: stu?.classSection ?? "",
       assignedMentorId: String(r.assigned_mentor ?? ""),
-      assignedMentorName: session.name,
+      assignedMentorName: session.role === "mentor" ? session.name : String(r.assigned_mentor ?? "Mentor"),
       degreeProgram: "BE/BTech",
       academicYear: String(r.academic_year),
       semesterNumber: Number(r.semester_no),
-      categoryNumber: Number(r.category_number) as SapSubmission["categoryNumber"],
-      categoryTitle: `Category ${r.category_number}`,
+      categoryNumber: catNo,
+      categoryTitle: catMeta?.title ?? `Category ${catNo}`,
+      ruleId: r.rule_id ? String(r.rule_id) : undefined,
+      paccActivityType: r.pacc_activity_type ? String(r.pacc_activity_type) : undefined,
+      organizerDetails: r.organizer_details ? String(r.organizer_details) : undefined,
       eventTitle: String(r.event_title),
-      isMultiDay: false,
-      startDate: createdAt.slice(0, 10),
-      endDate: createdAt.slice(0, 10),
-      durationDays: 1,
+      isMultiDay: Boolean(r.is_multi_day),
+      startDate,
+      endDate,
+      durationDays: Number(r.duration_days ?? 1) || 1,
+      isPhysicalParticipation: r.is_physical !== false,
       description: String(r.description ?? ""),
-      suggestedPoints: null,
+      suggestedPoints: asNumOrNull(r.suggested_points),
       claimedPoints: Number(r.claimed_points ?? 0),
+      claimDifferenceReason: r.claim_difference_reason ? String(r.claim_difference_reason) : undefined,
       evidence: {
-        fileName: String(r.proof_url ?? "Proof").split("/").pop() || "Proof",
+        fileName: String(r.proof_url ?? "Proof").split("/").pop() || "Google Drive Proof",
         fileUrl: r.proof_url ? String(r.proof_url) : null,
         uploadedAt: createdAt,
       },
       status: r.status,
       submittedAt: createdAt,
-      ...(awarded !== null
+      ...(r.mentor_remarks || awarded !== null || r.reviewed_at
         ? {
             mentorReview: {
               reviewedByMentorId: String(r.assigned_mentor ?? ""),
               reviewedByMentorName: session.name,
-              reviewedAt: String(r.updated_at ?? createdAt),
+              reviewedAt: String(r.reviewed_at ?? r.updated_at ?? createdAt),
               decision: r.status,
-              awardedPoints: awarded,
+              awardedPoints: awarded ?? 0,
               remarks: String(r.mentor_remarks ?? ""),
+            },
+          }
+        : {}),
+      ...(r.clarification_response
+        ? {
+            clarificationResponse: {
+              respondedAt: String(r.updated_at ?? createdAt),
+              message: String(r.clarification_response),
             },
           }
         : {}),
@@ -719,12 +772,11 @@ export async function fetchLiveRoleSapBundle(session: MockUserSession): Promise<
 
   const summaries: ReturnType<typeof computeStudentSapSemesterSummary>[] = [];
   for (const stu of students) {
-    const roll = String(stu.roll_no || stu.identifier || "");
     for (const sem of semesters) {
-      if (submissions.some((sub) => sub.studentRoll === roll && sub.semesterNumber === sem.semesterNumber)) {
+      if (submissions.some((sub) => sub.studentRoll === stu.rollNo && sub.semesterNumber === sem.semesterNumber)) {
         summaries.push(
           computeStudentSapSemesterSummary({
-            studentRoll: roll,
+            studentRoll: stu.rollNo,
             academicYear: sem.academicYear,
             semesterNumber: sem.semesterNumber,
             semesterStatus: sem.status,
@@ -736,7 +788,25 @@ export async function fetchLiveRoleSapBundle(session: MockUserSession): Promise<
     }
   }
 
-  return { semesters, submissions, summaries };
+  return { semesters, submissions, students, summaries };
+}
+
+export async function decideLiveSapSubmission(params: {
+  submissionId: string;
+  decision: "APPROVED" | "REJECTED" | "CLARIFICATION_REQUESTED";
+  awardedPoints: number;
+  remarks: string;
+}): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("decide_sap_submission", {
+    p_submission_id: params.submissionId,
+    p_decision: params.decision,
+    p_awarded_points: params.awardedPoints,
+    p_remarks: params.remarks.trim(),
+  });
+  if (error) {
+    throw new Error(error.message || "Unable to save SAP decision.");
+  }
 }
 
 function isMissingTableOrSchemaError(err: { code?: string | null; message?: string | null } | null | undefined): boolean {
@@ -1708,13 +1778,16 @@ export async function submitLiveStudentRegistration(payload: {
   yearLabel: string;
   batchNo: string;
   section: string;
-  currentSemester: number;
+  currentSemester?: number;
   password: string;
   turnstileToken?: string;
 }): Promise<{ message: string; mentorAssigned: boolean }> {
   const client = requireLiveClient();
   const { data, error } = await client.functions.invoke("student-register", {
-    body: payload,
+    body: {
+      ...payload,
+      currentSemester: payload.currentSemester ?? 1,
+    },
   });
   if (error) {
     throw new Error(

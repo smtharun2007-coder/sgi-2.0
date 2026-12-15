@@ -166,8 +166,13 @@ export function AcademicsPage() {
       if (data.assignedMentorCode) {
         setNewSemMentorId((prev) => prev || data.assignedMentorCode || "");
       }
+      if (isLiveSupabase && data.openBatchSemesters && data.openBatchSemesters.length > 0) {
+        const firstOpen = data.openBatchSemesters[0];
+        setNewSemNo(String(firstOpen.semesterNo));
+        setNewSemAy(firstOpen.academicYearLabel);
+      }
     }
-  }, [data]);
+  }, [data, isLiveSupabase]);
 
   React.useEffect(() => {
     if (!addSemOpen || !isLiveSupabase) return;
@@ -325,11 +330,32 @@ export function AcademicsPage() {
     return true;
   });
 
+  const openBatchSemesters = data.openBatchSemesters ?? [];
+  const hasLiveOpenSemesterGate =
+    isLiveSupabase && data.openBatchSemesters !== undefined;
+  const canSubmitLiveRegistration =
+    !hasLiveOpenSemesterGate || openBatchSemesters.length > 0;
+
   const handleAddSemesterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setRegisterErr("");
     if (isLiveSupabase) {
+      if (hasLiveOpenSemesterGate && openBatchSemesters.length === 0) {
+        setRegisterErr(
+          `No OPEN semester has been created by Admin for batch "${data.batchNo ?? "Unassigned"}". SGI semester registration is disabled until Admin creates and opens a semester.`
+        );
+        return;
+      }
       const semInt = Number.parseInt(newSemNo, 10) || 1;
+      if (
+        hasLiveOpenSemesterGate &&
+        !openBatchSemesters.some((s) => s.semesterNo === semInt)
+      ) {
+        setRegisterErr(
+          `Semester ${semInt} is not created and OPEN for your batch. Select an OPEN semester first.`
+        );
+        return;
+      }
       const nonEmptyRows = newSubjects.filter((s) => s.name.trim() || s.code.trim());
       if (nonEmptyRows.length === 0) {
         setRegisterErr("Add at least one semester subject (Code & Name) before submitting registration.");
@@ -616,20 +642,35 @@ export function AcademicsPage() {
 
             {visibleSemesters.length === 0 ? (
               <div className="space-y-4">
-                <EmptyState
-                  title="No Registered Semesters Yet"
-                  description="Click Add Semester above or select any Semester (1–8) below to submit your semester registration for Mentor approval."
-                />
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  {[1, 2, 3, 4, 5, 6, 7, 8].map((semNo) => (
-                    <Button key={semNo} asChild variant="outline" size="sm" className="justify-between text-xs">
-                      <Link to={`/academics/semester/${semNo}`}>
-                        <span>Semester {semNo}</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Link>
-                    </Button>
-                  ))}
-                </div>
+                {hasLiveOpenSemesterGate && openBatchSemesters.length === 0 ? (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+                  >
+                    <strong>Semester Prerequisite Required:</strong> Admin has not created and opened a semester for batch{" "}
+                    <span className="font-mono font-semibold">{data.batchNo || "Unassigned"}</span> yet. Students cannot submit SGI semester registration requests until an institutional semester is created and marked <strong>OPEN</strong>.
+                  </div>
+                ) : (
+                  <>
+                    <EmptyState
+                      title="No Registered Semesters Yet"
+                      description="Click Add Semester above or select an OPEN Semester below to submit your semester registration for Mentor approval."
+                    />
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      {(hasLiveOpenSemesterGate
+                        ? openBatchSemesters.map((s) => s.semesterNo)
+                        : [1, 2, 3, 4, 5, 6, 7, 8]
+                      ).map((semNo) => (
+                        <Button key={semNo} asChild variant="outline" size="sm" className="justify-between text-xs">
+                          <Link to={`/academics/semester/${semNo}`}>
+                            <span>Semester {semNo}</span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </Link>
+                        </Button>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -992,13 +1033,18 @@ export function AcademicsPage() {
           footer={
             <>
               <Button type="button" variant="outline" size="sm" onClick={() => setAddSemOpen(false)}>Cancel</Button>
-              <Button type="submit" form="add-sem-form" size="sm" disabled={registerBusy}>
+              <Button type="submit" form="add-sem-form" size="sm" disabled={registerBusy || !canSubmitLiveRegistration}>
                 {registerBusy ? "Registering..." : "Submit Registration"}
               </Button>
             </>
           }
         >
           <form id="add-sem-form" onSubmit={handleAddSemesterSubmit} className="space-y-4">
+            {hasLiveOpenSemesterGate && openBatchSemesters.length === 0 && (
+              <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                No OPEN semester has been created by Admin for batch <span className="font-mono font-semibold">{data.batchNo || "Unassigned"}</span>. SGI semester registration is unavailable until Admin creates and opens a semester.
+              </div>
+            )}
             {registerErr && (
               <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                 {registerErr}
@@ -1007,12 +1053,39 @@ export function AcademicsPage() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <Label className="text-xs">Semester (1–8)</Label>
-                <Input type="number" min={1} max={8} value={newSemNo} onChange={(e) => setNewSemNo(e.target.value)} className="mt-1 h-9 text-xs" required />
+                {hasLiveOpenSemesterGate ? (
+                  <select
+                    aria-label="Select open semester"
+                    value={newSemNo}
+                    disabled={openBatchSemesters.length === 0}
+                    onChange={(e) => {
+                      const chosenNo = e.target.value;
+                      setNewSemNo(chosenNo);
+                      const matched = openBatchSemesters.find(
+                        (s) => String(s.semesterNo) === chosenNo
+                      );
+                      if (matched) setNewSemAy(matched.academicYearLabel);
+                    }}
+                    className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs disabled:opacity-60"
+                    required
+                  >
+                    {openBatchSemesters.length === 0 && (
+                      <option value="">No OPEN semester created for batch</option>
+                    )}
+                    {openBatchSemesters.map((s) => (
+                      <option key={s.semesterNo} value={String(s.semesterNo)}>
+                        Semester {s.semesterNo} ({s.academicYearLabel})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <Input type="number" min={1} max={8} value={newSemNo} onChange={(e) => setNewSemNo(e.target.value)} className="mt-1 h-9 text-xs" required />
+                )}
               </div>
               {isLiveSupabase ? (
                 <div>
                   <Label className="text-xs">Academic Year</Label>
-                  <Input value={newSemAy} onChange={(e) => setNewSemAy(e.target.value)} placeholder="2026-2027" className="mt-1 h-9 text-xs" required />
+                  <Input value={newSemAy} readOnly={hasLiveOpenSemesterGate} onChange={(e) => setNewSemAy(e.target.value)} placeholder="2026-2027" className="mt-1 h-9 bg-muted/40 text-xs" required />
                 </div>
               ) : null}
               <div className={isLiveSupabase ? "sm:col-span-2" : ""}>

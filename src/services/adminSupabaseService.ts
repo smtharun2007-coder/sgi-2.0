@@ -63,10 +63,10 @@ export interface CreateAdminUserInput {
   password: string;
   phone?: string;
   department: string;
-  yearLabel: string;
-  section: string;
-  batchNo: string;
-  currentSemester: number;
+  yearLabel?: string;
+  section?: string;
+  batchNo?: string;
+  currentSemester?: number;
   regNo?: string;
   assignedMentorCode?: string;
 }
@@ -701,7 +701,8 @@ export async function createUserAccount(
   if (!input.password || input.password.length < 8) {
     throw new Error("Initial password must be at least 8 characters.");
   }
-  if (!Number.isInteger(input.currentSemester) || input.currentSemester < 1 || input.currentSemester > 8) {
+  const resolvedSemester = input.currentSemester ?? 1;
+  if (!Number.isInteger(resolvedSemester) || resolvedSemester < 1 || resolvedSemester > 8) {
     throw new Error("Semester must be between 1 and 8.");
   }
 
@@ -715,10 +716,10 @@ export async function createUserAccount(
       password: input.password,
       phone: input.phone?.trim() ?? "",
       department: cleanDept,
-      year_label: input.role === "admin" ? "All" : input.yearLabel.trim() || "III Year",
-      section: input.role === "admin" ? "All" : input.section.trim() || "A",
-      batch_no: input.role === "admin" ? "All" : input.batchNo.trim() || "All",
-      current_semester: input.currentSemester,
+      year_label: input.role === "student" ? input.yearLabel?.trim() || "III Year" : "All",
+      section: input.role === "student" ? input.section?.trim() || "A" : "All",
+      batch_no: input.role === "admin" ? "All" : input.batchNo?.trim() || "All",
+      current_semester: resolvedSemester,
       reg_no: input.role === "student" && input.regNo?.trim() ? input.regNo.trim().toUpperCase() : null,
       assigned_mentor_code:
         input.role === "student" && input.assignedMentorCode?.trim()
@@ -816,15 +817,34 @@ export async function reassignStudentMentorInDb(
 }
 
 export async function createBatchInDb(
-  input: Omit<InstitutionalBatchConfig, "id" | "createdAt">,
+  input: Omit<InstitutionalBatchConfig, "id" | "createdAt" | "semesterNo"> & {
+    semesterNo?: number;
+  },
   clientOverride?: SupabaseClient | null
 ): Promise<InstitutionalBatchConfig> {
   const { client } = await requireAuthenticatedAdminClient(clientOverride);
   const code = input.batchNo.trim().toUpperCase();
   const mentorCode = input.assignedMentorCode.trim().toUpperCase();
+  const academicYearId = input.academicYearId?.trim();
+  if (!academicYearId) {
+    throw new Error("Create and select an Academic Year before creating a batch.");
+  }
   if (!code) throw new Error("Batch identifier is required.");
   if (!input.department.trim()) throw new Error("Department is required.");
   if (!mentorCode) throw new Error("Assigned Mentor is required.");
+
+  const { data: ayRow, error: ayErr } = await client
+    .from("academic_years")
+    .select("id, label")
+    .eq("id", academicYearId)
+    .maybeSingle();
+
+  if (ayErr) {
+    throw new Error(`Unable to verify Academic Year: ${ayErr.message}`);
+  }
+  if (!ayRow) {
+    throw new Error("Referenced Academic Year does not exist. Create an Academic Year first.");
+  }
 
   const { data: mentor, error: mentorErr } = await client
     .from("profiles")
@@ -840,16 +860,24 @@ export async function createBatchInDb(
     throw new Error(`Select an active registered Mentor (invalid code "${mentorCode}").`);
   }
 
+  const resolvedSemesterNo =
+    input.semesterNo !== undefined &&
+    Number.isInteger(input.semesterNo) &&
+    input.semesterNo >= 1 &&
+    input.semesterNo <= 8
+      ? input.semesterNo
+      : 1;
+
   const { data: inserted, error: insertErr } = await client
     .from("batches")
     .insert({
       batch_no: code,
-      academic_year_id: input.academicYearId || null,
-      academic_year_label: input.academicYearLabel,
+      academic_year_id: ayRow.id,
+      academic_year_label: String(ayRow.label ?? input.academicYearLabel),
       department: input.department.trim(),
       year_label: input.yearLabel.trim(),
       section: input.section.trim(),
-      semester_no: input.semesterNo,
+      semester_no: resolvedSemesterNo,
       assigned_mentor_code: mentor.identifier,
       status: input.status,
     })
@@ -866,11 +894,10 @@ export async function createBatchInDb(
     entityId: code,
     updatedValue: {
       batch_no: code,
-      academic_year: input.academicYearLabel,
+      academic_year: String(ayRow.label ?? input.academicYearLabel),
       department: input.department.trim(),
       year_label: input.yearLabel.trim(),
       section: input.section.trim(),
-      semester_no: input.semesterNo,
       assigned_mentor_code: mentor.identifier,
     },
     reason: "Institutional batch created",
@@ -1193,37 +1220,79 @@ export async function updateAcademicYearStatusInDb(
 export async function createSemesterInDb(
   input: {
     academicYearId?: string | null;
-    academicYearLabel: string;
+    academicYearLabel?: string;
     semesterNo: number;
-    department: string;
+    department?: string;
     batchNo: string;
-    startDate: string;
-    endDate: string;
+    startDate?: string;
+    endDate?: string;
     status: InstitutionalSemesterConfig["status"];
   },
   clientOverride?: SupabaseClient | null
 ): Promise<InstitutionalSemesterConfig> {
   const { client, adminIdentifier } = await requireAuthenticatedAdminClient(clientOverride);
-  if (!input.department.trim() || !input.batchNo.trim()) {
-    throw new Error("Department and batch number are required.");
+  const batchClean = input.batchNo.trim().toUpperCase();
+  if (!batchClean || batchClean === "ALL") {
+    throw new Error("Select a valid Batch before provisioning a semester.");
   }
   if (!Number.isInteger(input.semesterNo) || input.semesterNo < 1 || input.semesterNo > 8) {
     throw new Error("Semester number must be between 1 and 8.");
   }
-  if (!input.startDate || !input.endDate || input.endDate <= input.startDate) {
+
+  const { data: batchRow, error: batchErr } = await client
+    .from("batches")
+    .select("id, batch_no, academic_year_id, academic_year_label, department")
+    .eq("batch_no", batchClean)
+    .maybeSingle();
+
+  if (batchErr) {
+    throw new Error(`Unable to verify Batch "${batchClean}": ${batchErr.message}`);
+  }
+  if (!batchRow) {
+    throw new Error(
+      `Batch "${batchClean}" does not exist. Create an Academic Year and Batch before creating a semester.`
+    );
+  }
+
+  const targetAyId = String(batchRow.academic_year_id ?? input.academicYearId ?? "").trim();
+  const ayQuery = targetAyId
+    ? client.from("academic_years").select("id, label, start_date, end_date").eq("id", targetAyId).maybeSingle()
+    : client
+        .from("academic_years")
+        .select("id, label, start_date, end_date")
+        .eq("label", String(batchRow.academic_year_label ?? input.academicYearLabel ?? ""))
+        .maybeSingle();
+
+  const { data: ayRow, error: ayErr } = await ayQuery;
+  if (ayErr) {
+    throw new Error(`Unable to fetch Academic Year dates: ${ayErr.message}`);
+  }
+  if (!ayRow) {
+    throw new Error("Linked Academic Year for this batch was not found. Create the Academic Year first.");
+  }
+
+  const resolvedStartDate = input.startDate?.trim() || String(ayRow.start_date ?? "");
+  const resolvedEndDate = input.endDate?.trim() || String(ayRow.end_date ?? "");
+  const resolvedDepartment = input.department?.trim() || String(batchRow.department ?? "");
+  const resolvedAyLabel = String(ayRow.label ?? batchRow.academic_year_label ?? input.academicYearLabel ?? "");
+
+  if (!resolvedDepartment) {
+    throw new Error("Department is required.");
+  }
+  if (!resolvedStartDate || !resolvedEndDate || resolvedEndDate <= resolvedStartDate) {
     throw new Error("Semester end date must be strictly after start date.");
   }
 
   const { data: inserted, error } = await client
     .from("semesters")
     .insert({
-      academic_year_id: input.academicYearId ?? null,
-      academic_year_label: input.academicYearLabel,
+      academic_year_id: ayRow.id,
+      academic_year_label: resolvedAyLabel,
       semester_no: input.semesterNo,
-      department: input.department.trim(),
-      batch_no: input.batchNo.trim().toUpperCase(),
-      start_date: input.startDate,
-      end_date: input.endDate,
+      department: resolvedDepartment,
+      batch_no: batchClean,
+      start_date: resolvedStartDate,
+      end_date: resolvedEndDate,
       status: input.status,
       reopen_count: 0,
       updated_by: adminIdentifier,
@@ -1235,14 +1304,15 @@ export async function createSemesterInDb(
     throw new Error(error?.message ?? "Failed to provision institutional semester.");
   }
 
-  const batchClean = input.batchNo.trim().toUpperCase();
   await requireAdminAuditLog(client, {
     action: "SEMESTER_CREATED",
     entityType: "SEMESTER",
     entityId: `${batchClean}-SEM${input.semesterNo}`,
     updatedValue: {
-      academic_year: input.academicYearLabel,
-      department: input.department.trim(),
+      academic_year: resolvedAyLabel,
+      department: resolvedDepartment,
+      start_date: resolvedStartDate,
+      end_date: resolvedEndDate,
       status: input.status,
     },
     reason: "Provisioned institutional semester",

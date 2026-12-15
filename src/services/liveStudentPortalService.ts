@@ -1,7 +1,10 @@
 import { getSupabaseClient } from "@/lib/supabase";
 import { validateAndParseCodingProfileUrl } from "@/domain/codingProfileRules";
 import { doesLeapSessionMatchProgramme } from "@/domain/leapRules";
-import { computeStudentSapSemesterSummary } from "@/domain/sapRules";
+import {
+  SAP_CATEGORIES,
+  computeStudentSapSemesterSummary,
+} from "@/domain/sapRules";
 import {
   getSgiGradeLabel,
   normalizeCatScoreTo100,
@@ -90,6 +93,14 @@ function mapMarkCell(
   return { state: "not_published" };
 }
 
+export interface LiveBatchSemesterAvailability {
+  semesterNo: number;
+  academicYearLabel: string;
+  startDate: string;
+  endDate: string;
+  status: "OPEN" | "CLOSED" | "LOCKED";
+}
+
 export interface LiveStudentAcademicsOverview {
   semesters: SemesterRecord[];
   trends: SemesterTrendPoint[];
@@ -97,6 +108,8 @@ export interface LiveStudentAcademicsOverview {
   approvals: ApprovalItem[];
   assignedMentorName: string | null;
   assignedMentorCode: string | null;
+  batchNo?: string;
+  openBatchSemesters?: LiveBatchSemesterAvailability[];
 }
 
 export async function fetchLiveStudentAcademicsOverview(
@@ -366,6 +379,39 @@ export async function fetchLiveStudentAcademicsOverview(
     };
   });
 
+  let openBatchSemesters: LiveBatchSemesterAvailability[] | undefined = undefined;
+  const studentBatchNo = identity?.student?.batchNo?.trim() ?? "";
+  const studentDept = identity?.student?.department?.trim() ?? "";
+  try {
+    if (studentBatchNo && studentBatchNo.toUpperCase() !== "ALL") {
+      const { data: semRows, error: semErr } = await client
+        .from("semesters")
+        .select("semester_no, academic_year_label, batch_no, department, start_date, end_date, status")
+        .order("semester_no", { ascending: true });
+      if (!semErr && Array.isArray(semRows)) {
+        openBatchSemesters = (semRows as Array<Record<string, any>>)
+          .filter(
+            (s) =>
+              String(s.batch_no ?? "").trim().toUpperCase() === studentBatchNo.toUpperCase() &&
+              (!studentDept ||
+                ["ALL", studentDept.toUpperCase()].includes(String(s.department ?? "").trim().toUpperCase())) &&
+              String(s.status ?? "").toUpperCase() === "OPEN"
+          )
+          .map((s) => ({
+            semesterNo: Number(s.semester_no ?? 1),
+            academicYearLabel: String(s.academic_year_label ?? ""),
+            startDate: String(s.start_date ?? ""),
+            endDate: String(s.end_date ?? ""),
+            status: "OPEN" as const,
+          }));
+      }
+    } else if (studentBatchNo) {
+      openBatchSemesters = [];
+    }
+  } catch {
+    // Non-fatal in minimal test mocks
+  }
+
   return {
     semesters,
     trends,
@@ -373,6 +419,8 @@ export async function fetchLiveStudentAcademicsOverview(
     approvals,
     assignedMentorName: identity?.mentor?.name ?? null,
     assignedMentorCode: identity?.mentor?.mentorCode ?? session?.mentorCode ?? null,
+    ...(studentBatchNo ? { batchNo: studentBatchNo } : {}),
+    ...(openBatchSemesters !== undefined ? { openBatchSemesters } : {}),
   };
 }
 
@@ -562,6 +610,9 @@ export interface LiveMonthlyAttendanceReport {
 }
 
 export interface LiveStudentAttendanceBundle {
+  batchNo?: string;
+  hasOpenSemester?: boolean;
+  activeSemesterNo?: number | null;
   subjects: AttendanceSubjectSummary[];
   dailyRecords: DailyAttendanceRecord[];
   odRequests: Array<
@@ -594,9 +645,10 @@ export async function fetchLiveStudentAttendanceBundle(
     fallbackAcademicYear: "",
   });
   const semesterNo = activeBatchSem.semesterNo;
+  const hasOpenSemester = activeBatchSem.fromOpenSemester;
 
   const [sessRes, recRes, subjRes, odRes, repRes] = await Promise.all([
-    batchNo
+    batchNo && hasOpenSemester
       ? client
           .from("attendance_sessions")
           .select("id, session_date, period_no, half_day_slot, subject_code, status")
@@ -604,11 +656,13 @@ export async function fetchLiveStudentAttendanceBundle(
           .eq("semester_no", semesterNo)
           .order("session_date", { ascending: false })
       : Promise.resolve({ data: [], error: null }),
-    client
-      .from("attendance_records")
-      .select("id, session_id, mark_status")
-      .eq("student_id", studentId),
-    batchNo
+    hasOpenSemester
+      ? client
+          .from("attendance_records")
+          .select("id, session_id, mark_status")
+          .eq("student_id", studentId)
+      : Promise.resolve({ data: [], error: null }),
+    batchNo && hasOpenSemester
       ? client
           .from("subjects")
           .select("code, full_name, is_active")
@@ -799,7 +853,15 @@ export async function fetchLiveStudentAttendanceBundle(
     };
   });
 
-  return { subjects, dailyRecords, odRequests, monthlyReports };
+  return {
+    batchNo,
+    hasOpenSemester,
+    activeSemesterNo: hasOpenSemester ? semesterNo : null,
+    subjects,
+    dailyRecords,
+    odRequests,
+    monthlyReports,
+  };
 }
 
 export async function submitLiveOdRequest(params: {
@@ -817,10 +879,23 @@ export async function submitLiveOdRequest(params: {
 
   const { data: prof, error: profErr } = await client
     .from("profiles")
-    .select("roll_no, identifier, assigned_mentor_code")
+    .select("roll_no, identifier, assigned_mentor_code, batch_no, department, current_semester")
     .eq("id", studentId)
     .single();
   if (profErr || !prof) throw new Error(profErr?.message ?? "Unable to load student profile.");
+
+  const batchNo = String(prof.batch_no ?? "").trim();
+  const activeBatchSem = await resolveActiveBatchSemester(client, {
+    batchNo,
+    department: prof.department ? String(prof.department) : null,
+    fallbackSemester: Number(prof.current_semester ?? 1),
+    fallbackAcademicYear: "",
+  });
+  if (!activeBatchSem.fromOpenSemester) {
+    throw new Error(
+      `No OPEN semester has been created by Admin for batch "${batchNo || "Unassigned"}". Attendance and OD requests are disabled until Admin creates and opens the semester.`
+    );
+  }
 
   let proofUrl: string | null = null;
   if (params.proofFile) {
@@ -1073,6 +1148,11 @@ export async function submitLiveCodingManualClaim(params: {
 export async function fetchLiveStudentSapBundle(
   session: MockUserSession
 ): Promise<{
+  batchNo: string;
+  department: string;
+  assignedMentorCode: string;
+  hasCreatedSemester: boolean;
+  hasOpenSemester: boolean;
   semesters: SapSemesterConfig[];
   submissions: SapSubmission[];
   summaries: ReturnType<typeof computeStudentSapSemesterSummary>[];
@@ -1083,16 +1163,17 @@ export async function fetchLiveStudentSapBundle(
 
   const { data: prof } = await client
     .from("profiles")
-    .select("roll_no, identifier, batch_no, assigned_mentor_code")
+    .select("roll_no, identifier, department, batch_no, assigned_mentor_code")
     .eq("id", studentId)
     .maybeSingle();
 
+  const batchNo = String(prof?.batch_no ?? "").trim();
+  const dept = String(prof?.department ?? session.department ?? "").trim();
   const [semRes, subRes] = await Promise.all([
-    prof?.batch_no
+    batchNo && batchNo.toUpperCase() !== "ALL"
       ? client
           .from("semesters")
-          .select("id, academic_year_label, semester_no, status")
-          .eq("batch_no", String(prof.batch_no))
+          .select("id, academic_year_label, semester_no, department, batch_no, start_date, end_date, status")
           .order("semester_no", { ascending: true })
       : Promise.resolve({ data: [], error: null }),
     client
@@ -1106,58 +1187,81 @@ export async function fetchLiveStudentSapBundle(
   if (subRes.error) throw new Error(subRes.error.message);
 
   const rollNo = String(prof?.roll_no || prof?.identifier || session.identifier);
-  const semesters: SapSemesterConfig[] = ((semRes.data ?? []) as Array<Record<string, any>>).map((s) => ({
-    id: String(s.id),
-    academicYear: String(s.academic_year_label),
-    semesterNumber: Number(s.semester_no),
-    startDate: "",
-    endDate: "",
-    status: s.status === "OPEN" ? "OPEN" : s.status === "LOCKED" ? "LOCKED" : "FINALIZED",
-    openedBy: "system",
-    openedAt: "",
-  }));
+  const semesters: SapSemesterConfig[] = ((semRes.data ?? []) as Array<Record<string, any>>)
+    .filter(
+      (s) =>
+        String(s.batch_no ?? "").trim().toUpperCase() === batchNo.toUpperCase() &&
+        (!dept || ["ALL", dept.toUpperCase()].includes(String(s.department ?? "").trim().toUpperCase()))
+    )
+    .map((s) => ({
+      id: String(s.id),
+      academicYear: String(s.academic_year_label),
+      semesterNumber: Number(s.semester_no),
+      startDate: String(s.start_date ?? ""),
+      endDate: String(s.end_date ?? ""),
+      status: s.status === "OPEN" ? "OPEN" : s.status === "LOCKED" ? "LOCKED" : "FINALIZED",
+      openedBy: "admin",
+      openedAt: "",
+    }));
 
   const submissions: SapSubmission[] = ((subRes.data ?? []) as Array<Record<string, any>>).map((r) => {
     const awarded = asNumOrNull(r.awarded_points);
     const createdAt = String(r.created_at ?? "");
+    const catNo = Number(r.category_number) as SapSubmission["categoryNumber"];
+    const catMeta = SAP_CATEGORIES.find((c) => c.categoryNumber === catNo);
+    const startDate = r.start_date ? String(r.start_date) : createdAt.slice(0, 10);
+    const endDate = r.end_date ? String(r.end_date) : startDate;
     return {
       id: String(r.id),
       studentRoll: String(r.student_roll),
       studentName: session.name,
-      department: session.department ?? "",
-      batchCode: String(prof?.batch_no ?? ""),
+      department: dept,
+      batchCode: batchNo,
       classSection: "",
       assignedMentorId: String(r.assigned_mentor ?? ""),
-      assignedMentorName: session.mentorName ?? "",
+      assignedMentorName: session.mentorName ?? String(r.assigned_mentor ?? "Mentor"),
       degreeProgram: "BE/BTech",
       academicYear: String(r.academic_year),
       semesterNumber: Number(r.semester_no),
-      categoryNumber: Number(r.category_number) as SapSubmission["categoryNumber"],
-      categoryTitle: `Category ${r.category_number}`,
+      categoryNumber: catNo,
+      categoryTitle: catMeta?.title ?? `Category ${catNo}`,
+      ruleId: r.rule_id ? String(r.rule_id) : undefined,
+      paccActivityType: r.pacc_activity_type ? String(r.pacc_activity_type) : undefined,
+      organizerDetails: r.organizer_details ? String(r.organizer_details) : undefined,
       eventTitle: String(r.event_title),
-      isMultiDay: false,
-      startDate: createdAt.slice(0, 10),
-      endDate: createdAt.slice(0, 10),
-      durationDays: 1,
+      isMultiDay: Boolean(r.is_multi_day),
+      startDate,
+      endDate,
+      durationDays: Number(r.duration_days ?? 1) || 1,
+      isPhysicalParticipation: r.is_physical !== false,
       description: String(r.description ?? ""),
-      suggestedPoints: null,
+      suggestedPoints: asNumOrNull(r.suggested_points),
       claimedPoints: Number(r.claimed_points ?? 0),
+      claimDifferenceReason: r.claim_difference_reason ? String(r.claim_difference_reason) : undefined,
       evidence: {
-        fileName: String(r.proof_url ?? "Proof").split("/").pop() || "Proof",
+        fileName: String(r.proof_url ?? "Proof").split("/").pop() || "Google Drive Proof",
         fileUrl: r.proof_url ? String(r.proof_url) : null,
         uploadedAt: createdAt,
       },
       status: r.status,
       submittedAt: createdAt,
-      ...(awarded !== null
+      ...(r.mentor_remarks || awarded !== null || r.reviewed_at
         ? {
             mentorReview: {
               reviewedByMentorId: String(r.assigned_mentor ?? ""),
-              reviewedByMentorName: session.mentorName ?? "Mentor",
-              reviewedAt: String(r.updated_at ?? createdAt),
+              reviewedByMentorName: session.mentorName ?? String(r.assigned_mentor ?? "Mentor"),
+              reviewedAt: String(r.reviewed_at ?? r.updated_at ?? createdAt),
               decision: r.status,
-              awardedPoints: awarded,
+              awardedPoints: awarded ?? 0,
               remarks: String(r.mentor_remarks ?? ""),
+            },
+          }
+        : {}),
+      ...(r.clarification_response
+        ? {
+            clarificationResponse: {
+              respondedAt: String(r.updated_at ?? createdAt),
+              message: String(r.clarification_response),
             },
           }
         : {}),
@@ -1176,7 +1280,78 @@ export async function fetchLiveStudentSapBundle(
     })
   );
 
-  return { semesters, submissions, summaries };
+  return {
+    batchNo,
+    department: dept,
+    assignedMentorCode: String(prof?.assigned_mentor_code ?? session.mentorCode ?? ""),
+    hasCreatedSemester: semesters.length > 0,
+    hasOpenSemester: semesters.some((s) => s.status === "OPEN"),
+    semesters,
+    submissions,
+    summaries,
+  };
+}
+
+export async function submitLiveSapActivity(params: {
+  semesterNumber: number;
+  categoryNumber: SapSubmission["categoryNumber"];
+  ruleId?: string;
+  paccActivityType?: string;
+  organizerDetails?: string;
+  eventTitle: string;
+  isMultiDay: boolean;
+  startDate: string;
+  endDate: string;
+  isPhysicalParticipation: boolean;
+  description: string;
+  suggestedPoints: number | null;
+  claimedPoints: number;
+  claimDifferenceReason?: string;
+  proofLink: string;
+}): Promise<{ id: string; semesterNo: number; academicYear: string }> {
+  const client = requireLiveClient();
+  const { data, error } = await client.rpc("submit_student_sap_activity", {
+    p_semester_no: params.semesterNumber,
+    p_category_number: params.categoryNumber,
+    p_event_title: params.eventTitle.trim(),
+    p_description: params.description.trim(),
+    p_claimed_points: params.claimedPoints,
+    p_proof_url: params.proofLink.trim(),
+    p_rule_id: params.ruleId?.trim() || null,
+    p_pacc_activity_type: params.paccActivityType?.trim() || null,
+    p_organizer_details: params.organizerDetails?.trim() || null,
+    p_start_date: params.startDate || null,
+    p_end_date: params.endDate || params.startDate || null,
+    p_is_multi_day: Boolean(params.isMultiDay),
+    p_is_physical: Boolean(params.isPhysicalParticipation),
+    p_suggested_points: params.suggestedPoints,
+    p_claim_difference_reason: params.claimDifferenceReason?.trim() || null,
+  });
+  if (error) {
+    throw new Error(error.message || "Unable to submit SAP activity.");
+  }
+  const out = (data ?? {}) as Record<string, unknown>;
+  return {
+    id: String(out.id ?? ""),
+    semesterNo: Number(out.semester_no ?? params.semesterNumber),
+    academicYear: String(out.academic_year ?? ""),
+  };
+}
+
+export async function respondLiveSapClarification(params: {
+  submissionId: string;
+  message: string;
+  updatedProofLink?: string;
+}): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("respond_sap_clarification", {
+    p_submission_id: params.submissionId,
+    p_message: params.message.trim(),
+    p_updated_proof_url: params.updatedProofLink?.trim() || null,
+  });
+  if (error) {
+    throw new Error(error.message || "Unable to submit SAP clarification.");
+  }
 }
 
 function isMissingLeapSchemaError(
