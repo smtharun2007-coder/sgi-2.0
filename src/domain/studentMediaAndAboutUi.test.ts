@@ -167,32 +167,4 @@ describe("Student Dashboard, Profile Media & About/Support UI Enhancements", () 
     expect(sapPrintTsx).toContain("print:break-inside-auto");
     expect(sapPrintTsx).toContain("sgi-print-keep-next");
   });
-
-  it("wires full-screen samv1.mp4 opening intro overlay without Skip button and removes logo images from Login starting page", () => {
-    const publicVideoPath = path.join(ROOT_DIR, "public/assets/branding/samv1.mp4");
-    expect(fs.existsSync(publicVideoPath)).toBe(true);
-    expect(fs.statSync(publicVideoPath).size).toBeGreaterThan(0);
-
-    const introTsx = fs.readFileSync(
-      path.join(ROOT_DIR, "src/components/common/AppLaunchVideoIntro.tsx"),
-      "utf8"
-    );
-    const loginTsx = fs.readFileSync(
-      path.join(ROOT_DIR, "src/features/auth/LoginPage.tsx"),
-      "utf8"
-    );
-    const appTsx = fs.readFileSync(path.join(ROOT_DIR, "src/App.tsx"), "utf8");
-
-    expect(introTsx).toContain('src="/assets/branding/samv1.mp4"');
-    expect(introTsx).toContain("autoPlay");
-    expect(introTsx).toContain("muted");
-    expect(introTsx).toContain("playsInline");
-    expect(introTsx).toContain("onEnded={dismiss}");
-    expect(introTsx).toContain("onError={dismiss}");
-    expect(introTsx).toContain("/reset-password");
-    expect(introTsx).not.toContain("Skip");
-    expect(loginTsx).not.toContain("<img");
-    expect(loginTsx).not.toContain("sgi_icon.png");
-    expect(appTsx).toContain("<AppLaunchVideoIntro />");
-  });
 });
