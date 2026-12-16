@@ -9,6 +9,7 @@ import {
   WEEKLY_ATTENDANCE_TIME_SLOTS,
   applyOdProofRetentionCleanup,
   buildLiveWorkingCalendarConfig,
+  buildMonthCalendarGrid,
   classifyPeriodHalfDay,
   computeBatchHalfDayReport,
   computeLiveHalfDayStudentAttendance,
@@ -20,9 +21,11 @@ import {
   getOdDeadlineDateIso,
   mapLiveAlterationRow,
   mapLiveWeeklyTimetableRow,
+  matchesAttendanceDateFilter,
   resolveDailyTimetable,
   resolveEffectiveAttendanceSessionLock,
   resolveOrganizerType,
+  shiftMonthCursor,
   validateOdSupportingDocument,
 } from "./attendanceRules";
 import {
@@ -1109,5 +1112,43 @@ describe("SGI 2.0 Attendance Management Module — Rules & Workflows", () => {
     expect(formatTime12Hour("16:15")).toBe("04:15 PM");
     expect(formatTimeRange12Hour("13:25", "14:15")).toBe("01:25 PM – 02:15 PM");
     expect(formatTimeRange12Hour("15:25", "16:15")).toBe("03:25 PM – 04:15 PM");
+  });
+
+  it("supports single-date, multi-date, and date-range filters plus Mon-Sun monthly calendar grid generation", () => {
+    const sampleDates = ["2026-12-08", "2026-12-10", "2026-12-12", "2026-12-16"];
+
+    expect(sampleDates.filter((d) => matchesAttendanceDateFilter(d, { mode: "all" }))).toEqual(
+      sampleDates
+    );
+    expect(
+      sampleDates.filter((d) =>
+        matchesAttendanceDateFilter(d, { mode: "single", singleDate: "2026-12-10" })
+      )
+    ).toEqual(["2026-12-10"]);
+    expect(
+      sampleDates.filter((d) =>
+        matchesAttendanceDateFilter(d, {
+          mode: "multiple",
+          multipleDates: ["2026-12-08", "2026-12-16"],
+        })
+      )
+    ).toEqual(["2026-12-08", "2026-12-16"]);
+    expect(
+      sampleDates.filter((d) =>
+        matchesAttendanceDateFilter(d, {
+          mode: "range",
+          rangeStart: "2026-12-12",
+          rangeEnd: "2026-12-09",
+        })
+      )
+    ).toEqual(["2026-12-10", "2026-12-12"]);
+
+    const decGrid = buildMonthCalendarGrid("2026-12");
+    expect(decGrid.length % 7).toBe(0);
+    expect(decGrid[0].dayOfWeek).toBe("Mon");
+    expect(decGrid[decGrid.length - 1].dayOfWeek).toBe("Sun");
+    expect(decGrid.filter((c) => c.inMonth)).toHaveLength(31);
+    expect(shiftMonthCursor("2026-12", 1)).toBe("2027-01");
+    expect(shiftMonthCursor("2026-01", -1)).toBe("2025-12");
   });
 });

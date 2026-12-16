@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   DEFAULT_USER_NOTIFICATION_PREFERENCES,
+  clearReadNotificationsFromDb,
   compareNotificationsDesc,
   fetchNotificationsPage,
   fetchUserNotificationPreferences,
@@ -29,6 +30,7 @@ export interface NotificationControllerState {
   hasMore: boolean;
   loading: boolean;
   loadingMore: boolean;
+  clearingRead?: boolean;
   error: string | null;
   actionError: string | null;
   realtimeStatus: RealtimeConnectionState;
@@ -73,6 +75,7 @@ function buildEmptyState(): NotificationControllerState {
     hasMore: false,
     loading: false,
     loadingMore: false,
+    clearingRead: false,
     error: null,
     actionError: null,
     realtimeStatus: "idle",
@@ -523,6 +526,62 @@ export function createLiveNotificationController(options?: {
     }
   };
 
+  const clearReadNotifications = async (): Promise<boolean> => {
+    const client = activeClient;
+    const userId = activeUserId;
+    const gen = generation;
+    if (!client || !userId || state.clearingRead) return false;
+    const hasReadItems =
+      state.items.some((n) => n.read) || state.totalCount > state.unreadCount;
+    if (!hasReadItems) return true;
+
+    const prevItems = state.items;
+    const prevTotal = state.totalCount;
+    const prevUnread = state.unreadCount;
+
+    const unreadLoaded = state.items.filter((n) => !n.read);
+    const removedLoadedCount = prevItems.length - unreadLoaded.length;
+    patchState({
+      clearingRead: true,
+      actionError: null,
+      items: unreadLoaded,
+      totalCount: Math.max(prevUnread, prevTotal - removedLoadedCount),
+    });
+
+    try {
+      const result = await clearReadNotificationsFromDb({ client, userId });
+      if (generation !== gen || activeUserId !== userId) return false;
+
+      const clearedSet = new Set(result.clearedIds);
+      const remainingItems = state.items.filter((n) => !n.read && !clearedSet.has(n.id));
+      const nextTotal =
+        result.remainingCount >= 0
+          ? result.remainingCount
+          : Math.max(state.unreadCount, prevTotal - result.deletedCount);
+      patchState({
+        clearingRead: false,
+        items: remainingItems,
+        totalCount: nextTotal,
+        hasMore: remainingItems.length < nextTotal,
+      });
+      if (remainingItems.length === 0 && nextTotal > 0) {
+        void refresh({ silent: true });
+      }
+      return true;
+    } catch (err) {
+      if (generation !== gen || activeUserId !== userId) return false;
+      patchState({
+        clearingRead: false,
+        items: prevItems,
+        totalCount: prevTotal,
+        unreadCount: prevUnread,
+        actionError:
+          err instanceof Error ? err.message : "Could not clear read notifications.",
+      });
+      return false;
+    }
+  };
+
   const savePreferences = async (next: {
     pushEnabled: boolean;
     websiteSoundEnabled: boolean;
@@ -585,6 +644,7 @@ export function createLiveNotificationController(options?: {
     loadMore,
     markRead,
     markAllRead,
+    clearReadNotifications,
     savePreferences,
     clearActionError: () => patchState({ actionError: null }),
     resolveTargetPath: (rawPath: string | null | undefined) =>

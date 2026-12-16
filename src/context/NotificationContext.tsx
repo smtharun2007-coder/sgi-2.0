@@ -24,6 +24,7 @@ export interface NotificationContextValue extends NotificationControllerState {
   loadMore: () => Promise<void>;
   markRead: (notificationId: string) => Promise<boolean>;
   markAllRead: () => Promise<boolean>;
+  clearReadNotifications?: () => Promise<boolean>;
   savePreferences: (next: {
     pushEnabled: boolean;
     websiteSoundEnabled: boolean;
@@ -218,6 +219,7 @@ export function NotificationProvider({
         loadMore: controller.loadMore,
         markRead: controller.markRead,
         markAllRead: controller.markAllRead,
+        clearReadNotifications: controller.clearReadNotifications,
         savePreferences: controller.savePreferences,
         clearActionError: controller.clearActionError,
         resolveTargetPath: controller.resolveTargetPath,

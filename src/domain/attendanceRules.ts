@@ -1550,3 +1550,96 @@ export function computeLiveHalfDayStudentAttendance(params: {
     dailyRecords,
   };
 }
+
+export type AttendanceDateFilterMode = "all" | "single" | "multiple" | "range";
+
+export interface AttendanceDateFilterConfig {
+  mode: AttendanceDateFilterMode;
+  singleDate?: string;
+  multipleDates?: string[];
+  rangeStart?: string;
+  rangeEnd?: string;
+}
+
+export function matchesAttendanceDateFilter(
+  dateIso: string | null | undefined,
+  filter: AttendanceDateFilterConfig
+): boolean {
+  const clean = String(dateIso ?? "").trim();
+  if (!clean) return false;
+  if (filter.mode === "all") return true;
+  if (filter.mode === "single") {
+    const target = String(filter.singleDate ?? "").trim();
+    return target ? clean === target : true;
+  }
+  if (filter.mode === "multiple") {
+    const list = (filter.multipleDates ?? []).map((d) => d.trim()).filter(Boolean);
+    return list.length > 0 ? list.includes(clean) : true;
+  }
+  const rawStart = String(filter.rangeStart ?? "").trim();
+  const rawEnd = String(filter.rangeEnd ?? "").trim();
+  if (!rawStart && !rawEnd) return true;
+  if (rawStart && rawEnd) {
+    const low = rawStart <= rawEnd ? rawStart : rawEnd;
+    const high = rawStart <= rawEnd ? rawEnd : rawStart;
+    return clean >= low && clean <= high;
+  }
+  if (rawStart) return clean >= rawStart;
+  return clean <= rawEnd;
+}
+
+export interface MonthCalendarDayCell {
+  dateIso: string;
+  dayNumber: number;
+  inMonth: boolean;
+  dayOfWeek: DayOfWeek;
+}
+
+const CALENDAR_DOW_MAP: readonly DayOfWeek[] = [
+  "Sun",
+  "Mon",
+  "Tue",
+  "Wed",
+  "Thu",
+  "Fri",
+  "Sat",
+] as const;
+
+export function buildMonthCalendarGrid(monthCursor: string): MonthCalendarDayCell[] {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(monthCursor ?? "").trim());
+  const now = new Date();
+  const year = match ? Number(match[1]) : now.getUTCFullYear();
+  const monthIdx0 = match ? Number(match[2]) - 1 : now.getUTCMonth();
+
+  const firstOfMonth = new Date(Date.UTC(year, monthIdx0, 1));
+  const lastOfMonth = new Date(Date.UTC(year, monthIdx0 + 1, 0));
+  const daysInMonth = lastOfMonth.getUTCDate();
+
+  // Monday-first grid offset: Mon=0 .. Sun=6
+  const startOffset = (firstOfMonth.getUTCDay() + 6) % 7;
+  const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+
+  const cells: MonthCalendarDayCell[] = [];
+  for (let i = 0; i < totalCells; i++) {
+    const dt = new Date(Date.UTC(year, monthIdx0, 1 - startOffset + i));
+    const dateIso = dt.toISOString().slice(0, 10);
+    cells.push({
+      dateIso,
+      dayNumber: dt.getUTCDate(),
+      inMonth: dt.getUTCMonth() === monthIdx0 && dt.getUTCFullYear() === year,
+      dayOfWeek: CALENDAR_DOW_MAP[dt.getUTCDay()] ?? "Mon",
+    });
+  }
+  return cells;
+}
+
+export function shiftMonthCursor(monthCursor: string, deltaMonths: number): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(monthCursor ?? "").trim());
+  const now = new Date();
+  const year = match ? Number(match[1]) : now.getUTCFullYear();
+  const monthIdx0 = match ? Number(match[2]) - 1 : now.getUTCMonth();
+  const shifted = new Date(Date.UTC(year, monthIdx0 + deltaMonths, 1));
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  return `${y}-${m}`;
+}

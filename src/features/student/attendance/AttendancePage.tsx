@@ -57,14 +57,22 @@ import {
   DEFAULT_ATTENDANCE_TIME_SLOTS,
   OD_ACTIVITY_CATEGORIES,
   OD_ACTIVITY_LEVELS,
+  WEEKLY_ATTENDANCE_TIME_SLOTS,
   buildAttendanceSessionId,
   computeStudentSubjectAttendance,
   formatTimeRange12Hour,
   getOdDeadlineDateIso,
+  matchesAttendanceDateFilter,
   resolveDailyTimetable,
   resolveOrganizerType,
   validateOdSupportingDocument,
+  type AttendanceDateFilterConfig,
 } from "@/domain/attendanceRules";
+import {
+  AttendanceDateFilterBar,
+  TimetableMonthlyCalendar,
+  TimetableWeeklyGridCalendar,
+} from "@/features/shared/AttendanceCalendarWidgets";
 import { MarkStatusBadge } from "@/features/shared/AttendanceWidgets";
 import {
   DocumentInlineDownloadTrigger,
@@ -85,7 +93,6 @@ import {
 import { MOCK_PROFILE } from "@/services/mockStudentDatabase";
 import type {
   AttendanceOdApplication,
-  DayOfWeek,
   OdActivityCategory,
   OdActivityLevel,
   OdApplicationSnapshot,
@@ -146,6 +153,18 @@ export function AttendancePage() {
   const [tab, setTab] = React.useState("overview");
   const [thresholdPct, setThresholdPct] = React.useState<number>(80);
   const [selectedDate, setSelectedDate] = React.useState<string>(attState.referenceDateIso);
+  const [dateLogFilter, setDateLogFilter] = React.useState<AttendanceDateFilterConfig>({
+    mode: "all",
+  });
+  const [timetableSelectedDate, setTimetableSelectedDate] = React.useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [timetableMonthCursor, setTimetableMonthCursor] = React.useState<string>(() =>
+    new Date().toISOString().slice(0, 7)
+  );
+  const [timetableViewMode, setTimetableViewMode] = React.useState<"monthly" | "weekly">(
+    "monthly"
+  );
 
   // OD submission form state
   const [odType, setOdType] = React.useState<AttendanceOdApplication["type"]>("OD Request");
@@ -525,15 +544,6 @@ export function AttendancePage() {
     }
   };
 
-  const daysOfWeek: Array<Exclude<DayOfWeek, "Sun">> = [
-    "Mon",
-    "Tue",
-    "Wed",
-    "Thu",
-    "Fri",
-    "Sat",
-  ];
-
   if (isLiveSupabase) {
     if (liveLoading && !liveBundle) {
       return (
@@ -575,7 +585,7 @@ export function AttendancePage() {
     const todayIso = new Date().toISOString().slice(0, 10);
     const liveDailySchedule = liveStudentBatch && hasOpenSemester
       ? resolveDailyTimetable({
-          date: todayIso,
+          date: timetableSelectedDate || todayIso,
           batchCode: liveStudentBatch,
           academicYear: "",
           semesterNumber: Number(liveBundle?.activeSemesterNo ?? 1),
@@ -585,6 +595,37 @@ export function AttendancePage() {
           calendar: liveCalendar,
         })
       : null;
+    const filteredLiveDailyRecords = dailyRecords.filter((d) =>
+      matchesAttendanceDateFilter(d.date, dateLogFilter)
+    );
+    const liveBadgeByDate = new Map<
+      string,
+      { label: string; tone?: "positive" | "warning" | "destructive" | "neutral" }
+    >();
+    for (const dr of dailyRecords) {
+      liveBadgeByDate.set(dr.date, {
+        label:
+          dr.summaryStatus === "Present"
+            ? "Present"
+            : dr.summaryStatus === "OD"
+              ? "OD"
+              : dr.summaryStatus === "Half Day"
+                ? "Half Day"
+                : dr.summaryStatus === "Holiday"
+                  ? "Holiday"
+                  : dr.summaryStatus === "Absent"
+                    ? "Absent"
+                    : "Unmarked",
+        tone:
+          dr.summaryStatus === "Present" || dr.summaryStatus === "OD"
+            ? "positive"
+            : dr.summaryStatus === "Half Day"
+              ? "warning"
+              : dr.summaryStatus === "Absent"
+                ? "destructive"
+                : "neutral",
+      });
+    }
 
     const totalConducted = liveBundle?.halfDayConducted ?? 0;
     const totalAttended = liveBundle?.halfDayAttended ?? 0;
@@ -874,52 +915,76 @@ export function AttendancePage() {
                   description="Daily AM/PM session statuses will appear here once attendance is marked."
                 />
               ) : (
-                <Card>
-                  <CardContent className="pt-4">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Date</TableHead>
-                          <TableHead>Day</TableHead>
-                          <TableHead className="text-center">AM Slot</TableHead>
-                          <TableHead className="text-center">PM Slot</TableHead>
-                          <TableHead>Summary</TableHead>
-                          <TableHead>Subjects Marked</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {dailyRecords.map((d) => (
-                          <TableRow key={d.id}>
-                            <TableCell className="font-mono text-xs">{d.dateLabel}</TableCell>
-                            <TableCell className="text-xs">{d.dayLabel}</TableCell>
-                            <TableCell className="text-center">
-                              <MarkStatusBadge
-                                status={
-                                  d.morningH1 === "HOLIDAY" || d.morningH1 === "NOT_MARKED"
-                                    ? "UNMARKED"
-                                    : d.morningH1
-                                }
-                              />
-                            </TableCell>
-                            <TableCell className="text-center">
-                              <MarkStatusBadge
-                                status={
-                                  d.afternoonH5 === "HOLIDAY" || d.afternoonH5 === "NOT_MARKED"
-                                    ? "UNMARKED"
-                                    : d.afternoonH5
-                                }
-                              />
-                            </TableCell>
-                            <TableCell className="text-xs font-medium">{d.summaryStatus}</TableCell>
-                            <TableCell className="font-mono text-[11px] text-muted-foreground">
-                              {d.subjectBreakdown}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </CardContent>
-                </Card>
+                <div className="space-y-4">
+                  <AttendanceDateFilterBar
+                    value={dateLogFilter}
+                    onChange={setDateLogFilter}
+                    availableDates={dailyRecords.map((d) => d.date)}
+                    matchedCount={filteredLiveDailyRecords.length}
+                    totalCount={dailyRecords.length}
+                    itemLabel="days"
+                  />
+                  {filteredLiveDailyRecords.length === 0 ? (
+                    <EmptyState
+                      title="No daily attendance logs match the selected date filter"
+                      description="Adjust your single date, multiple dates, or date range selection above to view logs."
+                    />
+                  ) : (
+                    <Card>
+                      <CardContent className="pt-4">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Date</TableHead>
+                              <TableHead>Day</TableHead>
+                              <TableHead className="text-center">AM Slot</TableHead>
+                              <TableHead className="text-center">PM Slot</TableHead>
+                              <TableHead>Summary</TableHead>
+                              <TableHead>Subjects Marked</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {filteredLiveDailyRecords.map((d) => (
+                              <TableRow
+                                key={d.id}
+                                className="cursor-pointer hover:bg-muted/30"
+                                onClick={() => {
+                                  setTimetableSelectedDate(d.date);
+                                  setTimetableMonthCursor(d.date.slice(0, 7));
+                                }}
+                              >
+                                <TableCell className="font-mono text-xs">{d.dateLabel}</TableCell>
+                                <TableCell className="text-xs">{d.dayLabel}</TableCell>
+                                <TableCell className="text-center">
+                                  <MarkStatusBadge
+                                    status={
+                                      d.morningH1 === "HOLIDAY" || d.morningH1 === "NOT_MARKED"
+                                        ? "UNMARKED"
+                                        : d.morningH1
+                                    }
+                                  />
+                                </TableCell>
+                                <TableCell className="text-center">
+                                  <MarkStatusBadge
+                                    status={
+                                      d.afternoonH5 === "HOLIDAY" || d.afternoonH5 === "NOT_MARKED"
+                                        ? "UNMARKED"
+                                        : d.afternoonH5
+                                    }
+                                  />
+                                </TableCell>
+                                <TableCell className="text-xs font-medium">{d.summaryStatus}</TableCell>
+                                <TableCell className="font-mono text-[11px] text-muted-foreground">
+                                  {d.subjectBreakdown}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </CardContent>
+                    </Card>
+                  )}
+                </div>
               )}
             </TabsContent>
 
@@ -1159,79 +1224,153 @@ export function AttendancePage() {
             </TabsContent>
 
             <TabsContent value="timetable" className="space-y-6">
-              {liveDailySchedule && (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-muted-foreground">
+                  Switch between the interactive Monthly Calendar (click any day to inspect resolved classes) and Weekly Calendar Grid (Mon–Sat × H1–H7).
+                </div>
+                <div className="flex items-center gap-1.5 rounded-lg border border-border bg-card p-1">
+                  <button
+                    type="button"
+                    onClick={() => setTimetableViewMode("monthly")}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                      timetableViewMode === "monthly"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Monthly Calendar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTimetableViewMode("weekly")}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                      timetableViewMode === "weekly"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Weekly Grid
+                  </button>
+                </div>
+              </div>
+
+              {timetableViewMode === "monthly" ? (
+                <>
+                  <Card>
+                    <CardContent className="pt-4">
+                      <TimetableMonthlyCalendar
+                        monthCursor={timetableMonthCursor}
+                        onMonthChange={setTimetableMonthCursor}
+                        selectedDate={timetableSelectedDate}
+                        onSelectDate={setTimetableSelectedDate}
+                        batchCode={liveStudentBatch}
+                        semesterNumber={Number(liveBundle?.activeSemesterNo ?? 1)}
+                        timeSlots={DEFAULT_ATTENDANCE_TIME_SLOTS}
+                        weeklyTemplate={liveWeeklyTimetable}
+                        alterations={liveAlterations}
+                        calendar={liveCalendar}
+                        badgeByDate={liveBadgeByDate}
+                      />
+                    </CardContent>
+                  </Card>
+
+                  {liveDailySchedule && (
+                    <Card>
+                      <CardHeader className="pb-2">
+                        <CardTitle className="flex items-center justify-between gap-2 text-base">
+                          <span className="flex items-center gap-2">
+                            <CalendarDays className="h-4 w-4 text-primary" />
+                            Schedule for {timetableSelectedDate || todayIso}
+                          </span>
+                          {liveDailySchedule.isHoliday ? (
+                            <Badge variant="warning" className="text-[10px]">
+                              Holiday · {liveDailySchedule.holidayReason}
+                            </Badge>
+                          ) : liveDailySchedule.isFullDayCancelled ? (
+                            <Badge variant="destructive" className="text-[10px]">
+                              Full Day Cancelled
+                            </Badge>
+                          ) : liveDailySchedule.isSpecialWorkingDay ? (
+                            <Badge variant="secondary" className="text-[10px]">
+                              Special Working Day
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="text-[10px]">
+                              {liveDailySchedule.periods.length} Periods
+                            </Badge>
+                          )}
+                        </CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        {liveDailySchedule.periods.length === 0 ? (
+                          <p className="text-xs text-muted-foreground">
+                            {liveDailySchedule.isHoliday
+                              ? liveDailySchedule.holidayReason || "Configured holiday — no regular classes."
+                              : "No timetable classes resolved for this date."}
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                            {liveDailySchedule.periods.map((p) => (
+                              <div
+                                key={p.periodCode}
+                                className={`rounded-xl border p-3 text-xs ${
+                                  p.isCancelled
+                                    ? "border-destructive/40 bg-destructive/5"
+                                    : p.isExtraClass || p.alterationNotes
+                                      ? "border-primary/40 bg-primary/5"
+                                      : "border-border bg-muted/20"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span className="font-mono font-bold text-primary">{p.periodCode}</span>
+                                  <span className="font-mono text-[10px] text-muted-foreground">
+                                    {formatTimeRange12Hour(p.startTime, p.endTime)}
+                                  </span>
+                                </div>
+                                <div className="mt-1 font-semibold text-foreground">
+                                  {p.subjectCode} · {p.subjectName}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                  {p.substitutedFacultyName || p.assignedFacultyName || "Faculty"}
+                                  {p.room ? ` · ${p.room}` : ""}
+                                </div>
+                                {p.isCancelled && (
+                                  <Badge variant="destructive" className="mt-1.5 text-[10px]">
+                                    Cancelled{p.cancelReason ? `: ${p.cancelReason}` : ""}
+                                  </Badge>
+                                )}
+                                {!p.isCancelled && p.alterationNotes && (
+                                  <p className="mt-1 text-[10px] font-medium text-primary">
+                                    {p.alterationNotes}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </CardContent>
+                    </Card>
+                  )}
+                </>
+              ) : (
                 <Card>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="flex items-center justify-between gap-2 text-base">
-                      <span className="flex items-center gap-2">
-                        <CalendarDays className="h-4 w-4 text-primary" />
-                        Effective Schedule for Today ({todayIso})
-                      </span>
-                      {liveDailySchedule.isHoliday ? (
-                        <Badge variant="warning" className="text-[10px]">
-                          Holiday · {liveDailySchedule.holidayReason}
-                        </Badge>
-                      ) : liveDailySchedule.isFullDayCancelled ? (
-                        <Badge variant="destructive" className="text-[10px]">
-                          Full Day Cancelled
-                        </Badge>
-                      ) : liveDailySchedule.isSpecialWorkingDay ? (
-                        <Badge variant="secondary" className="text-[10px]">
-                          Special Working Day
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="text-[10px]">
-                          {liveDailySchedule.periods.length} Periods
-                        </Badge>
-                      )}
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base">
+                      Batch Weekly Timetable Calendar ({liveWeeklyTimetable.length} configured slots)
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
-                    {liveDailySchedule.periods.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        {liveDailySchedule.isHoliday
-                          ? liveDailySchedule.holidayReason || "Configured holiday — no regular classes."
-                          : "No timetable classes resolved for today."}
-                      </p>
+                    {liveWeeklyTimetable.length === 0 ? (
+                      <EmptyState
+                        title="No weekly timetable slots configured yet"
+                        description="Once your Mentor or Admin publishes your batch weekly timetable, all Monday–Saturday periods and daily alterations will appear here."
+                      />
                     ) : (
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                        {liveDailySchedule.periods.map((p) => (
-                          <div
-                            key={p.periodCode}
-                            className={`rounded-xl border p-3 text-xs ${
-                              p.isCancelled
-                                ? "border-destructive/40 bg-destructive/5"
-                                : p.isExtraClass || p.alterationNotes
-                                  ? "border-primary/40 bg-primary/5"
-                                  : "border-border bg-muted/20"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="font-mono font-bold text-primary">{p.periodCode}</span>
-                              <span className="font-mono text-[10px] text-muted-foreground">
-                                {formatTimeRange12Hour(p.startTime, p.endTime)}
-                              </span>
-                            </div>
-                            <div className="mt-1 font-semibold text-foreground">
-                              {p.subjectCode} · {p.subjectName}
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-muted-foreground">
-                              {p.substitutedFacultyName || p.assignedFacultyName || "Faculty"}
-                              {p.room ? ` · ${p.room}` : ""}
-                            </div>
-                            {p.isCancelled && (
-                              <Badge variant="destructive" className="mt-1.5 text-[10px]">
-                                Cancelled{p.cancelReason ? `: ${p.cancelReason}` : ""}
-                              </Badge>
-                            )}
-                            {!p.isCancelled && p.alterationNotes && (
-                              <p className="mt-1 text-[10px] font-medium text-primary">
-                                {p.alterationNotes}
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                      </div>
+                      <TimetableWeeklyGridCalendar
+                        entries={liveWeeklyTimetable}
+                        timeSlots={WEEKLY_ATTENDANCE_TIME_SLOTS}
+                        saturdayHoliday={liveCalendar.saturdayMode === "HOLIDAY"}
+                      />
                     )}
                   </CardContent>
                 </Card>
@@ -1265,82 +1404,6 @@ export function AttendancePage() {
                   </CardContent>
                 </Card>
               )}
-
-              <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="text-base">
-                    Batch Weekly Timetable ({liveWeeklyTimetable.length} configured slots)
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {liveWeeklyTimetable.length === 0 ? (
-                    <EmptyState
-                      title="No weekly timetable slots configured yet"
-                      description="Once your Mentor or Admin publishes your batch weekly timetable, all Monday–Saturday periods and daily alterations will appear here."
-                    />
-                  ) : (
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                      {(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const).map((day) => {
-                        const slots = liveWeeklyTimetable
-                          .filter((w) => w.dayOfWeek === day)
-                          .sort((a, b) => a.periodCode.localeCompare(b.periodCode));
-                        return (
-                          <div
-                            key={day}
-                            className="rounded-xl border border-border/80 bg-muted/20 p-3.5"
-                          >
-                            <div className="mb-2.5 flex items-center justify-between">
-                              <span className="font-display text-sm font-bold text-foreground">
-                                {day}
-                              </span>
-                              <Badge variant="outline" className="font-mono text-[10px]">
-                                {slots.length} periods
-                              </Badge>
-                            </div>
-                            <div className="space-y-2">
-                              {slots.length === 0 ? (
-                                <p className="text-xs text-muted-foreground">
-                                  {day === "Sat" && liveCalendar.saturdayMode === "HOLIDAY"
-                                    ? "Saturday configured holiday (unless marked Special Working Day)."
-                                    : "No regular scheduled classes."}
-                                </p>
-                              ) : (
-                                slots.map((slot) => {
-                                  const ts = DEFAULT_ATTENDANCE_TIME_SLOTS.find(
-                                    (t) => t.periodCode === slot.periodCode
-                                  );
-                                  return (
-                                    <div
-                                      key={slot.id}
-                                      className="rounded-lg border border-border/70 bg-card p-2.5 text-xs"
-                                    >
-                                      <div className="flex items-center justify-between">
-                                        <span className="font-mono font-bold text-primary">
-                                          {slot.periodCode}
-                                        </span>
-                                        <span className="font-mono text-[10px] text-muted-foreground">
-                                          {formatTimeRange12Hour(ts?.startTime, ts?.endTime)}
-                                        </span>
-                                      </div>
-                                      <div className="mt-1 font-semibold text-foreground">
-                                        {slot.subjectCode} · {slot.subjectName}
-                                      </div>
-                                      <div className="mt-0.5 text-[11px] text-muted-foreground">
-                                        {slot.facultyName || "Faculty"}
-                                        {slot.room ? ` · ${slot.room}` : ""}
-                                      </div>
-                                    </div>
-                                  );
-                                })
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
 
               {(liveCalendar.holidays.length > 0 || liveCalendar.specialWorkingDays.length > 0) && (
                 <Card>
@@ -1585,6 +1648,62 @@ export function AttendancePage() {
 
           {/* TAB 2: Date & Period-Wise Inspector */}
           <TabsContent value="datewise" className="space-y-6">
+            {(() => {
+              const filteredMockDates = distinctDates.filter((dt) =>
+                matchesAttendanceDateFilter(dt, dateLogFilter)
+              );
+              return (
+                <Card>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <CalendarDays className="h-4 w-4 text-primary" />
+                      Filter Date-Wise Logs
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    <AttendanceDateFilterBar
+                      value={dateLogFilter}
+                      onChange={setDateLogFilter}
+                      availableDates={distinctDates}
+                      matchedCount={filteredMockDates.length}
+                      totalCount={distinctDates.length}
+                      itemLabel="dates"
+                    />
+                    {filteredMockDates.length === 0 ? (
+                      <EmptyState
+                        title="No logged dates match your filter"
+                        description="Clear or adjust the date filter above to inspect batch dates."
+                      />
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {filteredMockDates.map((dt) => {
+                          const dayHalfUnits = stats.halfDayUnits.filter((u) => u.date === dt);
+                          const am = dayHalfUnits.find((u) => u.session === "MORNING");
+                          const pm = dayHalfUnits.find((u) => u.session === "AFTERNOON");
+                          return (
+                            <button
+                              key={dt}
+                              type="button"
+                              onClick={() => setSelectedDate(dt)}
+                              className={`rounded-lg border px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${
+                                selectedDate === dt
+                                  ? "border-primary bg-primary text-primary-foreground"
+                                  : "border-border bg-card text-foreground hover:border-primary/50"
+                              }`}
+                            >
+                              <div className="font-semibold">{dt}</div>
+                              <div className="text-[10px] opacity-80">
+                                AM: {am?.effectiveStatus ?? "—"} · PM: {pm?.effectiveStatus ?? "—"}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              );
+            })()}
             <Card>
               <CardHeader className="flex flex-col gap-3 pb-3 sm:flex-row sm:items-center sm:justify-between">
                 <CardTitle className="flex items-center gap-2 text-base">
@@ -2285,69 +2404,60 @@ export function AttendancePage() {
             )}
 
             <Card>
-              <CardHeader className="pb-3">
+              <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2 pb-3">
                 <CardTitle className="text-base">
-                  Permanent Batch Weekly Timetable (Configured Periods:{" "}
-                  {attState.timeSlots.map((t) => t.periodCode).join(", ")})
+                  Timetable Calendar — Batch {studentBatch}
                 </CardTitle>
+                <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1">
+                  <button
+                    type="button"
+                    onClick={() => setTimetableViewMode("monthly")}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                      timetableViewMode === "monthly"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Monthly Calendar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTimetableViewMode("weekly")}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                      timetableViewMode === "weekly"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Weekly Grid
+                  </button>
+                </div>
               </CardHeader>
-              <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                {daysOfWeek.map((day) => {
-                  const slots = attState.weeklyTemplate.filter(
-                    (w) => w.batchCode === studentBatch && w.dayOfWeek === day
-                  );
-                  return (
-                    <div
-                      key={day}
-                      className="rounded-xl border border-border/80 bg-muted/20 p-3.5"
-                    >
-                      <div className="mb-2.5 flex items-center justify-between">
-                        <span className="font-display text-sm font-bold text-foreground">
-                          {day}
-                        </span>
-                        <Badge variant="outline" className="font-mono text-[10px]">
-                          {slots.length} periods
-                        </Badge>
-                      </div>
-                      <div className="space-y-2">
-                        {slots.length === 0 ? (
-                          <p className="text-xs text-muted-foreground">
-                            {day === "Sat" && attState.calendar.saturdayMode === "HOLIDAY"
-                              ? "Saturday configured holiday (check Special Working Days)."
-                              : "No regular scheduled classes."}
-                          </p>
-                        ) : (
-                          slots.map((slot) => {
-                            const ts = attState.timeSlots.find(
-                              (t) => t.periodCode === slot.periodCode
-                            );
-                            return (
-                              <div
-                                key={slot.id}
-                                className="rounded-lg border border-border/70 bg-card p-2.5 text-xs"
-                              >
-                                <div className="flex items-center justify-between">
-                                  <span className="font-mono font-bold text-primary">
-                                    {slot.periodCode}
-                                  </span>
-                                  <span className="font-mono text-[10px] text-muted-foreground">
-                                    {formatTimeRange12Hour(ts?.startTime, ts?.endTime)}
-                                  </span>
-                                </div>
-                                <div className="mt-1 font-semibold text-foreground">
-                                  {slot.subjectCode} · {slot.subjectName}
-                                </div>
-                                <div className="mt-0.5 text-[11px] text-muted-foreground">
-                                  {slot.facultyName} &middot; {slot.room}
-                                </div>
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+              <CardContent>
+                {timetableViewMode === "monthly" ? (
+                  <TimetableMonthlyCalendar
+                    monthCursor={timetableMonthCursor}
+                    onMonthChange={setTimetableMonthCursor}
+                    selectedDate={selectedDate}
+                    onSelectDate={(dt) => {
+                      setSelectedDate(dt);
+                      setTimetableSelectedDate(dt);
+                    }}
+                    batchCode={studentBatch}
+                    academicYear={batchInfo?.academicYear ?? "2026 – 2027"}
+                    semesterNumber={batchInfo?.semesterNumber ?? 5}
+                    timeSlots={attState.timeSlots}
+                    weeklyTemplate={attState.weeklyTemplate}
+                    alterations={attState.alterations}
+                    calendar={attState.calendar}
+                  />
+                ) : (
+                  <TimetableWeeklyGridCalendar
+                    entries={attState.weeklyTemplate.filter((w) => w.batchCode === studentBatch)}
+                    timeSlots={attState.timeSlots}
+                    saturdayHoliday={attState.calendar.saturdayMode === "HOLIDAY"}
+                  />
+                )}
               </CardContent>
             </Card>
           </TabsContent>

@@ -63,10 +63,17 @@ import {
   computeBatchHalfDayReport,
   formatTimeRange12Hour,
   getAuthorizedBatchesForUser,
+  matchesAttendanceDateFilter,
   resolveDailyTimetable,
   resolveEffectiveAttendanceSessionLock,
   summarizeSessionCounts,
+  type AttendanceDateFilterConfig,
 } from "@/domain/attendanceRules";
+import {
+  AttendanceDateFilterBar,
+  TimetableMonthlyCalendar,
+  TimetableWeeklyGridCalendar,
+} from "@/features/shared/AttendanceCalendarWidgets";
 import { SessionStatusBadge } from "@/features/shared/AttendanceWidgets";
 import {
   DocumentInlineDownloadTrigger,
@@ -132,6 +139,16 @@ export function MentorAttendancePage() {
   const [liveOdStatusFilter, setLiveOdStatusFilter] = React.useState<"ALL" | "PENDING" | "APPROVED" | "REJECTED">("ALL");
 
   // Live Weekly Timetable, Daily Alteration & Exceptional Correction state
+  const [liveTab, setLiveTab] = React.useState("mark");
+  const [mentorLogFilter, setMentorLogFilter] = React.useState<AttendanceDateFilterConfig>({
+    mode: "all",
+  });
+  const [mentorMonthCursor, setMentorMonthCursor] = React.useState(() =>
+    new Date().toISOString().slice(0, 7)
+  );
+  const [mentorTtViewMode, setMentorTtViewMode] = React.useState<"weekly" | "monthly">("weekly");
+  const [liveSlotDialogOpen, setLiveSlotDialogOpen] = React.useState(false);
+
   const [liveTtDay, setLiveTtDay] = React.useState<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat">("Mon");
   const [liveTtPeriodNo, setLiveTtPeriodNo] = React.useState(1);
   const [liveTtSubCode, setLiveTtSubCode] = React.useState("");
@@ -674,6 +691,26 @@ export function MentorAttendancePage() {
     const scopedBatchSessions = liveSessions.filter(
       (s) => !activeBatchNo || s.batchNo === activeBatchNo
     );
+    const filteredLiveSessions = liveSessions.filter((s) =>
+      matchesAttendanceDateFilter(s.sessionDate, mentorLogFilter)
+    );
+    const filteredScopedSessions = scopedBatchSessions.filter((s) =>
+      matchesAttendanceDateFilter(s.sessionDate, mentorLogFilter)
+    );
+    const liveSessionCountByDate = new Map<string, number>();
+    for (const s of scopedBatchSessions) {
+      liveSessionCountByDate.set(s.sessionDate, (liveSessionCountByDate.get(s.sessionDate) ?? 0) + 1);
+    }
+    const mentorCalendarBadgeByDate = new Map<
+      string,
+      { label: string; tone?: "positive" | "warning" | "destructive" | "neutral" }
+    >();
+    for (const [dt, count] of liveSessionCountByDate.entries()) {
+      mentorCalendarBadgeByDate.set(dt, {
+        label: `${count} marked`,
+        tone: "positive",
+      });
+    }
     const scopedSessionIds = new Set(
       scopedBatchSessions.filter((s) => s.status === "CONDUCTED").map((s) => s.id)
     );
@@ -734,6 +771,7 @@ export function MentorAttendancePage() {
         setLiveTtSubCode("");
         setLiveTtSubName("");
         setLiveTtRoom("");
+        setLiveSlotDialogOpen(false);
         await reloadLive();
         setLiveActionNotice({
           text: `Saved ${activeBatchNo} ${liveTtDay} ${slot.periodCode} (${subCode}) in Supabase.`,
@@ -1153,7 +1191,7 @@ export function MentorAttendancePage() {
             />
           </section>
 
-          <Tabs defaultValue="mark">
+          <Tabs value={liveTab} onValueChange={setLiveTab}>
             <TabsList className="flex-wrap">
               <TabsTrigger value="mark">Mark Period Attendance</TabsTrigger>
               <TabsTrigger value="sessions">Marked Sessions ({liveSessions.length})</TabsTrigger>
@@ -1518,60 +1556,84 @@ export function MentorAttendancePage() {
               </Card>
             </TabsContent>
 
-            <TabsContent value="sessions" className="mt-4">
+            <TabsContent value="sessions" className="mt-4 space-y-4">
               {liveSessions.length === 0 ? (
                 <EmptyState
                   title="No attendance sessions logged yet"
                   description="Marked cohort sessions stored in Supabase will appear here."
                 />
               ) : (
-                <Card>
-                  <CardContent className="pt-4">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Date</TableHead>
-                          <TableHead>Batch / Sem</TableHead>
-                          <TableHead>Period / Slot</TableHead>
-                          <TableHead>Subject</TableHead>
-                          <TableHead>Status</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {liveSessions.map((s) => {
-                          const lockState = resolveEffectiveAttendanceSessionLock(s);
-                          return (
-                            <TableRow key={s.id}>
-                              <TableCell className="font-mono text-xs">{s.sessionDate}</TableCell>
-                              <TableCell className="text-xs">{s.batchNo} · Sem {s.semesterNo}</TableCell>
-                              <TableCell className="font-mono text-xs">P{s.periodNo} ({s.halfDaySlot})</TableCell>
-                              <TableCell className="font-mono text-xs">{s.subjectCode}</TableCell>
-                              <TableCell>
-                                <div className="space-y-0.5">
-                                  <Badge variant={lockState.effectiveLocked ? "success" : "outline"} className="text-[10px]">
-                                    {s.status}{" "}
-                                    {lockState.effectiveLocked
-                                      ? lockState.autoLockedExpired && !s.locked
-                                        ? "· LOCKED (Auto 14h)"
-                                        : "· LOCKED"
-                                      : "· UNLOCKED"}
-                                  </Badge>
-                                  <p className="text-[10px] text-muted-foreground">
-                                    {lockState.effectiveLocked
-                                      ? "Only Admin can unlock"
-                                      : s.unlockedBy
-                                        ? `${lockState.lockLabel} · Unlocked by ${s.unlockedBy}`
-                                        : lockState.lockLabel}
-                                  </p>
-                                </div>
-                              </TableCell>
+                <>
+                  <AttendanceDateFilterBar
+                    value={mentorLogFilter}
+                    onChange={setMentorLogFilter}
+                    availableDates={liveSessions.map((s) => s.sessionDate)}
+                    matchedCount={filteredLiveSessions.length}
+                    totalCount={liveSessions.length}
+                    itemLabel="sessions"
+                  />
+                  {filteredLiveSessions.length === 0 ? (
+                    <EmptyState
+                      title="No marked sessions match your date filter"
+                      description="Adjust or clear the date filter above to inspect logged sessions."
+                    />
+                  ) : (
+                    <Card>
+                      <CardContent className="pt-4">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Date</TableHead>
+                              <TableHead>Batch / Sem</TableHead>
+                              <TableHead>Period / Slot</TableHead>
+                              <TableHead>Subject</TableHead>
+                              <TableHead>Status</TableHead>
                             </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  </CardContent>
-                </Card>
+                          </TableHeader>
+                          <TableBody>
+                            {filteredLiveSessions.map((s) => {
+                              const lockState = resolveEffectiveAttendanceSessionLock(s);
+                              return (
+                                <TableRow
+                                  key={s.id}
+                                  className="cursor-pointer hover:bg-muted/30"
+                                  onClick={() => {
+                                    setSelectedDate(s.sessionDate);
+                                    setMentorMonthCursor(s.sessionDate.slice(0, 7));
+                                  }}
+                                >
+                                  <TableCell className="font-mono text-xs">{s.sessionDate}</TableCell>
+                                  <TableCell className="text-xs">{s.batchNo} · Sem {s.semesterNo}</TableCell>
+                                  <TableCell className="font-mono text-xs">P{s.periodNo} ({s.halfDaySlot})</TableCell>
+                                  <TableCell className="font-mono text-xs">{s.subjectCode}</TableCell>
+                                  <TableCell>
+                                    <div className="space-y-0.5">
+                                      <Badge variant={lockState.effectiveLocked ? "success" : "outline"} className="text-[10px]">
+                                        {s.status}{" "}
+                                        {lockState.effectiveLocked
+                                          ? lockState.autoLockedExpired && !s.locked
+                                            ? "· LOCKED (Auto 14h)"
+                                            : "· LOCKED"
+                                          : "· UNLOCKED"}
+                                      </Badge>
+                                      <p className="text-[10px] text-muted-foreground">
+                                        {lockState.effectiveLocked
+                                          ? "Only Admin can unlock"
+                                          : s.unlockedBy
+                                            ? `${lockState.lockLabel} · Unlocked by ${s.unlockedBy}`
+                                            : lockState.lockLabel}
+                                      </p>
+                                    </div>
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            })}
+                          </TableBody>
+                        </Table>
+                      </CardContent>
+                    </Card>
+                  )}
+                </>
               )}
             </TabsContent>
 
@@ -1681,6 +1743,133 @@ export function MentorAttendancePage() {
             </TabsContent>
 
             <TabsContent value="alterations" className="mt-4 space-y-6">
+              <Card>
+                <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-3 pb-3">
+                  <div>
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <CalendarPlus className="h-4 w-4 text-primary" />
+                      Calendar Timetable Builder &amp; Schedule ({activeBatchNo || "No Batch"})
+                    </CardTitle>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      Click any Mon–Sat period cell to assign or edit H1–H7 hours directly like a calendar, or switch to Monthly Calendar to click dates and schedule Extra Hours / Sunday classes.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 rounded-lg border border-border bg-card p-1">
+                    <button
+                      type="button"
+                      onClick={() => setMentorTtViewMode("weekly")}
+                      className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                        mentorTtViewMode === "weekly"
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Weekly Calendar Builder
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMentorTtViewMode("monthly")}
+                      className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                        mentorTtViewMode === "monthly"
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Monthly Calendar
+                    </button>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {mentorTtViewMode === "weekly" ? (
+                    <TimetableWeeklyGridCalendar
+                      entries={liveWeeklyTimetable.filter(
+                        (w) => !activeBatchNo || w.batchCode === activeBatchNo
+                      )}
+                      timeSlots={WEEKLY_ATTENDANCE_TIME_SLOTS}
+                      saturdayHoliday={liveCalendar.saturdayMode === "HOLIDAY"}
+                      editable={Boolean(activeOpenSemester && activeBatchNo)}
+                      onSelectCell={(day, periodNumber, existing) => {
+                        setLiveTtDay(day);
+                        setLiveTtPeriodNo(periodNumber);
+                        if (existing) {
+                          setLiveTtSubCode(existing.subjectCode);
+                          setLiveTtSubName(existing.subjectName);
+                          setLiveTtFaculty(existing.facultyName || session?.name || "");
+                          setLiveTtRoom(existing.room || "");
+                        } else {
+                          setLiveTtSubCode("");
+                          setLiveTtSubName("");
+                          setLiveTtFaculty(session?.name || "");
+                          setLiveTtRoom("");
+                        }
+                        setLiveSlotDialogOpen(true);
+                      }}
+                      onDeleteEntry={(entryId) => void handleLiveDeleteTimetableSlot(entryId)}
+                    />
+                  ) : (
+                    <div className="space-y-4">
+                      <TimetableMonthlyCalendar
+                        monthCursor={mentorMonthCursor}
+                        onMonthChange={setMentorMonthCursor}
+                        selectedDate={effectiveLiveDate}
+                        onSelectDate={(dt) => {
+                          setSelectedDate(dt);
+                          setLiveAltDate(dt);
+                        }}
+                        batchCode={activeBatchNo}
+                        academicYear={activeOpenSemester?.academicYearLabel || ""}
+                        semesterNumber={activeOpenSemester?.semesterNo ?? 1}
+                        timeSlots={DEFAULT_ATTENDANCE_TIME_SLOTS}
+                        weeklyTemplate={liveWeeklyTimetable}
+                        alterations={liveAlterations}
+                        calendar={liveCalendar}
+                        badgeByDate={mentorCalendarBadgeByDate}
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2.5 text-xs">
+                        <div>
+                          Selected Calendar Date:{" "}
+                          <strong className="font-mono text-primary">{effectiveLiveDate}</strong>
+                          {isSelectedDateSunday ? " (Sunday)" : ""}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setLiveTab("mark")}
+                            className="h-7 text-xs"
+                          >
+                            Mark Attendance for Date
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={!activeOpenSemester}
+                            onClick={() => {
+                              const nextSlot = isSelectedDateSunday
+                                ? WEEKLY_ATTENDANCE_TIME_SLOTS[0]
+                                : EXTRA_ATTENDANCE_TIME_SLOTS[0];
+                              setLiveDatePeriodCode(nextSlot.periodCode);
+                              setLiveDateStartTime(nextSlot.startTime);
+                              setLiveDateEndTime(nextSlot.endTime);
+                              setLiveDateSubCode("");
+                              setLiveDateFaculty(session?.name ?? "");
+                              setLiveDateReason("");
+                              setLiveDatePeriodOpen(true);
+                            }}
+                            className="h-7 text-xs"
+                          >
+                            {isSelectedDateSunday
+                              ? "+ Add Sunday Class Hour"
+                              : "+ Add Extra Hour (After H7)"}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
               {liveResolvedSchedule && (
                 <Card>
                   <CardHeader className="pb-2">
@@ -2157,17 +2346,32 @@ export function MentorAttendancePage() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   {scopedBatchSessions.length > 0 && (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Date / Period</TableHead>
-                          <TableHead>Subject</TableHead>
-                          <TableHead>Status</TableHead>
-                          <TableHead className="text-right">Action</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {scopedBatchSessions.map((sess) => (
+                    <div className="space-y-3">
+                      <AttendanceDateFilterBar
+                        value={mentorLogFilter}
+                        onChange={setMentorLogFilter}
+                        availableDates={scopedBatchSessions.map((s) => s.sessionDate)}
+                        matchedCount={filteredScopedSessions.length}
+                        totalCount={scopedBatchSessions.length}
+                        itemLabel="sessions"
+                      />
+                      {filteredScopedSessions.length === 0 ? (
+                        <EmptyState
+                          title="No batch sessions match this date filter"
+                          description="Adjust or clear the date filter above to view session correction targets."
+                        />
+                      ) : (
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Date / Period</TableHead>
+                              <TableHead>Subject</TableHead>
+                              <TableHead>Status</TableHead>
+                              <TableHead className="text-right">Action</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {filteredScopedSessions.map((sess) => (
                           <TableRow key={sess.id}>
                             <TableCell className="font-mono text-xs">
                               {sess.batchNo} · {sess.sessionDate} · P{sess.periodNo}
@@ -2204,8 +2408,10 @@ export function MentorAttendancePage() {
                             </TableCell>
                           </TableRow>
                         ))}
-                      </TableBody>
-                    </Table>
+                          </TableBody>
+                        </Table>
+                      )}
+                    </div>
                   )}
 
                   {liveCorrections.length > 0 && (
@@ -2389,6 +2595,102 @@ export function MentorAttendancePage() {
                 </Button>
                 <Button type="submit" size="sm" disabled={liveBusy}>
                   {liveBusy ? "Creating..." : "Create Subject"}
+                </Button>
+              </div>
+            </form>
+          </Dialog>
+
+          {/* Assign Weekly Timetable Cell Dialog (Calendar Grid Creation) */}
+          <Dialog
+            open={liveSlotDialogOpen}
+            onOpenChange={setLiveSlotDialogOpen}
+            title={`Assign Weekly Timetable Cell (${liveTtDay} · H${liveTtPeriodNo})`}
+            description={`Sets ${liveTtDay} H${liveTtPeriodNo} (${formatTimeRange12Hour(
+              DEFAULT_ATTENDANCE_TIME_SLOTS.find((t) => t.periodNumber === liveTtPeriodNo)?.startTime,
+              DEFAULT_ATTENDANCE_TIME_SLOTS.find((t) => t.periodNumber === liveTtPeriodNo)?.endTime
+            )}) for batch ${activeBatchNo || "Cohort"}.`}
+          >
+            <form onSubmit={handleLiveSaveTimetableSlot} className="space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs">Select Subject *</Label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-[10px]"
+                  onClick={() => {
+                    setLiveAttSubFaculty(session?.name ?? "");
+                    setLiveAttSubOpen(true);
+                  }}
+                >
+                  + Create Attendance-Only Subject
+                </Button>
+              </div>
+              <select
+                value={liveTtSubCode}
+                onChange={(e) => {
+                  const code = e.target.value;
+                  setLiveTtSubCode(code);
+                  const match = batchSemesterSubjects.find(
+                    (s) => s.code.trim().toUpperCase() === code.trim().toUpperCase()
+                  );
+                  if (match) {
+                    setLiveTtSubName(match.fullName);
+                    if (match.facultyName) setLiveTtFaculty(match.facultyName);
+                  }
+                }}
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                required
+              >
+                <option value="">Select subject for {liveTtDay} H{liveTtPeriodNo}...</option>
+                {batchSemesterSubjects.map((s) => (
+                  <option key={`${s.code}-${s.semesterNo}`} value={s.code}>
+                    {s.code} · {s.fullName}{s.attendanceOnly ? " [Attendance-Only]" : " [Academic]"}
+                  </option>
+                ))}
+              </select>
+              <div>
+                <Label className="text-xs">Display Subject Name *</Label>
+                <Input
+                  value={liveTtSubName}
+                  onChange={(e) => setLiveTtSubName(e.target.value)}
+                  placeholder="Auto-filled from selected subject"
+                  className="mt-1 h-9 text-xs"
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <Label className="text-xs">Faculty Name</Label>
+                  <Input
+                    value={liveTtFaculty}
+                    onChange={(e) => setLiveTtFaculty(e.target.value)}
+                    placeholder={session?.name || "Faculty"}
+                    className="mt-1 h-9 text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Room / Lab</Label>
+                  <Input
+                    value={liveTtRoom}
+                    onChange={(e) => setLiveTtRoom(e.target.value)}
+                    placeholder="CSE-301"
+                    className="mt-1 h-9 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={liveBusy}
+                  onClick={() => setLiveSlotDialogOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={liveBusy || !activeOpenSemester}>
+                  {liveBusy ? "Saving..." : `Save ${liveTtDay} H${liveTtPeriodNo}`}
                 </Button>
               </div>
             </form>
@@ -2961,6 +3263,65 @@ export function MentorAttendancePage() {
 
           {/* TAB 2: Daily Timetable Alterations & Extra Classes */}
           <TabsContent value="alterations" className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+            <Card className="xl:col-span-12">
+              <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2 pb-3">
+                <CardTitle className="text-base">
+                  Timetable Calendar View — Batch {selectedBatchCode || "Cohort"}
+                </CardTitle>
+                <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1">
+                  <button
+                    type="button"
+                    onClick={() => setMentorTtViewMode("weekly")}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                      mentorTtViewMode === "weekly"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Weekly Grid
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMentorTtViewMode("monthly")}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                      mentorTtViewMode === "monthly"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Monthly Calendar
+                  </button>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {mentorTtViewMode === "weekly" ? (
+                  <TimetableWeeklyGridCalendar
+                    entries={attState.weeklyTemplate.filter(
+                      (w) => !selectedBatchCode || w.batchCode === selectedBatchCode
+                    )}
+                    timeSlots={attState.timeSlots}
+                    saturdayHoliday={attState.calendar.saturdayMode === "HOLIDAY"}
+                  />
+                ) : (
+                  <TimetableMonthlyCalendar
+                    monthCursor={mentorMonthCursor}
+                    onMonthChange={setMentorMonthCursor}
+                    selectedDate={selectedDate}
+                    onSelectDate={(dt) => {
+                      setSelectedDate(dt);
+                      setAltDate(dt);
+                    }}
+                    batchCode={selectedBatchCode}
+                    academicYear={selectedYear}
+                    semesterNumber={selectedSem}
+                    timeSlots={attState.timeSlots}
+                    weeklyTemplate={attState.weeklyTemplate}
+                    alterations={attState.alterations}
+                    calendar={attState.calendar}
+                  />
+                )}
+              </CardContent>
+            </Card>
             <Card className="xl:col-span-5">
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
@@ -3739,55 +4100,81 @@ export function MentorAttendancePage() {
                   Batch Session History &amp; Correction Requests
                 </CardTitle>
               </CardHeader>
-              <CardContent className="px-0 pb-2">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Session ID</TableHead>
-                      <TableHead>Batch / Date / Period</TableHead>
-                      <TableHead>Subject</TableHead>
-                      <TableHead className="text-center">State</TableHead>
-                      <TableHead className="text-right">Correction</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {authorizedSessions.map((sess) => (
-                      <TableRow key={sess.id}>
-                        <TableCell className="font-mono text-[11px] text-primary">
-                          {sess.id}
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          <span className="font-mono font-semibold">{sess.batchCode}</span> ·{" "}
-                          {sess.date} · <strong>{sess.periodCode}</strong>
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          {sess.subjectCode} · {sess.subjectName}
-                        </TableCell>
-                        <TableCell className="text-center">
-                          <SessionStatusBadge status={sess.status} />
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="h-7 gap-1 text-[11px]"
-                            onClick={() => {
-                              const firstRoll = Object.keys(sess.records)[0] ?? "";
-                              setCorrTarget(sess);
-                              setCorrRoll(firstRoll);
-                              setCorrStatus("PRESENT");
-                              setCorrReason("");
-                            }}
-                          >
-                            <FilePenLine className="h-3 w-3" />
-                            Request Correction
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+              <CardContent className="space-y-3 px-4 pb-4">
+                {(() => {
+                  const filteredMockHistory = authorizedSessions.filter((s) =>
+                    matchesAttendanceDateFilter(s.date, mentorLogFilter)
+                  );
+                  return (
+                    <>
+                      <AttendanceDateFilterBar
+                        value={mentorLogFilter}
+                        onChange={setMentorLogFilter}
+                        availableDates={authorizedSessions.map((s) => s.date)}
+                        matchedCount={filteredMockHistory.length}
+                        totalCount={authorizedSessions.length}
+                        itemLabel="sessions"
+                      />
+                      {filteredMockHistory.length === 0 ? (
+                        <EmptyState
+                          title="No session logs match your date filter"
+                          description="Adjust or clear the date filter above to inspect batch sessions."
+                        />
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead>Session ID</TableHead>
+                                <TableHead>Batch / Date / Period</TableHead>
+                                <TableHead>Subject</TableHead>
+                                <TableHead className="text-center">State</TableHead>
+                                <TableHead className="text-right">Correction</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {filteredMockHistory.map((sess) => (
+                                <TableRow key={sess.id}>
+                                  <TableCell className="font-mono text-[11px] text-primary">
+                                    {sess.id}
+                                  </TableCell>
+                                  <TableCell className="text-xs">
+                                    <span className="font-mono font-semibold">{sess.batchCode}</span> ·{" "}
+                                    {sess.date} · <strong>{sess.periodCode}</strong>
+                                  </TableCell>
+                                  <TableCell className="text-xs">
+                                    {sess.subjectCode} · {sess.subjectName}
+                                  </TableCell>
+                                  <TableCell className="text-center">
+                                    <SessionStatusBadge status={sess.status} />
+                                  </TableCell>
+                                  <TableCell className="text-right">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 gap-1 text-[11px]"
+                                      onClick={() => {
+                                        const firstRoll = Object.keys(sess.records)[0] ?? "";
+                                        setCorrTarget(sess);
+                                        setCorrRoll(firstRoll);
+                                        setCorrStatus("PRESENT");
+                                        setCorrReason("");
+                                      }}
+                                    >
+                                      <FilePenLine className="h-3 w-3" />
+                                      Request Correction
+                                    </Button>
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </CardContent>
             </Card>
           </TabsContent>

@@ -75,6 +75,7 @@ export function NotificationsPage({
     hasMore,
     loading,
     loadingMore,
+    clearingRead,
     error,
     actionError,
     realtimeStatus,
@@ -87,6 +88,7 @@ export function NotificationsPage({
     loadMore,
     markRead,
     markAllRead,
+    clearReadNotifications,
     savePreferences,
     clearActionError,
     resolveTargetPath,
@@ -417,6 +419,21 @@ export function NotificationsPage({
                         Mark all as read
                       </Button>
                     )}
+                    {isLiveBackendActive &&
+                      (items.some((n) => n.read) || totalCount > unreadCount) && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={Boolean(clearingRead) || loading}
+                          aria-label="Clear all read notifications"
+                          className="h-8 gap-1.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          onClick={() => void clearReadNotifications?.()}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {clearingRead ? "Clearing read..." : "Clear all read"}
+                        </Button>
+                      )}
                   </div>
                 </div>
 

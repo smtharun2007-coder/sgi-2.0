@@ -416,6 +416,35 @@ export async function markAllNotificationsAsRead(params: {
   });
 }
 
+/**
+ * Permanently deletes all ALREADY-READ (`is_read = TRUE`) notifications owned by the
+ * authenticated user (student, mentor, or admin) via `clear_read_notifications` RPC.
+ * Unread notifications remain untouched.
+ */
+export async function clearReadNotificationsFromDb(params: {
+  client: SupabaseClient;
+  userId: string;
+}): Promise<{ deletedCount: number; remainingCount: number; clearedIds: string[] }> {
+  if (!params.userId.trim()) {
+    throw new Error("Authenticated user id is required to clear read notifications.");
+  }
+  const { data, error } = await params.client.rpc("clear_read_notifications");
+  if (error) {
+    throw new Error(error.message || "Unable to clear read notifications.");
+  }
+  const obj = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+  const clearedIds = Array.isArray(obj.cleared_ids)
+    ? obj.cleared_ids.map((id) => String(id ?? "")).filter(Boolean)
+    : [];
+  const rawDeleted = Number(obj.deleted_count);
+  const rawRemaining = Number(obj.remaining_count);
+  return {
+    deletedCount: Number.isFinite(rawDeleted) ? Math.max(0, Math.floor(rawDeleted)) : clearedIds.length,
+    remainingCount: Number.isFinite(rawRemaining) ? Math.max(0, Math.floor(rawRemaining)) : -1,
+    clearedIds,
+  };
+}
+
 export function normalizePushCategories(raw: unknown): Record<string, boolean> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return {};

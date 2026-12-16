@@ -8,6 +8,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { NotificationsMenu } from "@/components/layout/NotificationsMenu";
 import { MockAuthProvider } from "@/context/MockAuthContext";
 import {
+  NotificationContext,
   NotificationProvider,
   getNotificationSessionIdentityKey,
 } from "@/context/NotificationContext";
@@ -1367,5 +1368,191 @@ describe("Stage 2 — Live Website Notification Integration (Mocked Supabase Bou
       "NORMAL",
     ]);
     vi.doUnmock("@/lib/supabase");
+  });
+
+  it("clears only read notifications from DB via Migration 0032 RPC for students & mentors, preserving unread alerts and rolling back on error", async () => {
+    const ROOT = process.cwd();
+    const sql0032 = fs.readFileSync(
+      path.join(ROOT, "supabase/migrations/202612060032_clear_read_notifications_rpc.sql"),
+      "utf8"
+    );
+    expect(sql0032).toContain("CREATE OR REPLACE FUNCTION public.clear_read_notifications()");
+    expect(sql0032).toContain("NOT IN ('student', 'mentor', 'admin')");
+    expect(sql0032).toContain("WHERE n.recipient_id = v_uid");
+    expect(sql0032).toContain("AND n.is_read = TRUE");
+    expect(sql0032).toContain("SET search_path = pg_catalog, public, pg_temp");
+    expect(sql0032).toContain("GRANT EXECUTE ON FUNCTION public.clear_read_notifications()");
+
+    const mentorSession: MockUserSession = {
+      userId: "mtr-1",
+      identifier: "MTR-CSE-014",
+      name: "Dr. Meenakshi",
+      email: "mentor@thgroups.edu",
+      role: "mentor",
+      department: "CSE",
+      batch: "ALL",
+      authMode: "supabase",
+      accountStatus: "Active",
+    };
+
+    const dbRows: SimDbNotificationRow[] = [
+      makeRow({ id: "r1", recipient_id: "mtr-1", is_read: true, title: "Old read 1", created_at: "2026-12-08T12:00:00Z" }),
+      makeRow({ id: "u1", recipient_id: "mtr-1", is_read: false, title: "Unread alert", created_at: "2026-12-08T11:00:00Z" }),
+      makeRow({ id: "r2", recipient_id: "mtr-1", is_read: true, title: "Old read 2", created_at: "2026-12-08T10:00:00Z" }),
+    ];
+
+    const mock = createNotificationMockSupabase({
+      authUserId: "mtr-1",
+      initialNotifications: dbRows,
+    });
+
+    let rpcShouldFail = false;
+    (mock.client as any).rpc = vi.fn(async (fnName: string) => {
+      if (fnName !== "clear_read_notifications") {
+        return { data: null, error: { message: `Unexpected RPC ${fnName}` } };
+      }
+      if (rpcShouldFail) {
+        return { data: null, error: { message: "DB clear failed" } };
+      }
+      const deletedIds = mock
+        .getNotifications()
+        .filter((r) => r.recipient_id === "mtr-1" && r.is_read === true)
+        .map((r) => r.id);
+      const remainingCount = mock
+        .getNotifications()
+        .filter((r) => !(r.recipient_id === "mtr-1" && r.is_read === true)).length;
+      return {
+        data: {
+          deleted_count: deletedIds.length,
+          remaining_count: remainingCount,
+          cleared_ids: deletedIds,
+        },
+        error: null,
+      };
+    });
+
+    const controller = createLiveNotificationController({ pageSize: 10 });
+    await controller.setSession({ session: mentorSession, client: mock.client });
+    expect(controller.getState().items.map((n) => n.id)).toEqual(["r1", "u1", "r2"]);
+    expect(controller.getState().unreadCount).toBe(1);
+    expect(controller.getState().totalCount).toBe(3);
+
+    // Clear all read -> deletes r1 & r2, preserves u1
+    const ok = await controller.clearReadNotifications();
+    expect(ok).toBe(true);
+    expect((mock.client as any).rpc).toHaveBeenCalledWith("clear_read_notifications");
+    expect(controller.getState().items.map((n) => n.id)).toEqual(["u1"]);
+    expect(controller.getState().totalCount).toBe(1);
+    expect(controller.getState().unreadCount).toBe(1);
+
+    // Insert a read notification via Realtime & test rollback on RPC error
+    mock.emitRealtimeInsert(
+      makeRow({ id: "r3", recipient_id: "mtr-1", is_read: true, title: "Read again", created_at: "2026-12-08T13:00:00Z" })
+    );
+    expect(controller.getState().items.map((n) => n.id)).toEqual(["r3", "u1"]);
+
+    rpcShouldFail = true;
+    const failed = await controller.clearReadNotifications();
+    expect(failed).toBe(false);
+    expect(controller.getState().items.map((n) => n.id)).toEqual(["r3", "u1"]);
+    expect(controller.getState().actionError).toMatch(/DB clear failed/i);
+
+    controller.dispose();
+
+    // Render NotificationsPage in live state with a read notification -> Clear all read renders cleanly
+    const htmlWithRead = renderToStaticMarkup(
+      React.createElement(
+        NotificationContext.Provider,
+        {
+          value: {
+            items: [
+              {
+                id: "read-1",
+                recipientId: "stu-1",
+                recipientRole: "student",
+                category: "ACADEMICS",
+                notificationType: "CAT_PUBLISHED",
+                title: "CAT1 Marks",
+                message: "Marks available",
+                targetPath: "/academics",
+                read: true,
+                createdAt: "2026-12-08T10:00:00Z",
+                readAt: "2026-12-08T10:05:00Z",
+                timeLabel: "10:00",
+                deliveryStatus: "DELIVERED",
+              },
+            ],
+            totalCount: 1,
+            unreadCount: 0,
+            hasMore: false,
+            loading: false,
+            loadingMore: false,
+            clearingRead: false,
+            error: null,
+            actionError: null,
+            realtimeStatus: "connected",
+            isLiveBackendActive: true,
+            preferences: {
+              pushEnabled: false,
+              websiteSoundEnabled: false,
+              pushCategories: {},
+              updatedAt: null,
+              hasPersistedRow: true,
+            },
+            preferencesLoading: false,
+            preferencesSaving: false,
+            preferencesError: null,
+            refresh: async () => undefined,
+            loadMore: async () => undefined,
+            markRead: async () => true,
+            markAllRead: async () => true,
+            clearReadNotifications: async () => true,
+            savePreferences: async () => true,
+            clearActionError: () => undefined,
+            resolveTargetPath: () => "/notifications",
+            pushSupport: {
+              supported: false,
+              isSecureContext: false,
+              isOnline: true,
+              hasServiceWorker: false,
+              hasPushManager: false,
+              hasNotificationApi: false,
+              permission: "unsupported",
+              isIosNonStandalone: false,
+              vapidPublicKeyConfigured: false,
+              vapidPublicKeyValid: false,
+              canEnable: false,
+              reason: "Test",
+            },
+            pushDevices: [],
+            pushDevicesLoading: false,
+            pushActionBusy: false,
+            pushError: null,
+            pushStatusMessage: null,
+            currentDeviceRegistered: false,
+            currentDeviceSubscriptionId: null,
+            refreshPushDevices: async () => undefined,
+            enableThisDevicePush: async () => true,
+            disableThisDevicePush: async () => true,
+            deactivateDeviceSubscription: async () => true,
+            clearPushFeedback: () => undefined,
+          },
+        },
+        React.createElement(
+          ThemeProvider,
+          null,
+          React.createElement(
+            MemoryRouter,
+            { initialEntries: ["/notifications"] },
+            React.createElement(
+              MockAuthProvider,
+              null,
+              React.createElement(NotificationsPage, { defaultTab: "notifications" })
+            )
+          )
+        )
+      )
+    );
+    expect(htmlWithRead).toContain("Clear all read");
   });
 });
