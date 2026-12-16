@@ -434,5 +434,80 @@ describe("Attendance date filter bounds, Holiday->Working conversion, Day-Order 
     expect(
       suspendedFallbackSummary.halfDayUnits.map((u) => u.anchorPeriodCode).sort()
     ).toEqual(["H2", "H6"]);
+
+    // Verify single-period College Function changes ONLY the chosen period while keeping other periods intact
+    const singlePeriodCollegeDay = resolveDailyTimetable({
+      date: monday,
+      batchCode: "B25CS",
+      academicYear: "2026-2027",
+      semesterNumber: 5,
+      timeSlots: DEFAULT_ATTENDANCE_TIME_SLOTS,
+      weeklyTemplate: [
+        {
+          id: "w-h1",
+          batchCode: "B25CS",
+          academicYear: "2026-2027",
+          semesterNumber: 5,
+          dayOfWeek: "Mon",
+          periodCode: "H1",
+          subjectCode: "CS22501",
+          subjectName: "Operating Systems",
+          facultyId: "f1",
+          facultyName: "Dr. A",
+          room: "101",
+        },
+        {
+          id: "w-h5",
+          batchCode: "B25CS",
+          academicYear: "2026-2027",
+          semesterNumber: 5,
+          dayOfWeek: "Mon",
+          periodCode: "H5",
+          subjectCode: "CS22502",
+          subjectName: "Networks",
+          facultyId: "f2",
+          facultyName: "Dr. B",
+          room: "102",
+        },
+      ],
+      alterations: [
+        {
+          id: "alt-cf-h5",
+          effectiveDate: monday,
+          academicYear: "2026-2027",
+          semesterNumber: 5,
+          batchCodes: ["B25CS"],
+          type: "COLLEGE_EVENT",
+          periodCode: "H5",
+          eventTitle: "Guest Symposium",
+          isNonTeachingEvent: true,
+          reason: "Afternoon symposium",
+          publishedBy: "MTR01",
+          publishedByName: "Mentor",
+          publishedAt: "2026-12-14T08:00:00Z",
+        },
+      ],
+      calendar: {
+        sundayHoliday: true,
+        saturdayMode: "HOLIDAY",
+        holidays: [],
+        specialWorkingDays: [],
+      },
+    });
+    expect(singlePeriodCollegeDay.periods.find((p) => p.periodCode === "H1")?.subjectCode).toBe("CS22501");
+    expect(singlePeriodCollegeDay.periods.find((p) => p.periodCode === "H5")?.subjectCode).toBe("COLLEGE_FUNCTION");
+    expect(singlePeriodCollegeDay.periods.find((p) => p.periodCode === "H5")?.subjectName).toBe("College Function");
+
+    const mentorSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/mentor/attendance/MentorAttendancePage.tsx"),
+      "utf8"
+    );
+    const adminSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/admin/attendance/AdminAttendancePage.tsx"),
+      "utf8"
+    );
+    expect(mentorSrc).toContain("HolidayMultiDateCalendarPicker");
+    expect(mentorSrc).toContain("College Function Scope");
+    expect(adminSrc).toContain("HolidayMultiDateCalendarPicker");
   });
 });

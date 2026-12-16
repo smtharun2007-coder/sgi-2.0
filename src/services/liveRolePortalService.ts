@@ -914,6 +914,41 @@ export async function mentorOrAdminDeleteCalendarRuleRpc(ruleId: string): Promis
   if (error) throw new Error(error.message);
 }
 
+export async function saveHolidayDatesBatchRpc(params: {
+  dates: string[];
+  nameReason: string;
+  holidayType?: "PLANNED_HOLIDAY" | "SPECIAL_HOLIDAY";
+  batchNo?: string | null;
+  asAdmin?: boolean;
+}): Promise<number> {
+  const uniqueDates = Array.from(
+    new Set(params.dates.map((d) => d.trim()).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b));
+  if (uniqueDates.length === 0) {
+    throw new Error("Select at least one holiday date from the calendar.");
+  }
+  for (const ruleDate of uniqueDates) {
+    if (params.asAdmin) {
+      await adminUpsertLiveCalendarRuleRpc({
+        ruleKind: "HOLIDAY",
+        ruleDate,
+        nameReason: params.nameReason.trim(),
+        holidayType: params.holidayType ?? "PLANNED_HOLIDAY",
+        batchNo: params.batchNo ?? null,
+      });
+    } else {
+      await mentorOrAdminSaveCalendarRuleRpc({
+        ruleKind: "HOLIDAY",
+        ruleDate,
+        nameReason: params.nameReason.trim(),
+        holidayType: params.holidayType ?? "PLANNED_HOLIDAY",
+        batchNo: params.batchNo ?? null,
+      });
+    }
+  }
+  return uniqueDates.length;
+}
+
 export async function fetchLiveRoleDateLogsByFilter(params: {
   batchNo?: string;
   semesterNo?: number;

@@ -50,6 +50,7 @@ import {
   mentorOrAdminSaveCalendarRuleRpc,
   mentorRequestWeeklyTimetableChangeRpc,
   publishLiveAttendanceAlterationRpc,
+  saveHolidayDatesBatchRpc,
   submitLiveAttendanceCorrectionRpc,
   upsertLiveWeeklyTimetableSlotRpc,
   type LiveRoleAttendanceBundle,
@@ -78,6 +79,7 @@ import {
 } from "@/domain/attendanceRules";
 import {
   AttendanceDateFilterBar,
+  HolidayMultiDateCalendarPicker,
   TimetableMonthlyCalendar,
   TimetableWeeklyGridCalendar,
 } from "@/features/shared/AttendanceCalendarWidgets";
@@ -168,6 +170,7 @@ export function MentorAttendancePage() {
   const [liveTtDeleteReason, setLiveTtDeleteReason] = React.useState("");
   const [liveCalRuleKind, setLiveCalRuleKind] = React.useState<"HOLIDAY" | "SPECIAL_WORKING">("HOLIDAY");
   const [liveCalDate, setLiveCalDate] = React.useState(() => new Date().toISOString().slice(0, 10));
+  const [liveCalHolidayDates, setLiveCalHolidayDates] = React.useState<string[]>([]);
   const [liveCalHolidayType, setLiveCalHolidayType] = React.useState<"PLANNED_HOLIDAY" | "SPECIAL_HOLIDAY">("PLANNED_HOLIDAY");
   const [liveCalTemplateDay, setLiveCalTemplateDay] = React.useState<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat">("Mon");
   const [liveCalReason, setLiveCalReason] = React.useState("");
@@ -1061,23 +1064,39 @@ export function MentorAttendancePage() {
       setLiveBusy(true);
       setLiveActionNotice(null);
       try {
-        await mentorOrAdminSaveCalendarRuleRpc({
-          ruleKind: liveCalRuleKind,
-          ruleDate: liveCalDate,
-          nameReason: liveCalReason.trim(),
-          holidayType: liveCalHolidayType,
-          templateDay: liveCalRuleKind === "SPECIAL_WORKING" ? liveCalTemplateDay : undefined,
-          batchNo: activeBatchNo,
-        });
-        setLiveCalReason("");
-        await reloadLive();
-        setLiveActionNotice({
-          text:
-            liveCalRuleKind === "HOLIDAY"
-              ? `Holiday saved for ${liveCalDate} (${activeBatchNo}). If declared working later, use Day-Order Override to generate classes from weekly timetable.`
-              : `Day-Order Override saved: ${liveCalDate} now follows ${liveCalTemplateDay}'s weekly timetable (${activeBatchNo}).`,
-          tone: "ok",
-        });
+        if (liveCalRuleKind === "HOLIDAY") {
+          const targets =
+            liveCalHolidayDates.length > 0 ? liveCalHolidayDates : liveCalDate ? [liveCalDate] : [];
+          const savedCount = await saveHolidayDatesBatchRpc({
+            dates: targets,
+            nameReason: liveCalReason.trim(),
+            holidayType: liveCalHolidayType,
+            batchNo: activeBatchNo,
+            asAdmin: false,
+          });
+          setLiveCalHolidayDates([]);
+          setLiveCalReason("");
+          await reloadLive();
+          setLiveActionNotice({
+            text: `Saved ${savedCount} holiday date(s) for ${activeBatchNo}. If any holiday becomes working later, use Convert to Working Day / Day-Order Override.`,
+            tone: "ok",
+          });
+        } else {
+          await mentorOrAdminSaveCalendarRuleRpc({
+            ruleKind: "SPECIAL_WORKING",
+            ruleDate: liveCalDate,
+            nameReason: liveCalReason.trim(),
+            holidayType: liveCalHolidayType,
+            templateDay: liveCalTemplateDay,
+            batchNo: activeBatchNo,
+          });
+          setLiveCalReason("");
+          await reloadLive();
+          setLiveActionNotice({
+            text: `Day-Order Override saved: ${liveCalDate} now follows ${liveCalTemplateDay}'s weekly timetable (${activeBatchNo}).`,
+            tone: "ok",
+          });
+        }
       } catch (err) {
         setLiveActionNotice({
           text: err instanceof Error ? err.message : "Failed to save calendar rule.",
@@ -2645,18 +2664,55 @@ export function MentorAttendancePage() {
                         </div>
                       </div>
 
-                      {liveAltType !== "FULL_DAY_CANCELLED" && (
+                      {liveAltType === "COLLEGE_EVENT" && (
+                        <div className="space-y-1.5 rounded-lg border border-primary/25 bg-primary/5 p-2.5">
+                          <Label className="text-xs">College Function Scope *</Label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (liveAltPeriod === "ALL") {
+                                  setLiveAltPeriod(`H${livePeriodNo || 1}`);
+                                }
+                              }}
+                              className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                                liveAltPeriod !== "ALL"
+                                  ? "border-primary bg-primary text-primary-foreground"
+                                  : "border-border bg-card text-foreground hover:border-primary/50"
+                              }`}
+                            >
+                              Specific Period (H1–H10)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setLiveAltPeriod("ALL")}
+                              className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                                liveAltPeriod === "ALL"
+                                  ? "border-primary bg-primary text-primary-foreground"
+                                  : "border-border bg-card text-foreground hover:border-primary/50"
+                              }`}
+                            >
+                              Full Day (All Periods)
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            {liveAltPeriod === "ALL"
+                              ? "All periods on this date change subject to College Function and count in day-wise attendance."
+                              : "Only the selected period changes subject to College Function and counts in day-wise attendance."}
+                          </p>
+                        </div>
+                      )}
+
+                      {liveAltType !== "FULL_DAY_CANCELLED" &&
+                        !(liveAltType === "COLLEGE_EVENT" && liveAltPeriod === "ALL") && (
                         <div className="grid grid-cols-2 gap-3">
                           <div>
                             <Label className="text-xs">Period Slot</Label>
                             <select
-                              value={liveAltPeriod}
+                              value={liveAltPeriod === "ALL" ? "H1" : liveAltPeriod}
                               onChange={(e) => setLiveAltPeriod(e.target.value)}
                               className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
                             >
-                              {liveAltType === "COLLEGE_EVENT" && (
-                                <option value="ALL">ALL (Full Date — All Periods → College Function)</option>
-                              )}
                               {DEFAULT_ATTENDANCE_TIME_SLOTS.map((t) => (
                                 <option key={t.periodCode} value={t.periodCode}>
                                   {t.periodCode} ({formatTimeRange12Hour(t.startTime, t.endTime)})
@@ -2808,18 +2864,19 @@ export function MentorAttendancePage() {
                         <option value="SPECIAL_WORKING">Working Day / Day-Order Override (Use Mon–Sat timetable)</option>
                       </select>
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <Label className="text-xs">Date *</Label>
-                        <Input
-                          type="date"
-                          value={liveCalDate}
-                          onChange={(e) => setLiveCalDate(e.target.value)}
-                          className="mt-1 h-9 text-xs"
-                          required
-                        />
-                      </div>
-                      {liveCalRuleKind === "HOLIDAY" ? (
+                    {liveCalRuleKind === "HOLIDAY" ? (
+                      <div className="space-y-3">
+                        <div>
+                          <Label className="text-xs">Select Holiday Date(s) on Calendar *</Label>
+                          <div className="mt-1">
+                            <HolidayMultiDateCalendarPicker
+                              selectedDates={liveCalHolidayDates}
+                              onChangeSelectedDates={setLiveCalHolidayDates}
+                              existingHolidays={liveCalendar.holidays}
+                              defaultMonthCursor={mentorMonthCursor}
+                            />
+                          </div>
+                        </div>
                         <div>
                           <Label className="text-xs">Holiday Type</Label>
                           <select
@@ -2833,7 +2890,19 @@ export function MentorAttendancePage() {
                             <option value="SPECIAL_HOLIDAY">Special Holiday</option>
                           </select>
                         </div>
-                      ) : (
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <Label className="text-xs">Date *</Label>
+                          <Input
+                            type="date"
+                            value={liveCalDate}
+                            onChange={(e) => setLiveCalDate(e.target.value)}
+                            className="mt-1 h-9 text-xs"
+                            required
+                          />
+                        </div>
                         <div>
                           <Label className="text-xs">Follow Timetable Day Order *</Label>
                           <select
@@ -2852,8 +2921,8 @@ export function MentorAttendancePage() {
                             ))}
                           </select>
                         </div>
-                      )}
-                    </div>
+                      </div>
+                    )}
                     <div>
                       <Label className="text-xs">Holiday Name / Day-Order Reason *</Label>
                       <Input
@@ -2861,18 +2930,27 @@ export function MentorAttendancePage() {
                         onChange={(e) => setLiveCalReason(e.target.value)}
                         placeholder={
                           liveCalRuleKind === "HOLIDAY"
-                            ? "e.g. Pongal Festival / Mid-Sem Holiday"
+                            ? "e.g. Semester Planned Holidays / Pongal Break"
                             : "e.g. Holiday declared working with Monday timetable"
                         }
                         className="mt-1 h-9 text-xs"
                         required
                       />
                     </div>
-                    <Button type="submit" size="sm" disabled={liveBusy || !activeBatchNo} className="w-full text-xs">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={
+                        liveBusy ||
+                        !activeBatchNo ||
+                        (liveCalRuleKind === "HOLIDAY" && liveCalHolidayDates.length === 0)
+                      }
+                      className="w-full text-xs"
+                    >
                       {liveBusy
                         ? "Saving..."
                         : liveCalRuleKind === "HOLIDAY"
-                          ? "Save Holiday Date"
+                          ? `Save Selected Holiday Dates (${liveCalHolidayDates.length})`
                           : `Apply ${liveCalTemplateDay} Day-Order to ${liveCalDate}`}
                     </Button>
                   </form>
@@ -4120,12 +4198,12 @@ export function MentorAttendancePage() {
                       >
                         <option value="FACULTY_SUBSTITUTION">Faculty Substitution</option>
                         <option value="SUBJECT_REPLACEMENT">Subject Replacement</option>
-                        <option value="PERIOD_CANCELLED">Period Cancellation</option>
+                        <option value="PERIOD_CANCELLED">Period Suspended (Class Not Held — Excluded)</option>
                         <option value="PERIOD_EXCHANGE">Period Exchange</option>
                         <option value="TIMING_ALTERATION">Timing Alteration</option>
                         <option value="EXTRA_CLASS">Extra Teaching Class</option>
-                        <option value="COLLEGE_EVENT">College Event (Non-Teaching)</option>
-                        <option value="FULL_DAY_CANCELLED">Entire Day Cancellation</option>
+                        <option value="COLLEGE_EVENT">College Function (Included · Subject → College Function)</option>
+                        <option value="FULL_DAY_CANCELLED">Full Date Suspended (Classes Not Held — Excluded)</option>
                       </select>
                     </div>
                     <div>
@@ -4140,12 +4218,45 @@ export function MentorAttendancePage() {
                     </div>
                   </div>
 
-                  {altType !== "FULL_DAY_CANCELLED" && (
+                  {altType === "COLLEGE_EVENT" && (
+                    <div className="space-y-1.5 rounded-lg border border-primary/25 bg-primary/5 p-2.5">
+                      <Label className="text-xs">College Function Scope *</Label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (altPeriod === "ALL") setAltPeriod("H1");
+                          }}
+                          className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                            altPeriod !== "ALL"
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border bg-card text-foreground hover:border-primary/50"
+                          }`}
+                        >
+                          Specific Period
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAltPeriod("ALL")}
+                          className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                            altPeriod === "ALL"
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border bg-card text-foreground hover:border-primary/50"
+                          }`}
+                        >
+                          Full Day (All Periods)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {altType !== "FULL_DAY_CANCELLED" &&
+                    !(altType === "COLLEGE_EVENT" && altPeriod === "ALL") && (
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <Label className="text-xs">Period Slot</Label>
                         <select
-                          value={altPeriod}
+                          value={altPeriod === "ALL" ? "H1" : altPeriod}
                           onChange={(e) => setAltPeriod(e.target.value)}
                           className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2 text-xs font-mono"
                         >

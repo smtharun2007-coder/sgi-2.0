@@ -55,9 +55,11 @@ import {
   decideLiveAttendanceCorrectionRpc,
   decideLiveOdRequest,
   fetchLiveRoleAttendanceBundle,
+  saveHolidayDatesBatchRpc,
 } from "@/services/liveRolePortalService";
 import { resolveLiveAttachmentSignedUrl } from "@/services/liveStudentPortalService";
 import type { InstitutionalSemesterConfig } from "@/types/admin";
+import { HolidayMultiDateCalendarPicker } from "@/features/shared/AttendanceCalendarWidgets";
 import { MarkStatusBadge, SessionStatusBadge } from "@/features/shared/AttendanceWidgets";
 import {
   canMutatePreviewModule,
@@ -189,6 +191,7 @@ export function AdminAttendancePage() {
   // Calendar holiday / special day form
   const [calKind, setCalKind] = React.useState<"HOLIDAY" | "SPECIAL_WORKING">("HOLIDAY");
   const [calDate, setCalDate] = React.useState("2026-12-09");
+  const [liveCalHolidayDates, setLiveCalHolidayDates] = React.useState<string[]>([]);
   const [calTitle, setCalTitle] = React.useState("");
   const [calTemplateDay, setCalTemplateDay] = React.useState<
     "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat"
@@ -602,17 +605,31 @@ export function AdminAttendancePage() {
       e.preventDefault();
       setLiveBusy(true);
       try {
-        await adminUpsertLiveCalendarRuleRpc({
-          ruleKind: calKind,
-          ruleDate: calDate,
-          nameReason: calTitle,
-          holidayType: calKind === "HOLIDAY" ? "PLANNED_HOLIDAY" : undefined,
-          templateDay: calKind === "SPECIAL_WORKING" ? calTemplateDay : undefined,
-          batchNo: liveCalBatch === "ALL" ? null : liveCalBatch,
-        });
-        setCalTitle("");
-        await reloadLive();
-        showToast("Calendar rule saved and audited in Supabase.");
+        if (calKind === "HOLIDAY") {
+          const targets = liveCalHolidayDates.length > 0 ? liveCalHolidayDates : calDate ? [calDate] : [];
+          const count = await saveHolidayDatesBatchRpc({
+            dates: targets,
+            nameReason: calTitle,
+            holidayType: "PLANNED_HOLIDAY",
+            batchNo: liveCalBatch === "ALL" ? null : liveCalBatch,
+            asAdmin: true,
+          });
+          setLiveCalHolidayDates([]);
+          setCalTitle("");
+          await reloadLive();
+          showToast(`Saved ${count} holiday date(s) and audited in Supabase.`);
+        } else {
+          await adminUpsertLiveCalendarRuleRpc({
+            ruleKind: "SPECIAL_WORKING",
+            ruleDate: calDate,
+            nameReason: calTitle,
+            templateDay: calTemplateDay,
+            batchNo: liveCalBatch === "ALL" ? null : liveCalBatch,
+          });
+          setCalTitle("");
+          await reloadLive();
+          showToast("Calendar day-order override saved and audited in Supabase.");
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to save calendar rule.", "err");
       } finally {
@@ -1516,33 +1533,63 @@ export function AdminAttendancePage() {
                         <option value="SPECIAL_WORKING">Working Day / Day-Order Override (Follow Mon–Sat timetable)</option>
                       </select>
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <Label className="text-xs">Date *</Label>
-                        <Input
-                          type="date"
-                          value={calDate}
-                          onChange={(e) => setCalDate(e.target.value)}
-                          className="mt-1 h-9 text-xs"
-                          required
-                        />
+                    {calKind === "HOLIDAY" ? (
+                      <div className="space-y-3">
+                        <div>
+                          <Label className="text-xs">Select Holiday Date(s) on Calendar *</Label>
+                          <div className="mt-1">
+                            <HolidayMultiDateCalendarPicker
+                              selectedDates={liveCalHolidayDates}
+                              onChangeSelectedDates={setLiveCalHolidayDates}
+                              existingHolidays={liveCalendar.holidays}
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <Label className="text-xs">Scope Batch</Label>
+                          <select
+                            value={liveCalBatch}
+                            onChange={(e) => setLiveCalBatch(e.target.value)}
+                            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                          >
+                            <option value="ALL">All Batches</option>
+                            {liveBatches.map((b) => (
+                              <option key={b.batchNo} value={b.batchNo}>
+                                {b.batchNo}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
-                      <div>
-                        <Label className="text-xs">Scope Batch</Label>
-                        <select
-                          value={liveCalBatch}
-                          onChange={(e) => setLiveCalBatch(e.target.value)}
-                          className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
-                        >
-                          <option value="ALL">All Batches</option>
-                          {liveBatches.map((b) => (
-                            <option key={b.batchNo} value={b.batchNo}>
-                              {b.batchNo}
-                            </option>
-                          ))}
-                        </select>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <Label className="text-xs">Date *</Label>
+                          <Input
+                            type="date"
+                            value={calDate}
+                            onChange={(e) => setCalDate(e.target.value)}
+                            className="mt-1 h-9 text-xs"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Scope Batch</Label>
+                          <select
+                            value={liveCalBatch}
+                            onChange={(e) => setLiveCalBatch(e.target.value)}
+                            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                          >
+                            <option value="ALL">All Batches</option>
+                            {liveBatches.map((b) => (
+                              <option key={b.batchNo} value={b.batchNo}>
+                                {b.batchNo}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
-                    </div>
+                    )}
                     {calKind === "SPECIAL_WORKING" && (
                       <div>
                         <Label className="text-xs">Timetable Day Order</Label>
@@ -1567,8 +1614,17 @@ export function AdminAttendancePage() {
                         required
                       />
                     </div>
-                    <Button type="submit" size="sm" disabled={liveBusy} className="w-full text-xs">
-                      {liveBusy ? "Saving..." : "Save Calendar Rule"}
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={liveBusy || (calKind === "HOLIDAY" && liveCalHolidayDates.length === 0)}
+                      className="w-full text-xs"
+                    >
+                      {liveBusy
+                        ? "Saving..."
+                        : calKind === "HOLIDAY"
+                          ? `Save Selected Holidays (${liveCalHolidayDates.length})`
+                          : "Save Calendar Rule"}
                     </Button>
                   </form>
 

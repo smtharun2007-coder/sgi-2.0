@@ -631,3 +631,151 @@ export function TimetableMonthlyCalendar({
     </div>
   );
 }
+
+export interface HolidayMultiDateCalendarPickerProps {
+  selectedDates: string[];
+  onChangeSelectedDates: (dates: string[]) => void;
+  existingHolidays?: Array<{ date: string; name: string }>;
+  defaultMonthCursor?: string;
+}
+
+export function HolidayMultiDateCalendarPicker({
+  selectedDates,
+  onChangeSelectedDates,
+  existingHolidays = [],
+  defaultMonthCursor,
+}: HolidayMultiDateCalendarPickerProps) {
+  const [monthCursor, setMonthCursor] = React.useState(
+    () => defaultMonthCursor || new Date().toISOString().slice(0, 7)
+  );
+  const cells = React.useMemo(() => buildMonthCalendarGrid(monthCursor), [monthCursor]);
+  const selectedSet = React.useMemo(() => new Set(selectedDates), [selectedDates]);
+  const existingMap = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const h of existingHolidays) {
+      map.set(h.date, h.name);
+    }
+    return map;
+  }, [existingHolidays]);
+
+  const monthHeading = React.useMemo(() => {
+    const [yStr, mStr] = monthCursor.split("-");
+    const dt = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, 1));
+    return dt.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+  }, [monthCursor]);
+
+  const toggleDate = (dateIso: string) => {
+    if (selectedSet.has(dateIso)) {
+      onChangeSelectedDates(selectedDates.filter((d) => d !== dateIso));
+    } else {
+      onChangeSelectedDates([...selectedDates, dateIso].sort((a, b) => a.localeCompare(b)));
+    }
+  };
+
+  return (
+    <div className="space-y-2.5 rounded-xl border border-border bg-card p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 w-7 p-0"
+            aria-label="Previous holiday month"
+            onClick={() => setMonthCursor((prev) => shiftMonthCursor(prev, -1))}
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </Button>
+          <span className="min-w-28 text-center text-xs font-semibold text-foreground">
+            {monthHeading}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 w-7 p-0"
+            aria-label="Next holiday month"
+            onClick={() => setMonthCursor((prev) => shiftMonthCursor(prev, 1))}
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+        <div className="flex items-center gap-2 text-[10px]">
+          <Badge variant="outline" className="font-mono">
+            {selectedDates.length} selected
+          </Badge>
+          {selectedDates.length > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-6 px-2 text-[10px]"
+              onClick={() => onChangeSelectedDates([])}
+            >
+              Clear
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold uppercase text-muted-foreground">
+        {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
+          <div key={d} className="py-1">
+            {d}
+          </div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-7 gap-1">
+        {cells.map((cell) => {
+          const isSelected = selectedSet.has(cell.dateIso);
+          const existingName = existingMap.get(cell.dateIso);
+          return (
+            <button
+              key={cell.dateIso}
+              type="button"
+              onClick={() => toggleDate(cell.dateIso)}
+              title={existingName ? `Configured holiday: ${existingName}` : cell.dateIso}
+              className={`relative flex h-9 flex-col items-center justify-center rounded-md border text-[11px] transition ${
+                isSelected
+                  ? "border-primary bg-primary font-semibold text-primary-foreground"
+                  : existingName
+                    ? "border-amber-500/50 bg-amber-500/15 font-medium text-amber-900 dark:text-amber-200"
+                    : cell.inMonth
+                      ? "border-border/70 bg-background text-foreground hover:border-primary/50"
+                      : "border-border/40 bg-muted/20 text-muted-foreground/60 hover:border-primary/40"
+              }`}
+            >
+              <span className="font-mono">{cell.dayNumber}</span>
+              {existingName && !isSelected && (
+                <span className="h-1 w-1 rounded-full bg-amber-600 dark:bg-amber-400" />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {selectedDates.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1 pt-1">
+          {selectedDates.map((dt) => (
+            <Badge key={dt} variant="secondary" className="gap-1 font-mono text-[10px]">
+              {dt}
+              <button
+                type="button"
+                aria-label={`Remove holiday date ${dt}`}
+                onClick={() => toggleDate(dt)}
+                className="rounded-full hover:text-destructive"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </Badge>
+          ))}
+        </div>
+      ) : (
+        <p className="text-[11px] text-muted-foreground">
+          Click dates on the calendar above to mark multiple holidays at once.
+        </p>
+      )}
+    </div>
+  );
+}

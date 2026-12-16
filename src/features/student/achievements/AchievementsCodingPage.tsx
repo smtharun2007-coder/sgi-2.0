@@ -353,7 +353,7 @@ export function AchievementsCodingPage() {
     ? "Not Connected"
     : hrRec.hackerrank?.totalBadges !== null && hrRec.hackerrank?.totalBadges !== undefined
       ? String(hrRec.hackerrank.totalBadges)
-      : "Unavailable";
+      : "Data unavailable";
   const hrSubtext = !hrRec.profileUrl
     ? "Connect HackerRank URL below"
     : hrRec.hackerrank && hrRec.hackerrank.badges.length > 0
@@ -607,7 +607,7 @@ export function AchievementsCodingPage() {
                   : liveHr.hackerrank?.totalBadges !== null &&
                       liveHr.hackerrank?.totalBadges !== undefined
                     ? String(liveHr.hackerrank.totalBadges)
-                    : "Unavailable"
+                    : "Data unavailable"
               }
               subtext={
                 liveHr?.profileUrl

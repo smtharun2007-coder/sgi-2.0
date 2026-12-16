@@ -9,6 +9,9 @@ import {
 export const AUTO_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MANUAL_COOLDOWN_MS = 15 * 60 * 1000;
 export const EXTERNAL_PROVIDER_TIMEOUT_MS = 8500;
+export const HACKERRANK_PUBLIC_CACHE_TTL_MS = 5 * 60 * 1000;
+const HACKERRANK_MAX_CACHE_ENTRIES = 200;
+const HACKERRANK_USER_AGENT = "SGI-2.0-CodingSync/1.0";
 export const VALID_PLATFORMS = new Set(["LeetCode", "HackerRank", "GitHub"]);
 const INVALID_HANDLE_VALUES = new Set(["na", "n/a", "null", "undefined", "none", "-"]);
 const VALID_HANDLE_RE = /^[a-zA-Z0-9._-]{1,64}$/;
@@ -149,52 +152,217 @@ export async function fetchLeetCodePublic(
   }
 }
 
+interface HackerRankCacheEntry {
+  expiresAt: number;
+  result: PlatformFetchResult;
+}
+
+const hackerRankPublicCache = new Map<string, HackerRankCacheEntry>();
+
+export function clearHackerRankPublicCache(): void {
+  hackerRankPublicCache.clear();
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
+interface ParsedHackerRankBadge {
+  name: string;
+  level?: string;
+  stars?: number;
+}
+
+function parseHackerRankBadgesPayload(json: unknown): {
+  badges: ParsedHackerRankBadge[];
+  problemSolvingStars: number | null;
+} | null {
+  if (!isPlainRecord(json)) return null;
+  if (json.status === false) return null;
+  if (json.status !== undefined && typeof json.status !== "boolean") return null;
+  if (!Array.isArray(json.models)) return null;
+
+  const badges: ParsedHackerRankBadge[] = [];
+  let problemSolvingStars: number | null = null;
+
+  for (const rawItem of json.models) {
+    if (!isPlainRecord(rawItem)) return null;
+    const rawName =
+      typeof rawItem.badge_name === "string" && rawItem.badge_name.trim()
+        ? rawItem.badge_name.trim()
+        : typeof rawItem.badge_short_name === "string" && rawItem.badge_short_name.trim()
+          ? rawItem.badge_short_name.trim()
+          : typeof rawItem.badge_type === "string" && rawItem.badge_type.trim()
+            ? rawItem.badge_type.trim()
+            : "";
+    if (!rawName) return null;
+
+    if (rawItem.stars !== undefined && rawItem.stars !== null) {
+      if (typeof rawItem.stars !== "number" || !Number.isFinite(rawItem.stars) || rawItem.stars < 0) {
+        return null;
+      }
+    }
+    const stars = typeof rawItem.stars === "number" ? rawItem.stars : undefined;
+    const level =
+      typeof rawItem.level === "number" && Number.isFinite(rawItem.level)
+        ? `Level ${rawItem.level}`
+        : stars !== undefined
+          ? `${stars} Star`
+          : undefined;
+
+    badges.push({
+      name: rawName,
+      ...(level !== undefined ? { level } : {}),
+      ...(stars !== undefined ? { stars } : {}),
+    });
+
+    if (
+      problemSolvingStars === null &&
+      (rawName.toLowerCase().includes("problem solving") ||
+        String(rawItem.badge_type ?? "").toLowerCase().includes("problem_solving"))
+    ) {
+      if (stars !== undefined) problemSolvingStars = stars;
+    }
+  }
+
+  return { badges, problemSolvingStars };
+}
+
+function storeHackerRankCache(key: string, result: PlatformFetchResult, nowMs: number): void {
+  if (hackerRankPublicCache.size >= HACKERRANK_MAX_CACHE_ENTRIES) {
+    const oldestKey = hackerRankPublicCache.keys().next().value;
+    if (oldestKey !== undefined) hackerRankPublicCache.delete(oldestKey);
+  }
+  hackerRankPublicCache.set(key, {
+    expiresAt: nowMs + HACKERRANK_PUBLIC_CACHE_TTL_MS,
+    result,
+  });
+}
+
 export async function fetchHackerRankPublic(
   username: string,
-  profileUrl: string
+  profileUrl: string,
+  options?: { useCache?: boolean; nowMs?: number }
 ): Promise<PlatformFetchResult> {
+  const validHandle = validateCodingHandle(username);
+  if (!validHandle) {
+    return {
+      platform: "HackerRank",
+      status: "Data Unavailable",
+      error: "Invalid HackerRank username; Mentor verification available.",
+    };
+  }
+
+  const canonicalUrl =
+    /^https:\/\/(?:www\.)?hackerrank\.com\/profile\/[A-Za-z0-9_.-]+$/i.test(profileUrl.trim())
+      ? `https://www.hackerrank.com/profile/${validHandle}`
+      : `https://www.hackerrank.com/profile/${validHandle}`;
+  const nowMs = options?.nowMs ?? Date.now();
+  const useCache = options?.useCache !== false;
+  const cacheKey = validHandle.toLowerCase();
+
+  if (useCache) {
+    const cached = hackerRankPublicCache.get(cacheKey);
+    if (cached && cached.expiresAt > nowMs) {
+      return cached.result;
+    }
+    if (cached) hackerRankPublicCache.delete(cacheKey);
+  }
+
+  const headers = {
+    Accept: "application/json",
+    "User-Agent": HACKERRANK_USER_AGENT,
+  };
+
   try {
-    const res = await fetchWithTimeout(
-      `https://www.hackerrank.com/rest/contests/master/hackers/${encodeURIComponent(username)}/badges`,
-      { headers: { Accept: "application/json" } }
+    // 1. Verify public HackerRank profile exists & is publicly readable (no OAuth/passwords)
+    const profileRes = await fetchWithTimeout(
+      `https://www.hackerrank.com/rest/contests/master/hackers/${encodeURIComponent(validHandle)}/profile`,
+      { headers }
     );
 
-    if (res.status === 429) {
+    if (profileRes.status === 429) {
       return { platform: "HackerRank", status: "Sync Failed", error: "HackerRank rate limit reached." };
     }
-    if (!res.ok) {
+    if (!profileRes.ok) {
       return {
         platform: "HackerRank",
         status: "Data Unavailable",
-        error: `HackerRank public badge endpoint returned HTTP ${res.status}; Mentor verification available.`,
+        error: `HackerRank public profile returned HTTP ${profileRes.status}; Mentor verification available.`,
       };
     }
 
-    const json = await res.json();
-    const models: any[] = Array.isArray(json?.models) ? json.models : [];
-    const badges = models.map((m) => ({
-      name: m.badge_name || m.badge_type,
-      level: m.stars ? `${m.stars} Star` : undefined,
-      stars: typeof m.stars === "number" ? m.stars : undefined,
-    }));
-    const problemSolving = models.find((m) =>
-      String(m.badge_name || "").toLowerCase().includes("problem solving")
+    let profileJson: unknown;
+    try {
+      profileJson = await profileRes.json();
+    } catch {
+      return {
+        platform: "HackerRank",
+        status: "Data Unavailable",
+        error: "HackerRank profile response was not valid JSON; Mentor verification available.",
+      };
+    }
+
+    if (!isPlainRecord(profileJson) || !isPlainRecord(profileJson.model)) {
+      return {
+        platform: "HackerRank",
+        status: "Data Unavailable",
+        error: "HackerRank profile payload failed validation; Mentor verification available.",
+      };
+    }
+
+    // 2. Retrieve verified public badge JSON from HackerRank's active badges endpoint
+    const badgesRes = await fetchWithTimeout(
+      `https://www.hackerrank.com/rest/hackers/${encodeURIComponent(validHandle)}/badges`,
+      { headers }
     );
 
-    return {
+    if (badgesRes.status === 429) {
+      return { platform: "HackerRank", status: "Sync Failed", error: "HackerRank rate limit reached." };
+    }
+    if (!badgesRes.ok) {
+      return {
+        platform: "HackerRank",
+        status: "Data Unavailable",
+        error: `HackerRank badge data unavailable (HTTP ${badgesRes.status}); Mentor verification available.`,
+      };
+    }
+
+    let badgesJson: unknown;
+    try {
+      badgesJson = await badgesRes.json();
+    } catch {
+      return {
+        platform: "HackerRank",
+        status: "Data Unavailable",
+        error: "HackerRank badge response was not valid JSON; Mentor verification available.",
+      };
+    }
+
+    const parsedBadges = parseHackerRankBadgesPayload(badgesJson);
+    if (!parsedBadges) {
+      return {
+        platform: "HackerRank",
+        status: "Data Unavailable",
+        error: "HackerRank badge payload failed schema validation; Mentor verification available.",
+      };
+    }
+
+    const result: PlatformFetchResult = {
       platform: "HackerRank",
       status: "Synced",
       hackerrank: {
-        username,
-        profileUrl,
-        totalBadges: badges.length,
-        badges,
-        problemSolvingStars:
-          typeof problemSolving?.stars === "number" ? problemSolving.stars : null,
-        skillBadges: badges.map((b) => b.name),
+        username: validHandle,
+        profileUrl: canonicalUrl,
+        totalBadges: parsedBadges.badges.length,
+        badges: parsedBadges.badges,
+        problemSolvingStars: parsedBadges.problemSolvingStars,
+        skillBadges: parsedBadges.badges.map((b) => b.name),
         challengeHighlights: [],
       },
     };
+    if (useCache) storeHackerRankCache(cacheKey, result, nowMs);
+    return result;
   } catch (err) {
     return {
       platform: "HackerRank",

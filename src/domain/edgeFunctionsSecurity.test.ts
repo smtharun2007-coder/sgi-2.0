@@ -21,10 +21,12 @@ import { handleScheduledCodingProfileSync } from "../../supabase/functions/sched
 import { handleScheduledLeapDeadlineClose } from "../../supabase/functions/scheduled-leap-deadline-close/handler";
 import { handleSendSupportEmail } from "../../supabase/functions/send-support-email/handler";
 import {
+  clearHackerRankPublicCache,
   EXTERNAL_PROVIDER_TIMEOUT_MS,
   fetchGitHubPublic,
   fetchHackerRankPublic,
   fetchLeetCodePublic,
+  HACKERRANK_PUBLIC_CACHE_TTL_MS,
   handleSyncCodingProfiles,
   syncProfileRow,
 } from "../../supabase/functions/sync-coding-profiles/handler";
@@ -3147,5 +3149,199 @@ describe("Supabase Edge Functions Deployment-Readiness Security & Telemetry", ()
     expect(rawHtmlBody).toBe(
       "<p>Hello — your ticket <strong>SUP-2026-1002</strong> was received.</p>"
     );
+  });
+
+  it("Option A HackerRank sync verifies /profile + /rest/hackers/{username}/badges with User-Agent, caches synced snapshots, fails closed on 404/malformed schema, preserves prior snapshots, and keeps LeetCode/GitHub intact", async () => {
+    clearHackerRankPublicCache();
+    const originalFetch = globalThis.fetch;
+    try {
+      // 1. Successful retrieval + short-TTL caching
+      const requestedUrls: Array<{ url: string; userAgent: string | null }> = [];
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(input);
+        const h = new Headers(init?.headers);
+        requestedUrls.push({ url: u, userAgent: h.get("User-Agent") });
+        if (u.endsWith("/rest/contests/master/hackers/aarav_hr/profile")) {
+          return new Response(
+            JSON.stringify({ model: { username: "aarav_hr", country: "India" } }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (u.endsWith("/rest/hackers/aarav_hr/badges")) {
+          return new Response(
+            JSON.stringify({
+              status: true,
+              models: [
+                { badge_name: "Problem Solving", badge_type: "problem_solving", stars: 5, level: 3 },
+                { badge_name: "Python", badge_type: "python", stars: 4 },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const t0 = Date.UTC(2026, 11, 16, 10, 0, 0);
+      const okRes = await fetchHackerRankPublic(
+        "aarav_hr",
+        "https://www.hackerrank.com/profile/aarav_hr",
+        { nowMs: t0 }
+      );
+      expect(okRes.status).toBe("Synced");
+      expect(okRes.hackerrank).toEqual({
+        username: "aarav_hr",
+        profileUrl: "https://www.hackerrank.com/profile/aarav_hr",
+        totalBadges: 2,
+        badges: [
+          { name: "Problem Solving", level: "Level 3", stars: 5 },
+          { name: "Python", level: "4 Star", stars: 4 },
+        ],
+        problemSolvingStars: 5,
+        skillBadges: ["Problem Solving", "Python"],
+        challengeHighlights: [],
+      });
+      expect(requestedUrls).toHaveLength(2);
+      expect(requestedUrls[0].url).toBe(
+        "https://www.hackerrank.com/rest/contests/master/hackers/aarav_hr/profile"
+      );
+      expect(requestedUrls[1].url).toBe(
+        "https://www.hackerrank.com/rest/hackers/aarav_hr/badges"
+      );
+      expect(requestedUrls.every((r) => r.userAgent === "SGI-2.0-CodingSync/1.0")).toBe(true);
+
+      // Cached hit within TTL makes 0 additional HTTP calls
+      const cachedRes = await fetchHackerRankPublic(
+        "aarav_hr",
+        "https://www.hackerrank.com/profile/aarav_hr",
+        { nowMs: t0 + 30_000 }
+      );
+      expect(cachedRes).toEqual(okRes);
+      expect(requestedUrls).toHaveLength(2);
+
+      // After TTL expiry, re-fetches
+      clearHackerRankPublicCache();
+
+      // 2. HTTP 404 on badges endpoint fails closed -> Data Unavailable (no fabricated stats)
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith("/profile")) {
+          return new Response(JSON.stringify({ model: { username: "priya_hr" } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const badge404Res = await fetchHackerRankPublic(
+        "priya_hr",
+        "https://www.hackerrank.com/profile/priya_hr",
+        { nowMs: t0 + HACKERRANK_PUBLIC_CACHE_TTL_MS + 1000 }
+      );
+      expect(badge404Res.status).toBe("Data Unavailable");
+      expect(badge404Res.hackerrank).toBeUndefined();
+      expect(badge404Res.error).toContain("HTTP 404");
+      expect(badge404Res.error).toContain("Mentor verification available");
+
+      // 3. Preserves previous successful snapshot in syncProfileRow when HTTP 404 or malformed schema happens
+      const prevSnap = {
+        username: "priya_hr",
+        profileUrl: "https://www.hackerrank.com/profile/priya_hr",
+        totalBadges: 3,
+        badges: [{ name: "Problem Solving", level: "4 Star", stars: 4 }],
+        problemSolvingStars: 4,
+        skillBadges: ["Problem Solving"],
+        challengeHighlights: [],
+      };
+      const mock = createMockSupabase({
+        coding_profiles: [
+          {
+            id: "cp-hr-prev",
+            student_id: "stu-hr-1",
+            platform: "HackerRank",
+            username: "priya_hr",
+            profile_url: "https://www.hackerrank.com/profile/priya_hr",
+            sync_status: "Synced",
+            snapshot_data: prevSnap,
+            last_successful_sync_at: "2026-12-10T08:00:00Z",
+          },
+        ],
+      });
+      const preserved = await syncProfileRow(
+        mock,
+        mock.db.coding_profiles[0],
+        (_p, u, url) => fetchHackerRankPublic(u, url),
+        Date.UTC(2026, 11, 16, 12, 0, 0)
+      );
+      expect(preserved.succeeded).toBe(false);
+      expect(preserved.row.sync_status).toBe("Data Unavailable");
+      expect(preserved.row.snapshot_data).toEqual(prevSnap);
+      expect(preserved.row.last_successful_sync_at).toBe("2026-12-10T08:00:00Z");
+
+      // 4. Malformed schema on badges (e.g. models contains invalid types / status: false) fails closed
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith("/profile")) {
+          return new Response(JSON.stringify({ model: { username: "mal_hr" } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ status: true, models: [{ bad: 123 }] }), { status: 200 });
+      }) as unknown as typeof fetch;
+
+      const malformedRes = await fetchHackerRankPublic(
+        "mal_hr",
+        "https://www.hackerrank.com/profile/mal_hr"
+      );
+      expect(malformedRes.status).toBe("Data Unavailable");
+      expect(malformedRes.hackerrank).toBeUndefined();
+
+      // 5. Rate-limit HTTP 429 returns Sync Failed
+      globalThis.fetch = vi.fn(async () => new Response("Slow down", { status: 429 })) as unknown as typeof fetch;
+      const rateLimitRes = await fetchHackerRankPublic(
+        "rate_hr",
+        "https://www.hackerrank.com/profile/rate_hr"
+      );
+      expect(rateLimitRes.status).toBe("Sync Failed");
+      expect(rateLimitRes.error).toContain("rate limit");
+
+      // 6. LeetCode & GitHub fetchers continue operating cleanly alongside HackerRank fix
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.includes("leetcode.com/graphql")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                matchedUser: {
+                  username: "lc_ok",
+                  submitStats: {
+                    acSubmissionNum: [
+                      { difficulty: "All", count: 50 },
+                      { difficulty: "Easy", count: 30 },
+                      { difficulty: "Medium", count: 15 },
+                      { difficulty: "Hard", count: 5 },
+                    ],
+                  },
+                  userCalendar: { streak: 7 },
+                },
+                userContestRanking: { rating: 1620 },
+                recentAcSubmissionList: [],
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        if (u.endsWith("/users/gh_ok")) {
+          return new Response(JSON.stringify({ login: "gh_ok", public_repos: 12 }), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }) as unknown as typeof fetch;
+
+      const lcCheck = await fetchLeetCodePublic("lc_ok", "https://leetcode.com/u/lc_ok/");
+      const ghCheck = await fetchGitHubPublic("gh_ok", "https://github.com/gh_ok");
+      expect(lcCheck.status).toBe("Synced");
+      expect(lcCheck.leetcode?.totalSolved).toBe(50);
+      expect(ghCheck.status).toBe("Synced");
+      expect(ghCheck.github?.publicRepoCount).toBe(12);
+    } finally {
+      clearHackerRankPublicCache();
+      globalThis.fetch = originalFetch;
+    }
   });
 });
