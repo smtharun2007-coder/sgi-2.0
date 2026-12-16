@@ -153,6 +153,7 @@ export function AdminSapPage() {
   const [newSemNo, setNewSemNo] = React.useState("1");
   const [newStart, setNewStart] = React.useState("2027-07-01");
   const [newEnd, setNewEnd] = React.useState("2027-12-31");
+  const [newLinkAttendanceWithSgi, setNewLinkAttendanceWithSgi] = React.useState(false);
   const [liveBusy, setLiveBusy] = React.useState(false);
 
   React.useEffect(() => {
@@ -353,6 +354,7 @@ export function AdminSapPage() {
           startDate: newStart,
           endDate: newEnd,
           status: "OPEN",
+          linkAttendanceWithSgi: newLinkAttendanceWithSgi,
         });
         setSelectedSemId(created.id);
         await reloadLiveSap();
@@ -683,6 +685,17 @@ export function AdminSapPage() {
                         />
                       </div>
                     </div>
+                    {isLiveSupabase && (
+                      <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 text-[11px] font-medium text-foreground">
+                        <input
+                          type="checkbox"
+                          checked={newLinkAttendanceWithSgi}
+                          onChange={(e) => setNewLinkAttendanceWithSgi(e.target.checked)}
+                          className="h-3.5 w-3.5 rounded border-border accent-primary"
+                        />
+                        <span>Link Attendance with SGI (Auto H1/H5 % in Calculate SGI)</span>
+                      </label>
+                    )}
                     <Button
                       type="submit"
                       size="sm"

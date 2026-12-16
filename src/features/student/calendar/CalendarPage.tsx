@@ -63,7 +63,11 @@ export function CalendarPage() {
           id: `ann-${ann.id}`,
           date: iso,
           timeLabel: ann.publishAt
-            ? new Date(ann.publishAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            ? new Date(ann.publishAt).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: true,
+              })
             : "Notice",
           title: ann.title,
           category: "Announcement",
@@ -77,7 +81,11 @@ export function CalendarPage() {
           events.push({
             id: `leap-${w.id}`,
             date: new Date(w.closingAt).toISOString().slice(0, 10),
-            timeLabel: new Date(w.closingAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            timeLabel: new Date(w.closingAt).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: true,
+            }),
             title: `${w.title} (Deadline)`,
             category: "LEAP Training",
             locationOrMode: `Batch ${w.batchNo}`,

@@ -164,6 +164,8 @@ export function getSupportRequestsForStudent(rollNumber: string): SupportRequest
   return readLocalRequests().filter((r) => r.rollNumber.trim().toUpperCase() === norm);
 }
 
+export const getSupportRequestsForIdentifier = getSupportRequestsForStudent;
+
 export function resetSupportRequestsForTests(): void {
   memoryRequests = null;
   lastRecoveryRequestMap = {};
@@ -309,6 +311,8 @@ export async function fetchLiveSupportRequestsForStudent(): Promise<SupportReque
     })
   );
 }
+
+export const fetchLiveSupportRequestsForUser = fetchLiveSupportRequestsForStudent;
 
 /**
  * Persists a Contact Support request and triggers server-side Gmail/Resend delivery.

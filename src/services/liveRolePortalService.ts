@@ -1,5 +1,15 @@
 import { getSupabaseClient } from "@/lib/supabase";
+import {
+  buildLiveWorkingCalendarConfig,
+  mapLiveAlterationRow,
+  mapLiveWeeklyTimetableRow,
+} from "@/domain/attendanceRules";
 import { doesLeapSessionMatchProgramme } from "@/domain/leapRules";
+import type {
+  DailyTimetableAlteration,
+  WeeklyTimetableEntry,
+  WorkingCalendarConfig,
+} from "@/types/attendance";
 import {
   SAP_CATEGORIES,
   computeStudentSapSemesterSummary,
@@ -304,8 +314,14 @@ export interface LiveRoleAttendanceBundle {
   subjects: Array<{
     code: string;
     fullName: string;
+    shortName: string;
+    subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
+    credits: number;
+    department: string;
+    facultyName: string;
     batchNo: string;
     semesterNo: number;
+    attendanceOnly: boolean;
   }>;
   sessions: Array<{
     id: string;
@@ -319,6 +335,10 @@ export interface LiveRoleAttendanceBundle {
     subjectCode: string;
     status: string;
     locked: boolean;
+    autoLockAt: string | null;
+    unlockedBy: string | null;
+    unlockedAt: string | null;
+    unlockReason: string | null;
     markedByMentor: string | null;
   }>;
   records: Array<{
@@ -346,6 +366,40 @@ export interface LiveRoleAttendanceBundle {
     reviewedAt: string | null;
     createdAt: string;
   }>;
+  weeklyTimetable: WeeklyTimetableEntry[];
+  alterations: DailyTimetableAlteration[];
+  calendar: WorkingCalendarConfig;
+  corrections: Array<{
+    id: string;
+    sessionId: string;
+    studentId: string;
+    studentRoll: string;
+    studentName: string;
+    batchNo: string;
+    semesterNo: number;
+    sessionDate: string;
+    periodNo: number;
+    subjectCode: string;
+    previousStatus: "PRESENT" | "ABSENT" | "OD";
+    requestedStatus: "PRESENT" | "ABSENT" | "OD";
+    reason: string;
+    requestedByIdentifier: string;
+    status: "PENDING" | "APPROVED" | "REJECTED";
+    adminRemarks: string | null;
+    reviewedByIdentifier: string | null;
+    reviewedAt: string | null;
+    createdAt: string;
+  }>;
+  auditLogs: Array<{
+    id: string;
+    action: string;
+    actorIdentifier: string;
+    actorRole: string;
+    entityType: string;
+    entityId: string;
+    reason: string;
+    createdAt: string;
+  }>;
 }
 
 export async function fetchLiveRoleAttendanceBundle(
@@ -365,7 +419,8 @@ export async function fetchLiveRoleAttendanceBundle(
     studentsQuery = studentsQuery.eq("assigned_mentor_id", uid);
   }
 
-  const [batchRes, semRes, stuRes, subjRes, sessRes, recRes, odRes] = await Promise.all([
+  const [batchRes, semRes, stuRes, subjRes, sessRes, recRes, odRes, ttRes, altRes, calRulesRes, calCfgRes, corrRes, auditRes] =
+    await Promise.all([
     client.from("batches").select("batch_no, department, academic_year_label, semester_no, assigned_mentor_code, status").eq("status", "ACTIVE"),
     client
       .from("semesters")
@@ -373,10 +428,32 @@ export async function fetchLiveRoleAttendanceBundle(
       .order("academic_year_label", { ascending: false })
       .order("semester_no", { ascending: false }),
     studentsQuery,
-    client.from("subjects").select("code, full_name, batch_no, semester_no").eq("is_active", true),
+    client
+      .from("subjects")
+      .select("code, full_name, short_name, subject_type, credits, department, faculty_name, batch_no, semester_no, attendance_only")
+      .eq("is_active", true),
     client.from("attendance_sessions").select("*").order("session_date", { ascending: false }).limit(250),
     client.from("attendance_records").select("id, session_id, student_id, roll_no, mark_status").limit(2000),
     client.from("od_requests").select("*").order("created_at", { ascending: false }).limit(200),
+    client.from("attendance_weekly_timetable").select("*").order("period_no", { ascending: true }).limit(500),
+    client.from("attendance_daily_alterations").select("*").order("effective_date", { ascending: false }).limit(200),
+    client.from("attendance_calendar_rules").select("*").order("rule_date", { ascending: false }).limit(200),
+    client.from("system_settings").select("setting_value").eq("setting_key", "attendance_calendar_config").maybeSingle(),
+    client.from("attendance_correction_requests").select("*").order("created_at", { ascending: false }).limit(200),
+    isAdmin
+      ? client
+          .from("audit_logs")
+          .select("id, action, actor_identifier, actor_role, entity_type, entity_id, reason, created_at")
+          .in("entity_type", [
+            "ATTENDANCE_SESSION",
+            "ATTENDANCE_CORRECTION",
+            "ATTENDANCE_ALTERATION",
+            "ATTENDANCE_TIMETABLE",
+            "ATTENDANCE_CALENDAR",
+          ])
+          .order("created_at", { ascending: false })
+          .limit(150)
+      : Promise.resolve({ data: [], error: null }),
   ]);
 
   if (batchRes.error) throw new Error(batchRes.error.message);
@@ -415,6 +492,7 @@ export async function fetchLiveRoleAttendanceBundle(
       startDate: String(s.start_date ?? ""),
       endDate: String(s.end_date ?? ""),
       status: (s.status as InstitutionalSemesterConfig["status"]) ?? "OPEN",
+      linkAttendanceWithSgi: Boolean(s.link_attendance_with_sgi),
       reopenCount: Number(s.reopen_count ?? 0),
       updatedBy: s.updated_by ? String(s.updated_by) : "admin",
       updatedAt: s.updated_at ? String(s.updated_at) : "",
@@ -423,8 +501,14 @@ export async function fetchLiveRoleAttendanceBundle(
     subjects: ((subjRes.data ?? []) as Array<Record<string, any>>).map((s) => ({
       code: String(s.code),
       fullName: String(s.full_name),
+      shortName: String(s.short_name ?? s.full_name ?? s.code),
+      subjectType: (String(s.subject_type ?? "Theory") as "Theory" | "Lab" | "Integrated" | "Elective"),
+      credits: Number(s.credits ?? 0),
+      department: String(s.department ?? ""),
+      facultyName: String(s.faculty_name ?? ""),
       batchNo: String(s.batch_no),
       semesterNo: Number(s.semester_no),
+      attendanceOnly: Boolean(s.attendance_only),
     })),
     sessions: ((sessRes.data ?? []) as Array<Record<string, any>>).map((s) => ({
       id: String(s.id),
@@ -438,6 +522,10 @@ export async function fetchLiveRoleAttendanceBundle(
       subjectCode: String(s.subject_code),
       status: String(s.status),
       locked: Boolean(s.locked),
+      autoLockAt: s.auto_lock_at ? String(s.auto_lock_at) : null,
+      unlockedBy: s.unlocked_by ? String(s.unlocked_by) : null,
+      unlockedAt: s.unlocked_at ? String(s.unlocked_at) : null,
+      unlockReason: s.unlock_reason ? String(s.unlock_reason) : null,
       markedByMentor: s.marked_by_mentor ? String(s.marked_by_mentor) : null,
     })),
     records: ((recRes.data ?? []) as Array<Record<string, any>>).map((r) => ({
@@ -465,6 +553,51 @@ export async function fetchLiveRoleAttendanceBundle(
       reviewedAt: o.reviewed_at ? String(o.reviewed_at) : null,
       createdAt: String(o.created_at),
     })),
+    weeklyTimetable: (
+      ttRes.error ? [] : ((ttRes.data ?? []) as Array<Record<string, any>>)
+    ).map(mapLiveWeeklyTimetableRow),
+    alterations: (
+      altRes.error ? [] : ((altRes.data ?? []) as Array<Record<string, any>>)
+    ).map(mapLiveAlterationRow),
+    calendar: buildLiveWorkingCalendarConfig(
+      calRulesRes.error ? [] : ((calRulesRes.data ?? []) as Array<Record<string, any>>),
+      calCfgRes.error ? null : ((calCfgRes.data?.setting_value as Record<string, any> | null) ?? null)
+    ),
+    corrections: (
+      corrRes.error ? [] : ((corrRes.data ?? []) as Array<Record<string, any>>)
+    ).map((c) => ({
+      id: String(c.id),
+      sessionId: String(c.session_id),
+      studentId: String(c.student_id),
+      studentRoll: String(c.student_roll),
+      studentName: String(c.student_name),
+      batchNo: String(c.batch_no),
+      semesterNo: Number(c.semester_no ?? 1),
+      sessionDate: String(c.session_date),
+      periodNo: Number(c.period_no ?? 1),
+      subjectCode: String(c.subject_code),
+      previousStatus: c.previous_status as "PRESENT" | "ABSENT" | "OD",
+      requestedStatus: c.requested_status as "PRESENT" | "ABSENT" | "OD",
+      reason: String(c.reason ?? ""),
+      requestedByIdentifier: String(c.requested_by_identifier ?? ""),
+      status: (c.status ?? "PENDING") as "PENDING" | "APPROVED" | "REJECTED",
+      adminRemarks: c.admin_remarks ? String(c.admin_remarks) : null,
+      reviewedByIdentifier: c.reviewed_by_identifier ? String(c.reviewed_by_identifier) : null,
+      reviewedAt: c.reviewed_at ? String(c.reviewed_at) : null,
+      createdAt: String(c.created_at ?? ""),
+    })),
+    auditLogs: (
+      auditRes.error ? [] : ((auditRes.data ?? []) as Array<Record<string, any>>)
+    ).map((a) => ({
+      id: String(a.id),
+      action: String(a.action ?? ""),
+      actorIdentifier: String(a.actor_identifier ?? ""),
+      actorRole: String(a.actor_role ?? ""),
+      entityType: String(a.entity_type ?? ""),
+      entityId: String(a.entity_id ?? ""),
+      reason: String(a.reason ?? ""),
+      createdAt: String(a.created_at ?? ""),
+    })),
   };
 }
 
@@ -479,9 +612,14 @@ export async function markLiveAttendanceSessionRpc(params: {
   subjectCode: string;
   entries: Array<{ student_id: string; mark_status: "PRESENT" | "ABSENT" | "OD" }>;
   lockSession?: boolean;
-}): Promise<void> {
+}): Promise<{
+  sessionId: string;
+  markedCount: number;
+  locked: boolean;
+  autoLockAt: string | null;
+}> {
   const client = requireLiveClient();
-  const { error } = await client.rpc("mentor_mark_attendance_session", {
+  const { data, error } = await client.rpc("mentor_mark_attendance_session", {
     p_batch_no: params.batchNo,
     p_department: params.department,
     p_academic_year: params.academicYear,
@@ -494,6 +632,45 @@ export async function markLiveAttendanceSessionRpc(params: {
     p_lock_session: Boolean(params.lockSession),
   });
   if (error) throw new Error(error.message);
+  const raw = (data ?? {}) as Record<string, any>;
+  return {
+    sessionId: String(raw.session_id ?? ""),
+    markedCount: Number(raw.marked_count ?? params.entries.length),
+    locked: Boolean(raw.locked ?? params.lockSession),
+    autoLockAt: raw.auto_lock_at ? String(raw.auto_lock_at) : null,
+  };
+}
+
+export async function adminSetLiveAttendanceSessionLockRpc(params: {
+  sessionId: string;
+  locked: boolean;
+  reason: string;
+}): Promise<{
+  id: string;
+  locked: boolean;
+  autoLockAt: string | null;
+  unlockedBy: string | null;
+  unlockedAt: string | null;
+}> {
+  const client = requireLiveClient();
+  const cleanReason = params.reason.trim();
+  if (cleanReason.length < 5) {
+    throw new Error("Provide a mandatory governance reason (at least 5 characters).");
+  }
+  const { data, error } = await client.rpc("admin_set_attendance_session_lock", {
+    p_session_id: params.sessionId,
+    p_locked: params.locked,
+    p_reason: cleanReason,
+  });
+  if (error) throw new Error(error.message);
+  const raw = (data ?? {}) as Record<string, any>;
+  return {
+    id: String(raw.id ?? params.sessionId),
+    locked: Boolean(raw.locked),
+    autoLockAt: raw.auto_lock_at ? String(raw.auto_lock_at) : null,
+    unlockedBy: raw.unlocked_by ? String(raw.unlocked_by) : null,
+    unlockedAt: raw.unlocked_at ? String(raw.unlocked_at) : null,
+  };
 }
 
 export async function decideLiveOdRequest(params: {
@@ -513,6 +690,207 @@ export async function decideLiveOdRequest(params: {
     })
     .eq("id", params.odId);
   if (error) throw new Error(error.message);
+}
+
+export async function upsertLiveWeeklyTimetableSlotRpc(params: {
+  batchNo: string;
+  department: string;
+  academicYear: string;
+  semesterNo: number;
+  dayOfWeek: "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat";
+  periodNo: number;
+  startTime: string;
+  endTime: string;
+  subjectCode: string;
+  subjectName: string;
+  facultyName?: string;
+  room?: string;
+}): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("upsert_live_weekly_timetable_slot", {
+    p_batch_no: params.batchNo,
+    p_department: params.department,
+    p_academic_year: params.academicYear,
+    p_semester_no: params.semesterNo,
+    p_day_of_week: params.dayOfWeek,
+    p_period_no: params.periodNo,
+    p_start_time: params.startTime,
+    p_end_time: params.endTime,
+    p_subject_code: params.subjectCode,
+    p_subject_name: params.subjectName,
+    p_faculty_name: params.facultyName ?? "",
+    p_room: params.room ?? "",
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteLiveWeeklyTimetableSlotRpc(slotId: string): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("delete_live_weekly_timetable_slot", {
+    p_slot_id: slotId,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function publishLiveAttendanceAlterationRpc(params: {
+  batchNo: string;
+  academicYear: string;
+  semesterNo: number;
+  effectiveDate: string;
+  alterationType:
+    | "PERIOD_CANCELLED"
+    | "SUBJECT_REPLACEMENT"
+    | "FACULTY_SUBSTITUTION"
+    | "PERIOD_EXCHANGE"
+    | "TIMING_ALTERATION"
+    | "COLLEGE_EVENT"
+    | "FULL_DAY_CANCELLED"
+    | "EXTRA_CLASS";
+  periodCode: string;
+  reason: string;
+  exchangeWithPeriodCode?: string;
+  revisedSubjectCode?: string;
+  revisedSubjectName?: string;
+  revisedFacultyName?: string;
+  revisedStartTime?: string;
+  revisedEndTime?: string;
+  eventTitle?: string;
+}): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("publish_live_attendance_alteration", {
+    p_batch_no: params.batchNo,
+    p_academic_year: params.academicYear,
+    p_semester_no: params.semesterNo,
+    p_effective_date: params.effectiveDate,
+    p_alteration_type: params.alterationType,
+    p_period_code: params.periodCode,
+    p_reason: params.reason.trim(),
+    p_exchange_with_period_code: params.exchangeWithPeriodCode ?? null,
+    p_revised_subject_code: params.revisedSubjectCode ?? null,
+    p_revised_subject_name: params.revisedSubjectName ?? null,
+    p_revised_faculty_name: params.revisedFacultyName ?? null,
+    p_revised_start_time: params.revisedStartTime ?? null,
+    p_revised_end_time: params.revisedEndTime ?? null,
+    p_event_title: params.eventTitle ?? null,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteLiveAttendanceAlterationRpc(alterationId: string): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("delete_live_attendance_alteration", {
+    p_alteration_id: alterationId,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function adminUpsertLiveCalendarRuleRpc(params: {
+  ruleKind: "HOLIDAY" | "SPECIAL_WORKING";
+  ruleDate: string;
+  nameReason: string;
+  holidayType?: "PLANNED_HOLIDAY" | "SPECIAL_HOLIDAY";
+  templateDay?: "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat";
+  batchNo?: string | null;
+}): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("admin_upsert_attendance_calendar_rule", {
+    p_rule_kind: params.ruleKind,
+    p_rule_date: params.ruleDate,
+    p_name_reason: params.nameReason.trim(),
+    p_holiday_type: params.holidayType ?? "PLANNED_HOLIDAY",
+    p_template_day: params.templateDay ?? null,
+    p_batch_no: params.batchNo ?? null,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function adminDeleteLiveCalendarRuleRpc(ruleId: string): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("admin_delete_attendance_calendar_rule", {
+    p_rule_id: ruleId,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function adminUpsertLiveCalendarSettingsRpc(params: {
+  sundayHoliday: boolean;
+  saturdayMode: "HOLIDAY" | "WORKING";
+  reason: string;
+}): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("admin_upsert_attendance_calendar_settings", {
+    p_sunday_holiday: params.sundayHoliday,
+    p_saturday_mode: params.saturdayMode,
+    p_reason: params.reason.trim(),
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function submitLiveAttendanceCorrectionRpc(params: {
+  sessionId: string;
+  studentId: string;
+  requestedStatus: "PRESENT" | "ABSENT" | "OD";
+  reason: string;
+}): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("mentor_submit_attendance_correction_request", {
+    p_session_id: params.sessionId,
+    p_student_id: params.studentId,
+    p_requested_status: params.requestedStatus,
+    p_reason: params.reason.trim(),
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function decideLiveAttendanceCorrectionRpc(params: {
+  correctionId: string;
+  decision: "APPROVED" | "REJECTED";
+  remarks: string;
+}): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("admin_decide_attendance_correction", {
+    p_correction_id: params.correctionId,
+    p_decision: params.decision,
+    p_remarks: params.remarks.trim(),
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function createLiveAttendanceOnlySubjectRpc(params: {
+  code: string;
+  fullName: string;
+  shortName?: string;
+  subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
+  credits: number;
+  semesterNo: number;
+  department: string;
+  batchNo: string;
+  facultyName?: string;
+}): Promise<{
+  code: string;
+  fullName: string;
+}> {
+  const client = requireLiveClient();
+  const { data, error } = await client.rpc(
+    "mentor_or_admin_create_attendance_only_subject",
+    {
+      p_code: params.code.trim().toUpperCase(),
+      p_full_name: params.fullName.trim(),
+      p_short_name: (params.shortName ?? "").trim(),
+      p_subject_type: params.subjectType,
+      p_credits: params.credits,
+      p_semester_no: params.semesterNo,
+      p_department: params.department.trim().toUpperCase(),
+      p_batch_no: params.batchNo.trim().toUpperCase(),
+      p_faculty_name: (params.facultyName ?? "").trim(),
+    }
+  );
+  if (error) throw new Error(error.message);
+  const raw = (data ?? {}) as Record<string, any>;
+  return {
+    code: String(raw.code ?? params.code.trim().toUpperCase()),
+    fullName: String(raw.full_name ?? params.fullName.trim()),
+  };
 }
 
 export async function fetchLiveRoleCodingBundle(session: MockUserSession): Promise<{

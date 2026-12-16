@@ -364,6 +364,7 @@ function mapSemesterRow(row: Record<string, any>): InstitutionalSemesterConfig {
     startDate: String(row.start_date),
     endDate: String(row.end_date),
     status: row.status as InstitutionalSemesterConfig["status"],
+    linkAttendanceWithSgi: Boolean(row.link_attendance_with_sgi),
     reopenCount: Number(row.reopen_count ?? 0),
     updatedBy: String(row.updated_by ?? "System"),
     updatedAt: String(row.updated_at ?? new Date().toISOString()),
@@ -1227,6 +1228,7 @@ export async function createSemesterInDb(
     startDate?: string;
     endDate?: string;
     status: InstitutionalSemesterConfig["status"];
+    linkAttendanceWithSgi?: boolean;
   },
   clientOverride?: SupabaseClient | null
 ): Promise<InstitutionalSemesterConfig> {
@@ -1294,6 +1296,7 @@ export async function createSemesterInDb(
       start_date: resolvedStartDate,
       end_date: resolvedEndDate,
       status: input.status,
+      link_attendance_with_sgi: Boolean(input.linkAttendanceWithSgi),
       reopen_count: 0,
       updated_by: adminIdentifier,
     })
@@ -1314,6 +1317,7 @@ export async function createSemesterInDb(
       start_date: resolvedStartDate,
       end_date: resolvedEndDate,
       status: input.status,
+      link_attendance_with_sgi: Boolean(input.linkAttendanceWithSgi),
     },
     reason: "Provisioned institutional semester",
   });
@@ -1356,6 +1360,43 @@ export async function updateSemesterStatusInDb(
     entityId: `${semester.batchNo}-SEM${semester.semesterNo}`,
     previousValue: { status: semester.status, reopen_count: semester.reopenCount },
     updatedValue: { status: nextStatus, reopen_count: nextReopenCount },
+    reason: reason.trim(),
+  });
+
+  return mapSemesterRow(updated as Record<string, any>);
+}
+
+export async function updateSemesterAttendanceLinkInDb(
+  semester: InstitutionalSemesterConfig,
+  linkAttendanceWithSgi: boolean,
+  reason: string,
+  clientOverride?: SupabaseClient | null
+): Promise<InstitutionalSemesterConfig> {
+  if (!reason.trim()) {
+    throw new Error("Provide a mandatory audit reason to update SGI attendance linking.");
+  }
+  const { client, adminIdentifier } = await requireAuthenticatedAdminClient(clientOverride);
+  const { data: updated, error } = await client
+    .from("semesters")
+    .update({
+      link_attendance_with_sgi: linkAttendanceWithSgi,
+      updated_by: adminIdentifier,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", semester.id)
+    .select()
+    .single();
+
+  if (error || !updated) {
+    throw new Error(error?.message ?? "Failed to update semester attendance-SGI link.");
+  }
+
+  await requireAdminAuditLog(client, {
+    action: "SEMESTER_ATTENDANCE_LINK_UPDATED",
+    entityType: "SEMESTER",
+    entityId: `${semester.batchNo}-SEM${semester.semesterNo}`,
+    previousValue: { link_attendance_with_sgi: Boolean(semester.linkAttendanceWithSgi) },
+    updatedValue: { link_attendance_with_sgi: linkAttendanceWithSgi },
     reason: reason.trim(),
   });
 

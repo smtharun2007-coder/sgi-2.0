@@ -213,4 +213,54 @@ describe("emailServiceRules", () => {
     expect(retried.emailDeliveryStatus).toBe("DELIVERED");
     expect(getSupportRequestsForStudent("22CS001")).toHaveLength(0);
   });
+
+  it("supports Mentor identity validation and live Edge submission", async () => {
+    mockGetSession.mockResolvedValue({
+      data: { session: { user: { id: "mentor-uid-1" }, access_token: "tok-mtr" } },
+    });
+    mockFunctionsInvoke.mockResolvedValueOnce({
+      data: {
+        request: {
+          id: "sup-mtr-1",
+          request_code: "SUP-2026-2001",
+          student_name: "Dr. Meenakshi",
+          roll_number: "MTR-CSE-014",
+          email: "meenakshi@kongu.edu",
+          category: "LEAP",
+          subject: "Batch schedule update",
+          message: "Please update batch schedule dates for LEAP session.",
+          status: "Submitted",
+          email_delivery_status: "DELIVERED",
+          created_at: "2026-12-10T09:00:00Z",
+          updated_at: "2026-12-10T09:00:00Z",
+        },
+        emailDelivered: true,
+        emailError: null,
+      },
+      error: null,
+    });
+
+    const submitted = await submitSupportRequest({
+      studentName: "Dr. Meenakshi",
+      rollNumber: "mtr-cse-014",
+      email: "meenakshi@kongu.edu",
+      category: "LEAP",
+      subject: "Batch schedule update",
+      message: "Please update batch schedule dates for LEAP session.",
+    });
+
+    expect(submitted.requestCode).toBe("SUP-2026-2001");
+    expect(submitted.rollNumber).toBe("MTR-CSE-014");
+    expect(submitted.emailDeliveryStatus).toBe("DELIVERED");
+    expect(mockFunctionsInvoke).toHaveBeenCalledWith("send-support-email", {
+      body: {
+        action: "SUBMIT",
+        category: "LEAP",
+        subject: "Batch schedule update",
+        message: "Please update batch schedule dates for LEAP session.",
+        attachmentPath: null,
+        attachmentName: null,
+      },
+    });
+  });
 });

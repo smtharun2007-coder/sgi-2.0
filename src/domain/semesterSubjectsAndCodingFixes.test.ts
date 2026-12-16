@@ -191,6 +191,16 @@ describe("Migration 0023 & Live Registration / Approval Withdrawal / Coding Prof
                   department: "CSE",
                   batch_no: "ALL",
                 },
+                {
+                  code: "ATT301",
+                  full_name: "Placement Training",
+                  short_name: "PLACE",
+                  subject_type: "Theory",
+                  credits: 0,
+                  department: "CSE",
+                  batch_no: "2025-2029",
+                  attendance_only: true,
+                },
               ]
             : [];
         const b: any = {
@@ -232,6 +242,7 @@ describe("Migration 0023 & Live Registration / Approval Withdrawal / Coding Prof
       semesterNo: 5,
     });
     expect(catalog).toHaveLength(2);
+    expect(catalog.some((c) => c.code === "ATT301")).toBe(false);
     expect(catalog.find((c) => c.code === "CS3501")?.fullName).toBe(
       "Compiler Design Batch Specific"
     );

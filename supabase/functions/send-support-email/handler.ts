@@ -369,9 +369,9 @@ export async function handleSendSupportEmail(
       activeRetryClaimToken = String(claimData.claim_token || "");
       requestRow = mapSafeSupportRequestRow(claimData.request ?? existing);
     } else if (action === "SUBMIT") {
-      if (profile.role !== "student") {
+      if (profile.role !== "student" && profile.role !== "mentor") {
         return reply(
-          { error: "Forbidden: Only active students may submit support requests." },
+          { error: "Forbidden: Only active students and mentors may submit support requests." },
           403
         );
       }
@@ -402,7 +402,7 @@ export async function handleSendSupportEmail(
 
       if (attachmentPath && !isValidSupportAttachmentPath(attachmentPath, profile.id)) {
         return reply(
-          { error: "Attachment path must belong to the authenticated student's private folder without traversal or /academics/ prefix." },
+          { error: "Attachment path must belong to the authenticated user's private folder without traversal or /academics/ prefix." },
           400
         );
       }
@@ -412,7 +412,7 @@ export async function handleSendSupportEmail(
         {
           p_user_id: profile.id,
           p_student_name: profile.name,
-          p_roll_number: profile.roll_no || profile.identifier,
+          p_roll_number: profile.roll_no || profile.mentor_code || profile.identifier,
           p_email: profile.email,
           p_category: category,
           p_subject: subject,
@@ -568,7 +568,7 @@ export async function handleSendSupportEmail(
             subject: `[SGI Support ${requestRow.request_code}] (${requestRow.category}) ${requestRow.subject}`,
             html: buildSupportHtml(
               `New Support Request · ${requestRow.request_code}`,
-              `<p><strong>Student:</strong> ${escapeHtml(requestRow.student_name)} (${escapeHtml(requestRow.roll_number)})</p>
+              `<p><strong>Requester:</strong> ${escapeHtml(requestRow.student_name)} (${escapeHtml(requestRow.roll_number)})</p>
          <p><strong>Email:</strong> ${escapeHtml(requestRow.email)}</p>
          <p><strong>Category:</strong> ${escapeHtml(requestRow.category)}</p>
          <p><strong>Subject:</strong> ${escapeHtml(requestRow.subject)}</p>

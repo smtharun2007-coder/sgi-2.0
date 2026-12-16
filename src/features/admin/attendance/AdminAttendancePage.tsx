@@ -47,6 +47,11 @@ import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import { updateSemesterStatusInDb } from "@/services/adminSupabaseService";
 import {
+  adminDeleteLiveCalendarRuleRpc,
+  adminSetLiveAttendanceSessionLockRpc,
+  adminUpsertLiveCalendarRuleRpc,
+  adminUpsertLiveCalendarSettingsRpc,
+  decideLiveAttendanceCorrectionRpc,
   decideLiveOdRequest,
   fetchLiveRoleAttendanceBundle,
 } from "@/services/liveRolePortalService";
@@ -71,6 +76,7 @@ import {
   OD_ACTIVITY_CATEGORIES,
   OD_ACTIVITY_LEVELS,
   computeBatchHalfDayReport,
+  resolveEffectiveAttendanceSessionLock,
 } from "@/domain/attendanceRules";
 import { KpiCard } from "@/features/student/dashboard/components/KpiCard";
 import {
@@ -138,6 +144,27 @@ export function AdminAttendancePage() {
     nextStatus: InstitutionalSemesterConfig["status"];
   } | null>(null);
   const [liveSemReason, setLiveSemReason] = React.useState("");
+  const [liveLockModal, setLiveLockModal] = React.useState<{
+    sessionId: string;
+    batchNo: string;
+    semesterNo: number;
+    sessionDate: string;
+    periodNo: number;
+    subjectCode: string;
+    nextLocked: boolean;
+  } | null>(null);
+  const [liveLockReason, setLiveLockReason] = React.useState("");
+  const [liveOdStatusFilter, setLiveOdStatusFilter] = React.useState<
+    "ALL" | "PENDING" | "APPROVED" | "REJECTED"
+  >("ALL");
+  const [liveCalBatch, setLiveCalBatch] = React.useState("ALL");
+  const [liveSatMode, setLiveSatMode] = React.useState<"HOLIDAY" | "WORKING">("WORKING");
+  const [liveSettingsReason, setLiveSettingsReason] = React.useState("");
+  const [liveCorrDecisionTarget, setLiveCorrDecisionTarget] = React.useState<{
+    id: string;
+    decision: "APPROVED" | "REJECTED";
+  } | null>(null);
+  const [liveCorrRemarks, setLiveCorrRemarks] = React.useState("");
 
   // Session Lock / Reopen modal
   const [sessionLockTarget, setSessionLockTarget] = React.useState<{
@@ -469,11 +496,177 @@ export function AdminAttendancePage() {
     }
 
     const liveSessions = liveBundle?.sessions ?? [];
+    const liveRecords = liveBundle?.records ?? [];
     const liveBatches = liveBundle?.batches ?? [];
     const liveSemesters = liveBundle?.semesters ?? [];
     const liveOds = liveBundle?.odRequests ?? [];
     const liveStudents = liveBundle?.students ?? [];
+    const liveCalendar = liveBundle?.calendar ?? {
+      sundayHoliday: true,
+      saturdayMode: "HOLIDAY" as const,
+      holidays: [],
+      specialWorkingDays: [],
+    };
+    const liveCorrections = liveBundle?.corrections ?? [];
+    const liveAuditLogs = liveBundle?.auditLogs ?? [];
     const pendingOds = liveOds.filter((o) => o.status === "PENDING");
+    const pendingCorrections = liveCorrections.filter((c) => c.status === "PENDING");
+
+    const liveDepts = Array.from(new Set(liveBatches.map((b) => b.department).filter(Boolean)));
+    const liveSubjectCodes = Array.from(new Set(liveSessions.map((s) => s.subjectCode).filter(Boolean)));
+    const filteredLiveSessions = liveSessions.filter((s) => {
+      if (deptFilter !== "All" && s.department !== deptFilter) return false;
+      if (batchFilter !== "All" && s.batchNo !== batchFilter) return false;
+      if (subjectFilter !== "All" && s.subjectCode !== subjectFilter) return false;
+      const lockState = resolveEffectiveAttendanceSessionLock(s);
+      if (statusFilter === "LOCKED" && !lockState.effectiveLocked) return false;
+      if (statusFilter === "UNLOCKED" && lockState.effectiveLocked) return false;
+      if (dateFrom && s.sessionDate < dateFrom) return false;
+      if (dateTo && s.sessionDate > dateTo) return false;
+      return true;
+    });
+    const livePageSize = 15;
+    const pagedLiveSessions = filteredLiveSessions.slice(
+      (sessionsPage - 1) * livePageSize,
+      sessionsPage * livePageSize
+    );
+    const pagedLiveAudits = liveAuditLogs.slice(
+      (auditPage - 1) * livePageSize,
+      auditPage * livePageSize
+    );
+
+    const liveBatchAnalytics = liveBatches.map((b) => {
+      const bStudents = liveStudents.filter((st) => st.batchNo === b.batchNo);
+      const bSessions = liveSessions.filter(
+        (se) => se.batchNo === b.batchNo && se.status === "CONDUCTED"
+      );
+      const bSessionIds = new Set(bSessions.map((se) => se.id));
+      const bRecords = liveRecords.filter((r) => bSessionIds.has(r.sessionId));
+      const totalMarks = bRecords.length;
+      const presentOrOd = bRecords.filter(
+        (r) => r.markStatus === "PRESENT" || r.markStatus === "OD"
+      ).length;
+      const lockedCount = bSessions.filter(
+        (se) => resolveEffectiveAttendanceSessionLock(se).effectiveLocked
+      ).length;
+      const avgPct = totalMarks > 0 ? Math.round((presentOrOd / totalMarks) * 1000) / 10 : 0;
+      const lockPct =
+        bSessions.length > 0 ? Math.round((lockedCount / bSessions.length) * 100) : 0;
+      return {
+        batchNo: b.batchNo,
+        department: b.department,
+        mentorCode: b.assignedMentorCode,
+        studentsCount: bStudents.length,
+        sessionsCount: bSessions.length,
+        lockedCount,
+        lockPct,
+        avgPct,
+      };
+    });
+
+    const filteredLiveOds =
+      liveOdStatusFilter === "ALL"
+        ? liveOds
+        : liveOds.filter((o) => o.status === liveOdStatusFilter);
+
+    const exportLiveCsvReport = () => {
+      const header =
+        "Batch,Department,Mentor,Students,ConductedSessions,LockedSessions,LockPct,AvgAttendancePct";
+      const rows = liveBatchAnalytics.map(
+        (r) =>
+          `${r.batchNo},${r.department},${r.mentorCode},${r.studentsCount},${r.sessionsCount},${r.lockedCount},${r.lockPct}%,${r.avgPct}%`
+      );
+      const csv = [header, ...rows].join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "sgi-live-attendance-report.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      showToast("Exported live attendance CSV report.");
+    };
+
+    const handleLiveAddCalendarRule = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setLiveBusy(true);
+      try {
+        await adminUpsertLiveCalendarRuleRpc({
+          ruleKind: calKind,
+          ruleDate: calDate,
+          nameReason: calTitle,
+          holidayType: calKind === "HOLIDAY" ? "PLANNED_HOLIDAY" : undefined,
+          templateDay: calKind === "SPECIAL_WORKING" ? calTemplateDay : undefined,
+          batchNo: liveCalBatch === "ALL" ? null : liveCalBatch,
+        });
+        setCalTitle("");
+        await reloadLive();
+        showToast("Calendar rule saved and audited in Supabase.");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to save calendar rule.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveDeleteCalendarRule = async (ruleId: string) => {
+      setLiveBusy(true);
+      try {
+        await adminDeleteLiveCalendarRuleRpc(ruleId);
+        await reloadLive();
+        showToast("Calendar rule deleted and audited.");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to remove calendar rule.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveSaveCalendarSettings = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setLiveBusy(true);
+      try {
+        await adminUpsertLiveCalendarSettingsRpc({
+          sundayHoliday: liveCalendar.sundayHoliday,
+          saturdayMode: liveSatMode,
+          reason: liveSettingsReason || `Updated Saturday mode to ${liveSatMode}`,
+        });
+        setLiveSettingsReason("");
+        await reloadLive();
+        showToast("Updated Saturday working configuration in Supabase.");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to update calendar settings.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveCorrectionConfirm = async () => {
+      if (!liveCorrDecisionTarget) return;
+      if (liveCorrRemarks.trim().length < 5) {
+        showToast("Provide mandatory Admin remarks (min 5 characters).", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        await decideLiveAttendanceCorrectionRpc({
+          correctionId: liveCorrDecisionTarget.id,
+          decision: liveCorrDecisionTarget.decision,
+          remarks: liveCorrRemarks.trim(),
+        });
+        const decision = liveCorrDecisionTarget.decision;
+        setLiveCorrDecisionTarget(null);
+        setLiveCorrRemarks("");
+        await reloadLive();
+        showToast(`Correction request ${decision.toLowerCase()} and audited in Supabase.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to decide correction.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
 
     const handleLiveSemStatusConfirm = async () => {
       if (!liveSemModal) return;
@@ -494,6 +687,35 @@ export function AdminAttendancePage() {
         showToast(`Semester ${updated.semesterNo} (${updated.batchNo}) marked ${updated.status} manually.`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to update semester status.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveSessionLockConfirm = async () => {
+      if (!liveLockModal) return;
+      if (liveLockReason.trim().length < 5) {
+        showToast("Provide an audit reason (minimum 5 characters) to lock or unlock this session.", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        const updated = await adminSetLiveAttendanceSessionLockRpc({
+          sessionId: liveLockModal.sessionId,
+          locked: liveLockModal.nextLocked,
+          reason: liveLockReason.trim(),
+        });
+        const target = liveLockModal;
+        setLiveLockModal(null);
+        setLiveLockReason("");
+        await reloadLive();
+        showToast(
+          updated.locked
+            ? `Session ${target.batchNo} ${target.sessionDate} P${target.periodNo} locked immediately by Admin.`
+            : `Session ${target.batchNo} ${target.sessionDate} P${target.periodNo} unlocked by Admin (14-hour editing window opened).`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to update session lock state.", "err");
       } finally {
         setLiveBusy(false);
       }
@@ -560,21 +782,199 @@ export function AdminAttendancePage() {
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Institutional Students" value={`${liveStudents.length}`} subtext="Active profiles" icon={CalendarDays} />
             <KpiCard label="Active Batches" value={`${liveBatches.length}`} subtext="Configured cohorts" icon={ClipboardCheck} />
-            <KpiCard label="Attendance Sessions" value={`${liveSessions.length}`} subtext={`${liveSessions.filter((s) => s.locked).length} locked`} icon={Lock} />
+            <KpiCard
+              label="Attendance Sessions"
+              value={`${liveSessions.length}`}
+              subtext={`${liveSessions.filter((s) => resolveEffectiveAttendanceSessionLock(s).effectiveLocked).length} locked`}
+              icon={Lock}
+            />
             <KpiCard label="Pending OD Requests" value={`${pendingOds.length}`} subtext={`${liveOds.length} total OD requests`} badgeTone={pendingOds.length > 0 ? "warning" : "positive"} icon={CheckCircle2} />
           </section>
 
-          <Tabs defaultValue="sessions">
+          <Card>
+            <CardContent className="grid grid-cols-1 gap-2.5 p-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+              <select
+                value={deptFilter}
+                onChange={(e) => {
+                  setDeptFilter(e.target.value);
+                  setSessionsPage(1);
+                }}
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+              >
+                <option value="All">All Departments</option>
+                {liveDepts.map((d) => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+              <select
+                value={batchFilter}
+                onChange={(e) => {
+                  setBatchFilter(e.target.value);
+                  setSessionsPage(1);
+                }}
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+              >
+                <option value="All">All Batches</option>
+                {liveBatches.map((b) => (
+                  <option key={b.batchNo} value={b.batchNo}>{b.batchNo}</option>
+                ))}
+              </select>
+              <select
+                value={subjectFilter}
+                onChange={(e) => {
+                  setSubjectFilter(e.target.value);
+                  setSessionsPage(1);
+                }}
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs font-mono"
+              >
+                <option value="All">All Subjects</option>
+                {liveSubjectCodes.map((sc) => (
+                  <option key={sc} value={sc}>{sc}</option>
+                ))}
+              </select>
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setSessionsPage(1);
+                }}
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+              >
+                <option value="All">All Lock States</option>
+                <option value="LOCKED">Locked (Immediate / 14h)</option>
+                <option value="UNLOCKED">Unlocked (&lt;14h)</option>
+              </select>
+              <Input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  setSessionsPage(1);
+                }}
+                className="h-8 text-xs"
+                title="From Date"
+              />
+              <div className="flex gap-1.5">
+                <Input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => {
+                    setDateTo(e.target.value);
+                    setSessionsPage(1);
+                  }}
+                  className="h-8 flex-1 text-xs"
+                  title="To Date"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 px-2 text-[11px]"
+                  onClick={() => {
+                    setDeptFilter("All");
+                    setBatchFilter("All");
+                    setSubjectFilter("All");
+                    setStatusFilter("All");
+                    setDateFrom("");
+                    setDateTo("");
+                    setSessionsPage(1);
+                  }}
+                >
+                  Reset
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Tabs defaultValue="analytics">
             <TabsList className="flex-wrap">
-              <TabsTrigger value="sessions">Marked Sessions ({liveSessions.length})</TabsTrigger>
+              <TabsTrigger value="analytics">Overview &amp; Reports</TabsTrigger>
+              <TabsTrigger value="sessions">Marked Sessions ({filteredLiveSessions.length})</TabsTrigger>
               <TabsTrigger value="od">OD Queue ({pendingOds.length} pending)</TabsTrigger>
               <TabsTrigger value="semesters">Semesters &amp; Manual Close ({liveSemesters.length})</TabsTrigger>
+              <TabsTrigger value="corrections">Corrections &amp; Audit ({pendingCorrections.length} pending)</TabsTrigger>
+              <TabsTrigger value="calendar">Holidays &amp; Calendar</TabsTrigger>
               <TabsTrigger value="batches">Configured Batches ({liveBatches.length})</TabsTrigger>
             </TabsList>
 
+            <TabsContent value="analytics" className="mt-4 space-y-6">
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between pb-2">
+                  <CardTitle className="text-base">
+                    Batch Attendance Standing &amp; CSV Report
+                  </CardTitle>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 gap-1.5 text-xs"
+                    onClick={exportLiveCsvReport}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export CSV Report
+                  </Button>
+                </CardHeader>
+                <CardContent className="space-y-5">
+                  {liveBatchAnalytics.length === 0 ? (
+                    <EmptyState
+                      title="No active batches configured"
+                      description="Create batches and record attendance sessions to view live institutional charts."
+                    />
+                  ) : (
+                    <>
+                      <div className="h-64 w-full min-w-0">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={liveBatchAnalytics} margin={{ top: 10, right: 20, left: -10, bottom: 0 }}>
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
+                            <XAxis dataKey="batchNo" tick={{ fontSize: 12 }} />
+                            <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
+                            <Tooltip />
+                            <Bar dataKey="avgPct" name="Avg Attendance %" fill="var(--chart-1)" radius={[6, 6, 0, 0]} barSize={36} />
+                            <Bar dataKey="lockPct" name="Locked Sessions %" fill="var(--primary)" radius={[6, 6, 0, 0]} barSize={36} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Batch</TableHead>
+                            <TableHead>Dept</TableHead>
+                            <TableHead>Mentor</TableHead>
+                            <TableHead className="text-center">Students</TableHead>
+                            <TableHead className="text-center">Conducted / Locked</TableHead>
+                            <TableHead className="text-center">Avg Attendance %</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {liveBatchAnalytics.map((r) => (
+                            <TableRow key={r.batchNo}>
+                              <TableCell className="font-mono text-xs font-semibold text-primary">
+                                {r.batchNo}
+                              </TableCell>
+                              <TableCell className="text-xs">{r.department}</TableCell>
+                              <TableCell className="font-mono text-xs">{r.mentorCode}</TableCell>
+                              <TableCell className="text-center font-mono text-xs">{r.studentsCount}</TableCell>
+                              <TableCell className="text-center font-mono text-xs">
+                                {r.sessionsCount} ({r.lockedCount} locked)
+                              </TableCell>
+                              <TableCell className="text-center">
+                                <Badge variant={r.avgPct >= 75 ? "success" : "warning"} className="font-mono text-[10px]">
+                                  {r.sessionsCount > 0 ? `${r.avgPct.toFixed(1)}%` : "Pending"}
+                                </Badge>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
             <TabsContent value="sessions" className="mt-4">
-              {liveSessions.length === 0 ? (
-                <EmptyState title="No attendance sessions logged yet" description="Sessions marked by Mentors across batches will appear here." />
+              {filteredLiveSessions.length === 0 ? (
+                <EmptyState title="No attendance sessions match filters" description="Adjust filters or mark attendance sessions." />
               ) : (
                 <Card>
                   <CardContent className="pt-4">
@@ -585,35 +985,127 @@ export function AdminAttendancePage() {
                           <TableHead>Batch / Sem</TableHead>
                           <TableHead>Period / Slot</TableHead>
                           <TableHead>Subject</TableHead>
-                          <TableHead>Status</TableHead>
+                          <TableHead>Status &amp; 14h Auto-Lock</TableHead>
+                          <TableHead className="text-right">Action</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {liveSessions.map((s) => (
-                          <TableRow key={s.id}>
-                            <TableCell className="font-mono text-xs">{s.sessionDate}</TableCell>
-                            <TableCell className="text-xs">{s.batchNo} · Sem {s.semesterNo}</TableCell>
-                            <TableCell className="font-mono text-xs">P{s.periodNo} ({s.halfDaySlot})</TableCell>
-                            <TableCell className="font-mono text-xs">{s.subjectCode}</TableCell>
-                            <TableCell>
-                              <Badge variant={s.locked ? "success" : "outline"} className="text-[10px]">
-                                {s.status} {s.locked ? "· LOCKED" : ""}
-                              </Badge>
-                            </TableCell>
-                          </TableRow>
-                        ))}
+                        {pagedLiveSessions.map((s) => {
+                          const lockState = resolveEffectiveAttendanceSessionLock(s);
+                          const isSpecialDay =
+                            s.status === "CANCELLED" || s.status === "HOLIDAY";
+                          return (
+                            <TableRow key={s.id}>
+                              <TableCell className="font-mono text-xs">{s.sessionDate}</TableCell>
+                              <TableCell className="text-xs">{s.batchNo} · Sem {s.semesterNo}</TableCell>
+                              <TableCell className="font-mono text-xs">P{s.periodNo} ({s.halfDaySlot})</TableCell>
+                              <TableCell className="font-mono text-xs">{s.subjectCode}</TableCell>
+                              <TableCell>
+                                <div className="space-y-0.5">
+                                  <Badge variant={lockState.effectiveLocked ? "success" : "outline"} className="text-[10px]">
+                                    {s.status}{" "}
+                                    {lockState.effectiveLocked
+                                      ? lockState.autoLockedExpired && !s.locked
+                                        ? "· LOCKED (Auto 14h)"
+                                        : "· LOCKED"
+                                      : "· UNLOCKED"}
+                                  </Badge>
+                                  <p className="text-[10px] text-muted-foreground">
+                                    {lockState.effectiveLocked
+                                      ? s.unlockedBy
+                                        ? `Re-locked · Previously unlocked by ${s.unlockedBy}`
+                                        : "Admin unlock required for Mentor edits"
+                                      : s.unlockedBy
+                                        ? `${lockState.lockLabel} · Unlocked by ${s.unlockedBy}`
+                                        : lockState.lockLabel}
+                                  </p>
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-right">
+                                {!isSpecialDay &&
+                                  (lockState.effectiveLocked ? (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-7 gap-1 text-[11px]"
+                                      disabled={liveBusy}
+                                      onClick={() => {
+                                        setLiveLockReason("");
+                                        setLiveLockModal({
+                                          sessionId: s.id,
+                                          batchNo: s.batchNo,
+                                          semesterNo: s.semesterNo,
+                                          sessionDate: s.sessionDate,
+                                          periodNo: s.periodNo,
+                                          subjectCode: s.subjectCode,
+                                          nextLocked: false,
+                                        });
+                                      }}
+                                    >
+                                      <LockOpen className="h-3 w-3" />
+                                      Unlock
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-7 gap-1 text-[11px]"
+                                      disabled={liveBusy}
+                                      onClick={() => {
+                                        setLiveLockReason("");
+                                        setLiveLockModal({
+                                          sessionId: s.id,
+                                          batchNo: s.batchNo,
+                                          semesterNo: s.semesterNo,
+                                          sessionDate: s.sessionDate,
+                                          periodNo: s.periodNo,
+                                          subjectCode: s.subjectCode,
+                                          nextLocked: true,
+                                        });
+                                      }}
+                                    >
+                                      <Lock className="h-3 w-3" />
+                                      Lock Now
+                                    </Button>
+                                  ))}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
                       </TableBody>
                     </Table>
+                    <Pagination
+                      page={sessionsPage}
+                      pageSize={livePageSize}
+                      totalItems={filteredLiveSessions.length}
+                      onPageChange={setSessionsPage}
+                    />
                   </CardContent>
                 </Card>
               )}
             </TabsContent>
 
             <TabsContent value="od" className="mt-4 space-y-3">
-              {liveOds.length === 0 ? (
-                <EmptyState title="No OD requests submitted" description="Institutional OD applications appear here for review." />
+              <div className="flex flex-wrap gap-1.5">
+                {(["ALL", "PENDING", "APPROVED", "REJECTED"] as const).map((st) => (
+                  <Button
+                    key={st}
+                    type="button"
+                    size="sm"
+                    variant={liveOdStatusFilter === st ? "default" : "outline"}
+                    className="h-7 text-[11px]"
+                    onClick={() => setLiveOdStatusFilter(st)}
+                  >
+                    {st}
+                  </Button>
+                ))}
+              </div>
+              {filteredLiveOds.length === 0 ? (
+                <EmptyState title="No OD requests matching filter" description="Institutional OD applications appear here for review." />
               ) : (
-                liveOds.map((od) => (
+                filteredLiveOds.map((od) => (
                   <Card key={od.id}>
                     <CardContent className="space-y-2.5 p-4 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -761,6 +1253,293 @@ export function AdminAttendancePage() {
               </Card>
             </TabsContent>
 
+            <TabsContent value="corrections" className="mt-4 space-y-6">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-base">
+                    Attendance Correction Requests ({liveCorrections.length})
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs">
+                  {liveCorrections.length === 0 ? (
+                    <p className="text-muted-foreground">No attendance correction requests submitted yet.</p>
+                  ) : (
+                    liveCorrections.map((corr) => (
+                      <div
+                        key={corr.id}
+                        className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-muted/20 p-3.5 sm:flex-row sm:items-center"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-primary">{corr.studentRoll}</span>
+                            <span className="font-semibold text-foreground">{corr.studentName}</span>
+                            <Badge
+                              variant={
+                                corr.status === "APPROVED"
+                                  ? "success"
+                                  : corr.status === "PENDING"
+                                    ? "warning"
+                                    : "destructive"
+                              }
+                              className="text-[10px]"
+                            >
+                              {corr.status}
+                            </Badge>
+                          </div>
+                          <div className="text-muted-foreground">
+                            {corr.batchNo} · {corr.sessionDate} · P{corr.periodNo} ({corr.subjectCode}):{" "}
+                            <strong>{corr.previousStatus} → {corr.requestedStatus}</strong>
+                          </div>
+                          <div>
+                            <strong>Mentor Reason ({corr.requestedByIdentifier}):</strong> {corr.reason}
+                          </div>
+                          {corr.adminRemarks && (
+                            <div className="text-muted-foreground">
+                              <strong>Admin Decision ({corr.reviewedByIdentifier}):</strong> {corr.adminRemarks}
+                            </div>
+                          )}
+                        </div>
+                        {corr.status === "PENDING" && (
+                          <div className="flex shrink-0 gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              className="h-8 text-xs"
+                              disabled={liveBusy}
+                              onClick={() => {
+                                setLiveCorrRemarks("");
+                                setLiveCorrDecisionTarget({ id: corr.id, decision: "REJECTED" });
+                              }}
+                            >
+                              Reject
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-8 text-xs"
+                              disabled={liveBusy}
+                              onClick={() => {
+                                setLiveCorrRemarks("Verified and approved attendance correction.");
+                                setLiveCorrDecisionTarget({ id: corr.id, decision: "APPROVED" });
+                              }}
+                            >
+                              Approve &amp; Apply
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-base">
+                    Institutional Attendance Audit Trail ({liveAuditLogs.length})
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2 text-xs">
+                  {pagedLiveAudits.length === 0 ? (
+                    <p className="text-muted-foreground">No attendance audit entries recorded yet.</p>
+                  ) : (
+                    <>
+                      {pagedLiveAudits.map((a) => (
+                        <div key={a.id} className="rounded-lg border border-border bg-muted/20 p-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono font-semibold text-primary">
+                              {a.action} · {a.actorIdentifier} ({a.actorRole})
+                            </span>
+                            <span className="text-[11px] text-muted-foreground">
+                              {new Date(a.createdAt).toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-muted-foreground">
+                            {a.entityType} ({a.entityId}) — {a.reason}
+                          </div>
+                        </div>
+                      ))}
+                      <Pagination
+                        page={auditPage}
+                        pageSize={livePageSize}
+                        totalItems={liveAuditLogs.length}
+                        onPageChange={setAuditPage}
+                      />
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="calendar" className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <Card className="lg:col-span-5">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">
+                    Configure Holiday / Special Working Day
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4 text-xs">
+                  <form onSubmit={handleLiveAddCalendarRule} className="space-y-3">
+                    <div>
+                      <Label className="text-xs">Rule Type</Label>
+                      <select
+                        value={calKind}
+                        onChange={(e) => setCalKind(e.target.value as "HOLIDAY" | "SPECIAL_WORKING")}
+                        className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                      >
+                        <option value="HOLIDAY">Planned / Special Holiday (Blocks marking)</option>
+                        <option value="SPECIAL_WORKING">Special Working Day (Follow day order)</option>
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label className="text-xs">Date *</Label>
+                        <Input
+                          type="date"
+                          value={calDate}
+                          onChange={(e) => setCalDate(e.target.value)}
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs">Scope Batch</Label>
+                        <select
+                          value={liveCalBatch}
+                          onChange={(e) => setLiveCalBatch(e.target.value)}
+                          className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                        >
+                          <option value="ALL">All Batches</option>
+                          {liveBatches.map((b) => (
+                            <option key={b.batchNo} value={b.batchNo}>
+                              {b.batchNo}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    {calKind === "SPECIAL_WORKING" && (
+                      <div>
+                        <Label className="text-xs">Timetable Day Order</Label>
+                        <select
+                          value={calTemplateDay}
+                          onChange={(e) => setCalTemplateDay(e.target.value as any)}
+                          className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                        >
+                          {(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const).map((d) => (
+                            <option key={d} value={d}>{d} Order</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    <div>
+                      <Label className="text-xs">Holiday / Special Day Description *</Label>
+                      <Input
+                        value={calTitle}
+                        onChange={(e) => setCalTitle(e.target.value)}
+                        placeholder="e.g. Pongal Holiday / Compensatory Day"
+                        className="mt-1 h-9 text-xs"
+                        required
+                      />
+                    </div>
+                    <Button type="submit" size="sm" disabled={liveBusy} className="w-full text-xs">
+                      {liveBusy ? "Saving..." : "Save Calendar Rule"}
+                    </Button>
+                  </form>
+
+                  <form onSubmit={handleLiveSaveCalendarSettings} className="space-y-2.5 border-t border-border pt-3">
+                    <div className="font-semibold text-foreground">
+                      Weekend Configuration (Current Saturday: {liveCalendar.saturdayMode})
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={liveSatMode}
+                        onChange={(e) => setLiveSatMode(e.target.value as "HOLIDAY" | "WORKING")}
+                        className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                      >
+                        <option value="HOLIDAY">Saturday: HOLIDAY</option>
+                        <option value="WORKING">Saturday: WORKING</option>
+                      </select>
+                      <Input
+                        value={liveSettingsReason}
+                        onChange={(e) => setLiveSettingsReason(e.target.value)}
+                        placeholder="Audit reason..."
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <Button type="submit" size="sm" variant="outline" disabled={liveBusy} className="w-full text-xs">
+                      Save Weekend Policy
+                    </Button>
+                  </form>
+                </CardContent>
+              </Card>
+
+              <Card className="lg:col-span-7">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">
+                    Configured Holidays ({liveCalendar.holidays.length}) &amp; Special Working Days ({liveCalendar.specialWorkingDays.length})
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4 text-xs">
+                  <div className="space-y-1.5">
+                    <div className="font-semibold text-foreground">Holidays</div>
+                    {liveCalendar.holidays.length === 0 ? (
+                      <p className="text-muted-foreground">No holidays configured yet.</p>
+                    ) : (
+                      liveCalendar.holidays.map((h) => (
+                        <div key={h.id} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
+                          <div>
+                            <span className="font-mono font-semibold text-primary">{h.date}</span> — {h.name}{" "}
+                            <span className="text-[11px] text-muted-foreground">
+                              ({h.batchCodes?.[0] ?? "All Batches"})
+                            </span>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={liveBusy}
+                            onClick={() => void handleLiveDeleteCalendarRule(h.id)}
+                            className="h-6 px-2 text-[10px] text-destructive"
+                          >
+                            Remove
+                          </Button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="font-semibold text-foreground">Special Working Days</div>
+                    {liveCalendar.specialWorkingDays.length === 0 ? (
+                      <p className="text-muted-foreground">No special working days configured yet.</p>
+                    ) : (
+                      liveCalendar.specialWorkingDays.map((sw) => (
+                        <div key={sw.id} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
+                          <div>
+                            <span className="font-mono font-semibold text-primary">{sw.date}</span> — {sw.reason}{" "}
+                            <Badge variant="secondary" className="ml-1 text-[10px]">
+                              {sw.templateDayOfWeek} Order
+                            </Badge>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={liveBusy}
+                            onClick={() => void handleLiveDeleteCalendarRule(sw.id)}
+                            className="h-6 px-2 text-[10px] text-destructive"
+                          >
+                            Remove
+                          </Button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            </TabsContent>
+
             <TabsContent value="batches" className="mt-4">
               {liveBatches.length === 0 ? (
                 <EmptyState title="No batches configured" description="Batches created under Admin Users will appear here." />
@@ -831,6 +1610,96 @@ export function AdminAttendancePage() {
                   value={liveSemReason}
                   onChange={(e) => setLiveSemReason(e.target.value)}
                   placeholder="e.g. Semester completed after end-sem exams..."
+                />
+              </div>
+            </div>
+          </Dialog>
+          <Dialog
+            open={Boolean(liveLockModal)}
+            onOpenChange={(open) => !open && setLiveLockModal(null)}
+            title={
+              liveLockModal
+                ? liveLockModal.nextLocked
+                  ? "Lock Attendance Session Immediately"
+                  : "Unlock Attendance Session (Admin Only)"
+                : "Update Session Lock"
+            }
+            footer={
+              <>
+                <Button type="button" variant="outline" size="sm" disabled={liveBusy} onClick={() => setLiveLockModal(null)}>
+                  Cancel
+                </Button>
+                <Button type="button" size="sm" disabled={liveBusy} onClick={() => void handleLiveSessionLockConfirm()}>
+                  {liveBusy ? "Updating..." : liveLockModal?.nextLocked ? "Confirm Lock" : "Confirm Unlock"}
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-3 text-xs">
+              <p className="text-muted-foreground">
+                {liveLockModal?.nextLocked ? "Immediately lock" : "Unlock"}{" "}
+                <strong className="font-mono text-foreground">
+                  {liveLockModal?.batchNo} · Sem {liveLockModal?.semesterNo} · {liveLockModal?.sessionDate} · P{liveLockModal?.periodNo} ({liveLockModal?.subjectCode})
+                </strong>
+                .
+              </p>
+              <p className="rounded-lg border border-border bg-muted/30 px-2.5 py-2 text-[11px] text-muted-foreground">
+                {liveLockModal?.nextLocked
+                  ? "Once locked, Mentors can no longer edit this session until an Admin unlocks it."
+                  : "Unlocking re-opens this session for the assigned Mentor and starts a fresh 14-hour auto-lock timer."}
+              </p>
+              <div className="space-y-1">
+                <Label htmlFor="live-att-lock-reason" className="text-xs">
+                  Mandatory Governance Reason (min 5 characters) *
+                </Label>
+                <Input
+                  id="live-att-lock-reason"
+                  value={liveLockReason}
+                  onChange={(e) => setLiveLockReason(e.target.value)}
+                  placeholder="e.g. Mentor requested correction for late OD verification..."
+                />
+              </div>
+            </div>
+          </Dialog>
+          <Dialog
+            open={Boolean(liveCorrDecisionTarget)}
+            onOpenChange={(open) => !open && setLiveCorrDecisionTarget(null)}
+            title={
+              liveCorrDecisionTarget
+                ? `Confirm Correction ${liveCorrDecisionTarget.decision}`
+                : "Review Attendance Correction"
+            }
+            footer={
+              <>
+                <Button type="button" variant="outline" size="sm" disabled={liveBusy} onClick={() => setLiveCorrDecisionTarget(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={liveCorrDecisionTarget?.decision === "REJECTED" ? "destructive" : "default"}
+                  disabled={liveBusy}
+                  onClick={() => void handleLiveCorrectionConfirm()}
+                >
+                  {liveBusy ? "Applying..." : "Confirm Decision"}
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-3 text-xs">
+              <p className="text-muted-foreground">
+                Approving updates the attendance record while preserving the original marked status in{" "}
+                <code>attendance_records.original_status</code> and recording an immutable audit entry.
+              </p>
+              <div className="space-y-1">
+                <Label htmlFor="live-corr-remarks" className="text-xs">
+                  Mandatory Admin Remarks (min 5 characters) *
+                </Label>
+                <Input
+                  id="live-corr-remarks"
+                  value={liveCorrRemarks}
+                  onChange={(e) => setLiveCorrRemarks(e.target.value)}
+                  placeholder="Enter verified justification..."
                 />
               </div>
             </div>

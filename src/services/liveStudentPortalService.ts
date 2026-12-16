@@ -6,9 +6,20 @@ import {
   computeStudentSapSemesterSummary,
 } from "@/domain/sapRules";
 import {
+  buildLiveWorkingCalendarConfig,
+  computeLiveHalfDayStudentAttendance,
+  mapLiveAlterationRow,
+  mapLiveWeeklyTimetableRow,
+} from "@/domain/attendanceRules";
+import {
   getSgiGradeLabel,
   normalizeCatScoreTo100,
 } from "@/domain/sgiRules";
+import type {
+  DailyTimetableAlteration,
+  WeeklyTimetableEntry,
+  WorkingCalendarConfig,
+} from "@/types/attendance";
 import {
   fetchLiveStudentAndMentorIdentity,
   resolveActiveBatchSemester,
@@ -613,6 +624,13 @@ export interface LiveStudentAttendanceBundle {
   batchNo?: string;
   hasOpenSemester?: boolean;
   activeSemesterNo?: number | null;
+  halfDayConducted: number;
+  halfDayAttended: number;
+  morningUnits: number;
+  morningPresentOrOd: number;
+  afternoonUnits: number;
+  afternoonPresentOrOd: number;
+  overallHalfDayPct: number | null;
   subjects: AttendanceSubjectSummary[];
   dailyRecords: DailyAttendanceRecord[];
   odRequests: Array<
@@ -623,6 +641,9 @@ export interface LiveStudentAttendanceBundle {
     }
   >;
   monthlyReports: LiveMonthlyAttendanceReport[];
+  weeklyTimetable: WeeklyTimetableEntry[];
+  alterations: DailyTimetableAlteration[];
+  calendar: WorkingCalendarConfig;
 }
 
 export async function fetchLiveStudentAttendanceBundle(
@@ -647,7 +668,8 @@ export async function fetchLiveStudentAttendanceBundle(
   const semesterNo = activeBatchSem.semesterNo;
   const hasOpenSemester = activeBatchSem.fromOpenSemester;
 
-  const [sessRes, recRes, subjRes, odRes, repRes] = await Promise.all([
+  const [sessRes, recRes, subjRes, odRes, repRes, ttRes, altRes, calRulesRes, calCfgRes] =
+    await Promise.all([
     batchNo && hasOpenSemester
       ? client
           .from("attendance_sessions")
@@ -679,6 +701,33 @@ export async function fetchLiveStudentAttendanceBundle(
       .select("id, student_id, student_roll, semester_no, reporting_month, overall_conducted, overall_attended, overall_pct, warnings, report_markdown, delivery_status, generated_at")
       .eq("student_id", studentId)
       .order("reporting_month", { ascending: false }),
+    batchNo && hasOpenSemester
+      ? client
+          .from("attendance_weekly_timetable")
+          .select("*")
+          .eq("batch_no", batchNo)
+          .eq("semester_no", semesterNo)
+          .order("period_no", { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+    batchNo && hasOpenSemester
+      ? client
+          .from("attendance_daily_alterations")
+          .select("*")
+          .eq("batch_no", batchNo)
+          .eq("semester_no", semesterNo)
+          .order("effective_date", { ascending: false })
+          .limit(100)
+      : Promise.resolve({ data: [], error: null }),
+    client
+      .from("attendance_calendar_rules")
+      .select("*")
+      .order("rule_date", { ascending: false })
+      .limit(200),
+    client
+      .from("system_settings")
+      .select("setting_value")
+      .eq("setting_key", "attendance_calendar_config")
+      .maybeSingle(),
   ]);
 
   if (sessRes.error) throw new Error(sessRes.error.message);
@@ -689,85 +738,67 @@ export async function fetchLiveStudentAttendanceBundle(
   const sessions = (sessRes.data ?? []) as Array<Record<string, any>>;
   const records = (recRes.data ?? []) as Array<Record<string, any>>;
   const subjectCatalog = (subjRes.data ?? []) as Array<Record<string, any>>;
-  const recBySession = new Map<string, string>();
-  for (const r of records) {
-    recBySession.set(String(r.session_id), String(r.mark_status));
-  }
 
   const subjectNameMap = new Map<string, string>();
   for (const s of subjectCatalog) {
     subjectNameMap.set(String(s.code), String(s.full_name));
   }
 
-  const bySubject = new Map<
-    string,
-    { conducted: number; present: number; absent: number; od: number }
-  >();
-  for (const s of subjectCatalog) {
-    bySubject.set(String(s.code), { conducted: 0, present: 0, absent: 0, od: 0 });
-  }
-
-  const byDate = new Map<
-    string,
-    { am: DailyPeriodStatus; pm: DailyPeriodStatus; holidays: number; subjects: string[] }
-  >();
-
+  const holidayDates = new Set<string>();
   for (const sess of sessions) {
-    const code = String(sess.subject_code ?? "GENERAL");
-    const status = String(sess.status ?? "");
-    const dateIso = String(sess.session_date ?? "");
-    const slot = String(sess.half_day_slot ?? "");
-    const mark = recBySession.get(String(sess.id));
-
-    if (!byDate.has(dateIso)) {
-      byDate.set(dateIso, { am: "NOT_MARKED", pm: "NOT_MARKED", holidays: 0, subjects: [] });
-    }
-    const dayEntry = byDate.get(dateIso)!;
-
-    if (status === "HOLIDAY") {
-      dayEntry.holidays += 1;
-      dayEntry.am = "HOLIDAY";
-      dayEntry.pm = "HOLIDAY";
-      continue;
-    }
-    if (status !== "CONDUCTED") continue;
-
-    if (!bySubject.has(code)) {
-      bySubject.set(code, { conducted: 0, present: 0, absent: 0, od: 0 });
-    }
-    const bucket = bySubject.get(code)!;
-    bucket.conducted += 1;
-    if (mark === "PRESENT") bucket.present += 1;
-    else if (mark === "OD") bucket.od += 1;
-    else if (mark === "ABSENT") bucket.absent += 1;
-
-    if (mark) {
-      dayEntry.subjects.push(`${code}:${mark}`);
-      const mappedMark = mark as DailyPeriodStatus;
-      if (slot.startsWith("AM")) dayEntry.am = mappedMark;
-      if (slot.startsWith("PM")) dayEntry.pm = mappedMark;
+    if (String(sess.status ?? "").toUpperCase() === "HOLIDAY") {
+      const dateIso = String(sess.session_date ?? "").trim();
+      if (dateIso) holidayDates.add(dateIso);
     }
   }
 
-  const subjects: AttendanceSubjectSummary[] = Array.from(bySubject.entries()).map(
-    ([code, counts]) => {
-      const attended = counts.present + counts.od;
-      const pct = counts.conducted > 0 ? Math.round((attended / counts.conducted) * 1000) / 10 : 0;
-      return {
-        id: code,
-        code,
-        subject: subjectNameMap.get(code) ?? code,
-        conducted: counts.conducted,
-        present: counts.present,
-        absent: counts.absent,
-        odApproved: counts.od,
-        percentage: pct,
-        publishState: counts.conducted > 0 ? "Published" : "Pending Sync",
-      };
-    }
-  );
+  const halfDay = computeLiveHalfDayStudentAttendance({
+    sessions: sessions.map((s) => ({
+      id: String(s.id ?? ""),
+      session_date: String(s.session_date ?? ""),
+      period_no: s.period_no != null ? Number(s.period_no) : null,
+      half_day_slot: s.half_day_slot ? String(s.half_day_slot) : null,
+      subject_code: s.subject_code ? String(s.subject_code) : null,
+      status: s.status ? String(s.status) : null,
+    })),
+    records: records.map((r) => ({
+      session_id: String(r.session_id ?? ""),
+      mark_status: r.mark_status ? String(r.mark_status) : null,
+    })),
+    subjectNamesByCode: subjectNameMap,
+  });
 
-  const dailyRecords: DailyAttendanceRecord[] = Array.from(byDate.entries())
+  const subjects: AttendanceSubjectSummary[] = halfDay.subjects.map((row) => ({
+    id: row.code,
+    code: row.code,
+    subject: row.name,
+    conducted: row.conducted,
+    present: row.present,
+    absent: row.absent,
+    odApproved: row.odApproved,
+    percentage: row.pct,
+    publishState: row.conducted > 0 ? "Published" : "Pending Sync",
+  }));
+
+  const dailyByDate = new Map<
+    string,
+    { am: DailyPeriodStatus; pm: DailyPeriodStatus; holiday: boolean; subjects: string[] }
+  >();
+  for (const row of halfDay.dailyRecords) {
+    dailyByDate.set(row.date, {
+      am: row.am === "UNMARKED" ? "NOT_MARKED" : row.am,
+      pm: row.pm === "UNMARKED" ? "NOT_MARKED" : row.pm,
+      holiday: holidayDates.has(row.date),
+      subjects: row.subjects,
+    });
+  }
+  for (const hDate of holidayDates) {
+    if (!dailyByDate.has(hDate)) {
+      dailyByDate.set(hDate, { am: "HOLIDAY", pm: "HOLIDAY", holiday: true, subjects: [] });
+    }
+  }
+
+  const dailyRecords: DailyAttendanceRecord[] = Array.from(dailyByDate.entries())
     .sort(([a], [b]) => b.localeCompare(a))
     .map(([dateIso, d]) => {
       const dt = new Date(`${dateIso}T00:00:00Z`);
@@ -776,7 +807,7 @@ export async function fetchLiveStudentAttendanceBundle(
         : dt.toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
       let summaryStatus: DailyAttendanceRecord["summaryStatus"] = "Not Marked";
       let unitCredit = "0.0 / 1.0";
-      if (d.holidays > 0 || (d.am === "HOLIDAY" && d.pm === "HOLIDAY")) {
+      if (d.holiday || (d.am === "HOLIDAY" && d.pm === "HOLIDAY")) {
         summaryStatus = "Holiday";
         unitCredit = "Excluded";
       } else {
@@ -853,14 +884,35 @@ export async function fetchLiveStudentAttendanceBundle(
     };
   });
 
+  const weeklyTimetable: WeeklyTimetableEntry[] = (
+    ttRes.error ? [] : ((ttRes.data ?? []) as Array<Record<string, any>>)
+  ).map(mapLiveWeeklyTimetableRow);
+  const alterations: DailyTimetableAlteration[] = (
+    altRes.error ? [] : ((altRes.data ?? []) as Array<Record<string, any>>)
+  ).map(mapLiveAlterationRow);
+  const calendar = buildLiveWorkingCalendarConfig(
+    calRulesRes.error ? [] : ((calRulesRes.data ?? []) as Array<Record<string, any>>),
+    calCfgRes.error ? null : ((calCfgRes.data?.setting_value as Record<string, any> | null) ?? null)
+  );
+
   return {
     batchNo,
     hasOpenSemester,
     activeSemesterNo: hasOpenSemester ? semesterNo : null,
+    halfDayConducted: halfDay.halfDayConducted,
+    halfDayAttended: halfDay.halfDayAttended,
+    morningUnits: halfDay.morningUnits,
+    morningPresentOrOd: halfDay.morningPresentOrOd,
+    afternoonUnits: halfDay.afternoonUnits,
+    afternoonPresentOrOd: halfDay.afternoonPresentOrOd,
+    overallHalfDayPct: halfDay.overallHalfDayPct,
     subjects,
     dailyRecords,
     odRequests,
     monthlyReports,
+    weeklyTimetable,
+    alterations,
+    calendar,
   };
 }
 

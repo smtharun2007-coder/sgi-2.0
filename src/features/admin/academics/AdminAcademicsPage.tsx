@@ -57,6 +57,7 @@ import {
   fetchAcademicConfiguration,
   publishSgiRuleVersionInDb,
   updateAcademicYearStatusInDb,
+  updateSemesterAttendanceLinkInDb,
   updateSemesterStatusInDb,
   updateSubjectInDb,
   type AcademicConfigurationBundle,
@@ -98,6 +99,7 @@ export function AdminAcademicsPage() {
   const [semNo, setSemNo] = React.useState(1);
   const [semDept, setSemDept] = React.useState("");
   const [semBatch, setSemBatch] = React.useState("");
+  const [semLinkAttendance, setSemLinkAttendance] = React.useState(false);
   const [semStart, setSemStart] = React.useState("");
   const [semEnd, setSemEnd] = React.useState("");
   const [semModal, setSemModal] = React.useState<{
@@ -305,10 +307,11 @@ export function AdminAcademicsPage() {
         startDate: semStart || matchedYear.startDate,
         endDate: semEnd || matchedYear.endDate,
         status: "OPEN",
+        linkAttendanceWithSgi: semLinkAttendance,
       });
       await loadConfig();
       setFeedback(
-        `Semester ${created.semesterNo} (${created.batchNo} · ${created.academicYearLabel}) created and audited.`
+        `Semester ${created.semesterNo} (${created.batchNo} · ${created.academicYearLabel}) created (${created.linkAttendanceWithSgi ? "Attendance Linked with SGI" : "Manual SGI Attendance"}) and audited.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to create semester.");
@@ -1023,6 +1026,22 @@ export function AdminAcademicsPage() {
                   >
                     Add Semester
                   </Button>
+                  <div className="sm:col-span-3 lg:col-span-7 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground">
+                      <input
+                        type="checkbox"
+                        checked={semLinkAttendance}
+                        onChange={(e) => setSemLinkAttendance(e.target.checked)}
+                        className="h-4 w-4 rounded border-border accent-primary"
+                      />
+                      <span>Link Attendance with SGI</span>
+                    </label>
+                    <span className="text-[11px] text-muted-foreground">
+                      {semLinkAttendance
+                        ? "Enabled: Overall live H1/H5 semester attendance % is pulled automatically into Calculate SGI (read-only for students)."
+                        : "Disabled: Students enter Semester Attendance % manually during SGI verification/calculation."}
+                    </span>
+                  </div>
                 </form>
               </CardContent>
             </Card>
@@ -1045,6 +1064,7 @@ export function AdminAcademicsPage() {
                         <TableHead>Semester &amp; Batch</TableHead>
                         <TableHead>Start → Tentative End</TableHead>
                         <TableHead>Status</TableHead>
+                        <TableHead>SGI Attendance</TableHead>
                         <TableHead className="text-center">Reopens</TableHead>
                         <TableHead className="text-right">Lifecycle Actions</TableHead>
                       </TableRow>
@@ -1072,6 +1092,52 @@ export function AdminAcademicsPage() {
                             >
                               {s.status}
                             </Badge>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant={s.linkAttendanceWithSgi ? "success" : "outline"}
+                                className="text-[10px]"
+                              >
+                                {s.linkAttendanceWithSgi ? "Linked (Auto H1/H5)" : "Manual Input"}
+                              </Badge>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={submitting}
+                                onClick={async () => {
+                                  const nextVal = !s.linkAttendanceWithSgi;
+                                  setErrorMsg("");
+                                  setFeedback("");
+                                  setSubmitting(true);
+                                  try {
+                                    await updateSemesterAttendanceLinkInDb(
+                                      s,
+                                      nextVal,
+                                      nextVal
+                                        ? "Linked overall H1/H5 attendance % with SGI calculation"
+                                        : "Switched semester SGI attendance to manual student input"
+                                    );
+                                    await loadConfig();
+                                    setFeedback(
+                                      `Sem ${s.semesterNo} (${s.batchNo}) SGI attendance set to ${nextVal ? "Linked (Auto H1/H5)" : "Manual Input"}.`
+                                    );
+                                  } catch (err) {
+                                    setErrorMsg(
+                                      err instanceof Error
+                                        ? err.message
+                                        : "Failed to toggle attendance-SGI link."
+                                    );
+                                  } finally {
+                                    setSubmitting(false);
+                                  }
+                                }}
+                                className="h-6 px-2 text-[10px]"
+                              >
+                                {s.linkAttendanceWithSgi ? "Unlink" : "Link"}
+                              </Button>
+                            </div>
                           </TableCell>
                           <TableCell className="text-center font-mono text-xs">{s.reopenCount}</TableCell>
                           <TableCell className="space-x-1 text-right">

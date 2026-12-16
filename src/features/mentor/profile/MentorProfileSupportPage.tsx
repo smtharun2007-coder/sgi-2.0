@@ -1,13 +1,19 @@
 import * as React from "react";
 import {
+  AlertCircle,
   Camera,
   Check,
+  CheckCircle2,
   KeyRound,
   Lock,
   Mail,
+  Paperclip,
   Phone,
+  RefreshCw,
   Send,
+  Ticket,
   UserCheck,
+  X,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +33,12 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useMockAuth } from "@/context/MockAuthContext";
+import { SUPPORT_CATEGORIES, type SupportCategory } from "@/domain/emailServiceRules";
+import {
+  DocumentInlineDownloadTrigger,
+  DocumentPreviewModal,
+  type ViewableDocument,
+} from "@/features/shared/DocumentViewer";
 import {
   canMutatePreviewModule,
   ReadOnlyPreviewBanner,
@@ -38,6 +50,15 @@ import {
   updateLiveOwnProfileFields,
 } from "@/services/liveRolePortalService";
 import { MOCK_MENTOR_PROFILE } from "@/services/mockRoleDatabase";
+import {
+  fetchLiveSupportRequestsForUser,
+  getSupportRequestsForIdentifier,
+  resolveSupportAttachmentSignedUrl,
+  retrySupportEmailDelivery,
+  submitSupportRequest,
+  subscribeSupportRequests,
+  type SupportRequestRecord,
+} from "@/services/supportEmailService";
 
 const GRADE_SCALE = [
   { band: "9.0 – 10.0", grade: "O (Excellent)" },
@@ -102,10 +123,112 @@ export function MentorProfileSupportPage() {
   const [confPwd, setConfPwd] = React.useState("");
   const [pwdMsg, setPwdMsg] = React.useState<{ text: string; ok: boolean } | null>(null);
 
-  // Support / Contact form (mentor_contact.php parity)
+  // Support / Contact form (mentor_contact.php parity + live send-support-email integration)
+  const [supportCategory, setSupportCategory] = React.useState<SupportCategory>("Technical Issue");
   const [subject, setSubject] = React.useState("");
   const [supportBody, setSupportBody] = React.useState("");
-  const [supportSent, setSupportSent] = React.useState(false);
+  const [supportAttachment, setSupportAttachment] = React.useState<File | null>(null);
+  const supportFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [supportSubmitting, setSupportSubmitting] = React.useState(false);
+  const [supportRetryingId, setSupportRetryingId] = React.useState<string | null>(null);
+  const [supportError, setSupportError] = React.useState("");
+  const [supportLastSubmitted, setSupportLastSubmitted] =
+    React.useState<SupportRequestRecord | null>(null);
+  const [previewSupportAttachment, setPreviewSupportAttachment] =
+    React.useState<ViewableDocument | null>(null);
+
+  const supportIdentityCode = (
+    displayMentorId !== "—"
+      ? displayMentorId
+      : session?.identifier || (isLiveSupabase ? "" : MOCK_MENTOR_PROFILE.mentorId)
+  )
+    .trim()
+    .toUpperCase();
+  const supportSenderName = (liveProfile?.name || name || session?.name || "").trim();
+  const supportSenderEmail = (liveProfile?.email || email || session?.email || "").trim();
+  const supportInteractive = isLiveSupabase || canMutate;
+
+  const [supportRequests, setSupportRequests] = React.useState<SupportRequestRecord[]>(() =>
+    isLiveSupabase ? [] : getSupportRequestsForIdentifier(supportIdentityCode)
+  );
+
+  const reloadLiveSupportRequests = React.useCallback(async () => {
+    try {
+      const liveRows = await fetchLiveSupportRequestsForUser();
+      setSupportRequests(liveRows);
+    } catch (err) {
+      setSupportError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load live support request history."
+      );
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (isLiveSupabase) {
+      void reloadLiveSupportRequests();
+      return;
+    }
+    setSupportRequests(getSupportRequestsForIdentifier(supportIdentityCode));
+    return subscribeSupportRequests(() => {
+      setSupportRequests(getSupportRequestsForIdentifier(supportIdentityCode));
+    });
+  }, [isLiveSupabase, reloadLiveSupportRequests, supportIdentityCode]);
+
+  const handleSupportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supportInteractive) return;
+    setSupportError("");
+    setSupportLastSubmitted(null);
+    setSupportSubmitting(true);
+    try {
+      const savedTicket = await submitSupportRequest({
+        studentName: supportSenderName,
+        rollNumber: supportIdentityCode,
+        email: supportSenderEmail,
+        category: supportCategory,
+        subject,
+        message: supportBody,
+        attachmentFile: supportAttachment,
+      });
+      setSupportLastSubmitted(savedTicket);
+      setSubject("");
+      setSupportBody("");
+      setSupportAttachment(null);
+      if (supportFileInputRef.current) {
+        supportFileInputRef.current.value = "";
+      }
+      if (isLiveSupabase) {
+        await reloadLiveSupportRequests();
+      }
+    } catch (err) {
+      setSupportError(
+        err instanceof Error ? err.message : "Failed to submit support request."
+      );
+    } finally {
+      setSupportSubmitting(false);
+    }
+  };
+
+  const handleSupportRetryEmail = async (requestId: string) => {
+    if (!supportInteractive) return;
+    setSupportRetryingId(requestId);
+    setSupportError("");
+    try {
+      const updated = await retrySupportEmailDelivery(requestId);
+      setSupportLastSubmitted(updated);
+      if (isLiveSupabase) {
+        await reloadLiveSupportRequests();
+      }
+    } catch (err) {
+      setSupportError(
+        err instanceof Error ? err.message : "Unable to retry email delivery."
+      );
+    } finally {
+      setSupportRetryingId(null);
+    }
+  };
 
   const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setPhotoErr("");
@@ -482,22 +605,71 @@ export function MentorProfileSupportPage() {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              {isLiveSupabase && (
-                <div className="mb-3 rounded-lg border border-border bg-muted/35 px-3 py-2 text-[11px] text-muted-foreground">
-                  Support ticket creation (`support_requests`) is currently student-scoped by Supabase RLS and the `send-support-email` Edge Function. Contact your Institutional Admin directly for mentor assistance.
+              <form onSubmit={handleSupportSubmit} className="space-y-3" noValidate>
+                {supportError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                  >
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{supportError}</span>
+                  </div>
+                )}
+                {supportLastSubmitted && supportLastSubmitted.emailDeliveryStatus === "DELIVERED" && (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+                  >
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>
+                      Support ticket <strong>{supportLastSubmitted.requestCode}</strong> saved and
+                      notification emails delivered to support and <strong>{supportLastSubmitted.email}</strong>.
+                    </span>
+                  </div>
+                )}
+                {supportLastSubmitted && supportLastSubmitted.emailDeliveryStatus !== "DELIVERED" && (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>
+                      Ticket <strong>{supportLastSubmitted.requestCode}</strong> was saved, but email delivery
+                      is <strong>{supportLastSubmitted.emailDeliveryStatus}</strong>:{" "}
+                      {supportLastSubmitted.emailError ?? "Pending backend email dispatch."}
+                    </span>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <div>
+                    <Label className="text-[11px] text-muted-foreground">Mentor Name</Label>
+                    <Input value={supportSenderName} readOnly className="mt-1 h-8 bg-muted/40 text-xs" />
+                  </div>
+                  <div>
+                    <Label className="text-[11px] text-muted-foreground">Mentor ID</Label>
+                    <Input value={supportIdentityCode} readOnly className="mt-1 h-8 bg-muted/40 font-mono text-xs" />
+                  </div>
+                  <div>
+                    <Label className="text-[11px] text-muted-foreground">Email</Label>
+                    <Input value={supportSenderEmail} readOnly className="mt-1 h-8 bg-muted/40 text-xs" />
+                  </div>
                 </div>
-              )}
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!canMutate) return;
-                  setSupportSent(true);
-                  setSubject("");
-                  setSupportBody("");
-                  window.setTimeout(() => setSupportSent(false), 3000);
-                }}
-                className="space-y-3"
-              >
+                <div>
+                  <Label htmlFor="mSupportCategory" className="text-xs">Support Category</Label>
+                  <select
+                    id="mSupportCategory"
+                    value={supportCategory}
+                    onChange={(e) => setSupportCategory(e.target.value as SupportCategory)}
+                    disabled={!supportInteractive || supportSubmitting}
+                    className="mt-1 flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    {SUPPORT_CATEGORIES.map((item) => (
+                      <option key={item} value={item}>
+                        {item}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div>
                   <Label htmlFor="mSub" className="text-xs">Subject</Label>
                   <Input
@@ -506,7 +678,8 @@ export function MentorProfileSupportPage() {
                     onChange={(e) => setSubject(e.target.value)}
                     placeholder="Approval / Batch / LEAP query..."
                     className="mt-1 h-9 text-xs"
-                    disabled={!canMutate}
+                    maxLength={140}
+                    disabled={!supportInteractive || supportSubmitting}
                     required
                   />
                 </div>
@@ -516,25 +689,180 @@ export function MentorProfileSupportPage() {
                     id="mMsg"
                     value={supportBody}
                     onChange={(e) => setSupportBody(e.target.value)}
-                    placeholder="Describe mentor queue or batch issue..."
+                    placeholder="Describe mentor queue or batch issue (at least 10 characters)..."
                     className="mt-1 text-xs"
-                    disabled={!canMutate}
+                    rows={4}
+                    disabled={!supportInteractive || supportSubmitting}
                     required
                   />
                 </div>
-                <Button type="submit" size="sm" disabled={!canMutate} className="text-xs">
-                  Send Mentor Support Request (Preview)
-                </Button>
-                {supportSent && (
-                  <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                    Support query queued in mock preview.
+                <div>
+                  <Label htmlFor="mSupportAttachment" className="text-xs">
+                    Optional Screenshot / Document (PDF, PNG, JPG, WEBP · max 5 MB)
+                  </Label>
+                  <div className="mt-1 flex items-center gap-2">
+                    <Input
+                      ref={supportFileInputRef}
+                      id="mSupportAttachment"
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp"
+                      disabled={!supportInteractive || supportSubmitting}
+                      onChange={(e) => setSupportAttachment(e.target.files?.[0] ?? null)}
+                      className="h-9 cursor-pointer text-xs file:mr-2 file:rounded file:border-0 file:bg-muted file:px-2 file:py-1 file:text-[11px] file:font-medium"
+                    />
+                    {supportAttachment && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 px-2"
+                        onClick={() => {
+                          setSupportAttachment(null);
+                          if (supportFileInputRef.current) supportFileInputRef.current.value = "";
+                        }}
+                        title="Remove attachment"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                   </div>
-                )}
+                  {supportAttachment && (
+                    <p className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <Paperclip className="h-3 w-3" />
+                      {supportAttachment.name} ({(supportAttachment.size / 1024).toFixed(1)} KB)
+                    </p>
+                  )}
+                </div>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={!supportInteractive || supportSubmitting}
+                  className="w-full gap-1.5 text-xs"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {supportSubmitting
+                    ? "Submitting Support Request..."
+                    : isLiveSupabase
+                      ? "Submit Support Request"
+                      : "Send Mentor Support Request (Preview)"}
+                </Button>
               </form>
             </CardContent>
           </Card>
         </div>
       </div>
+
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center justify-between gap-2 text-base">
+            <span className="flex items-center gap-2">
+              <Ticket className="h-4 w-4 text-primary" />
+              My Support Requests
+            </span>
+            <Badge variant="outline" className="text-[11px]">
+              {supportRequests.length} {supportRequests.length === 1 ? "Ticket" : "Tickets"}
+            </Badge>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3 text-xs">
+          {supportRequests.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-muted-foreground">
+              No support requests submitted under <strong>{supportIdentityCode}</strong> yet.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {supportRequests.map((rec) => (
+                <div
+                  key={rec.id}
+                  className="space-y-2 rounded-xl border border-border bg-muted/20 p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold text-foreground">
+                        {rec.requestCode}
+                      </span>
+                      <Badge variant="secondary" className="text-[10px]">
+                        {rec.category}
+                      </Badge>
+                      <Badge variant="outline" className="text-[10px]">
+                        {rec.status}
+                      </Badge>
+                      <Badge
+                        variant={
+                          rec.emailDeliveryStatus === "DELIVERED"
+                            ? "success"
+                            : rec.emailDeliveryStatus === "PENDING"
+                              ? "warning"
+                              : "destructive"
+                        }
+                        className="text-[10px]"
+                      >
+                        Email: {rec.emailDeliveryStatus}
+                      </Badge>
+                    </div>
+                    <span className="text-[11px] text-muted-foreground">
+                      {new Date(rec.createdAt).toLocaleString()}
+                    </span>
+                  </div>
+                  <p className="font-medium text-foreground">{rec.subject}</p>
+                  <p className="whitespace-pre-line leading-relaxed text-muted-foreground">
+                    {rec.message}
+                  </p>
+                  {rec.adminRemarks && (
+                    <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-foreground">
+                      <span className="font-semibold">Admin Remarks:</span> {rec.adminRemarks}
+                    </div>
+                  )}
+                  {rec.emailError && rec.emailDeliveryStatus !== "DELIVERED" && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                      {rec.emailError}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div>
+                      {rec.attachmentName && (
+                        <DocumentInlineDownloadTrigger
+                          doc={{
+                            name: rec.attachmentName,
+                            url: rec.attachmentUrl ?? null,
+                            ...(isLiveSupabase && rec.attachmentPath
+                              ? {
+                                  resolveUrl: () =>
+                                    resolveSupportAttachmentSignedUrl(rec.attachmentPath!),
+                                }
+                              : {}),
+                          }}
+                          onPreview={setPreviewSupportAttachment}
+                        />
+                      )}
+                    </div>
+                    {rec.emailDeliveryStatus !== "DELIVERED" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 gap-1 text-[11px]"
+                        disabled={!supportInteractive || supportRetryingId === rec.id}
+                        onClick={() => void handleSupportRetryEmail(rec.id)}
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${supportRetryingId === rec.id ? "animate-spin" : ""}`}
+                        />
+                        {supportRetryingId === rec.id ? "Retrying..." : "Retry Email"}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <DocumentPreviewModal
+        doc={previewSupportAttachment}
+        onClose={() => setPreviewSupportAttachment(null)}
+      />
       </div>
     </AppShell>
   );

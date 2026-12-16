@@ -294,35 +294,88 @@ export function StudentDashboardPage() {
   const hasMentor = Boolean(resolvedMentor || mentorName || mentorId);
   const mentorPhotoUrl = resolvedMentor?.photoUrl?.trim() || null;
 
-  const currentSgiValue = isLiveSupabase
-    ? liveSummary?.resultState.isCurrentVerified && liveSummary.resultState.verifiedSgi !== null
-      ? liveSummary.resultState.verifiedSgi.toFixed(2)
+  const resolvedLiveOverallSgi =
+    liveSummary?.overallSgi ??
+    (liveSummary?.resultState.isCurrentVerified && liveSummary.resultState.verifiedSgi !== null
+      ? liveSummary.resultState.verifiedSgi
+      : null);
+  const mockOverallSgi =
+    semesterTrends.length > 0
+      ? Math.round(
+          (semesterTrends.reduce((sum, s) => sum + s.sgi, 0) / semesterTrends.length) * 100
+        ) / 100
+      : null;
+
+  const overallSgiValue = isLiveSupabase
+    ? resolvedLiveOverallSgi !== null
+      ? resolvedLiveOverallSgi.toFixed(2)
       : "—"
-    : latestSem
-      ? latestSem.sgi.toFixed(2)
+    : mockOverallSgi !== null
+      ? mockOverallSgi.toFixed(2)
       : "—";
-  const currentSgiSubtext = isLiveSupabase
-    ? liveSummary?.resultState.kind === "INVALIDATED"
-      ? "Invalidated · Reopened workflow"
-      : liveSummary?.resultState.kind === "VERIFIED_CURRENT" &&
-          liveSummary.resultState.verifiedSgi !== null
-        ? `${getSgiGradeLabel(liveSummary.resultState.verifiedSgi)} · Verified`
+  const overallSgiSubtext = isLiveSupabase
+    ? resolvedLiveOverallSgi !== null
+      ? `${getSgiGradeLabel(resolvedLiveOverallSgi)} · ${liveSummary?.verifiedSemestersCount || 1} verified semester(s)`
+      : liveSummary?.resultState.kind === "INVALIDATED"
+        ? "Invalidated · Reopened workflow"
         : liveSummary?.resultState.kind === "PENDING"
           ? "Pending Mentor verification"
           : liveSummary?.resultState.kind === "RETURNED"
             ? "Returned for revision"
-            : "Not calculated yet"
-    : latestSem
-      ? `${getSgiGradeLabel(latestSem.sgi)} · Mock`
+            : "No verified semester SGI yet"
+    : mockOverallSgi !== null
+      ? `${getSgiGradeLabel(mockOverallSgi)} · ${semesterTrends.length} semesters (Mock)`
       : "No sample data";
-  const currentSgiBadge = isLiveSupabase
-    ? liveSummary?.resultState.badgeLabel ?? "Unavailable"
-    : "+0.33 vs Sem 3";
-  const currentSgiBadgeTone = isLiveSupabase
-    ? liveSummary?.resultState.badgeVariant === "success"
+  const overallSgiBadge = isLiveSupabase
+    ? resolvedLiveOverallSgi !== null
+      ? "Cumulative"
+      : liveSummary?.resultState.badgeLabel ?? "Unavailable"
+    : "Cumulative";
+  const overallSgiBadgeTone = isLiveSupabase
+    ? resolvedLiveOverallSgi !== null
       ? "positive"
       : "neutral"
     : "positive";
+
+  const mockPrevSem =
+    semesterTrends.filter((s) => s.semesterNumber < studentSemester).slice(-1)[0] ??
+    (semesterTrends.length >= 2 ? semesterTrends[semesterTrends.length - 2] : latestSem);
+  const lastSemGpaValue = isLiveSupabase
+    ? liveSummary?.lastSemGpa !== null && liveSummary?.lastSemGpa !== undefined
+      ? liveSummary.lastSemGpa.toFixed(2)
+      : "—"
+    : mockPrevSem
+      ? mockPrevSem.gpa.toFixed(2)
+      : "—";
+  const lastSemGpaSubtext = isLiveSupabase
+    ? liveSummary?.lastSemNo
+      ? `Semester ${liveSummary.lastSemNo} SGPA`
+      : studentSemester <= 1
+        ? "First semester in progress"
+        : "No previous semester GPA"
+    : mockPrevSem
+      ? `Semester ${mockPrevSem.semesterNumber} SGPA (Mock)`
+      : "No previous semester GPA";
+  const lastSemGpaBadge = isLiveSupabase
+    ? liveSummary?.lastSemGpa !== null && liveSummary?.lastSemGpa !== undefined
+      ? "Completed"
+      : "Unavailable"
+    : mockPrevSem
+      ? "Completed"
+      : "Unavailable";
+  const lastSemGpaBadgeTone =
+    (isLiveSupabase
+      ? liveSummary?.lastSemGpa !== null && liveSummary?.lastSemGpa !== undefined
+      : Boolean(mockPrevSem))
+      ? "positive"
+      : "neutral";
+  const lastSemTargetRoute = isLiveSupabase
+    ? liveSummary?.lastSemNo
+      ? `/academics/semester/${liveSummary.lastSemNo}`
+      : "/academics"
+    : mockPrevSem
+      ? `/academics/semester/${mockPrevSem.semesterNumber}`
+      : "/academics";
 
   return (
     <AppShell
@@ -476,42 +529,24 @@ export function StudentDashboardPage() {
         {/* Primary Overview KPI Grid (8 Clickable Cards Covering Every Metric) */}
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <KpiCard
-            label="Current SGI Score"
-            value={currentSgiValue}
-            subtext={currentSgiSubtext}
-            badgeText={currentSgiBadge}
-            badgeTone={currentSgiBadgeTone}
+            label="Overall SGI"
+            value={overallSgiValue}
+            subtext={overallSgiSubtext}
+            badgeText={overallSgiBadge}
+            badgeTone={overallSgiBadgeTone}
             icon={TrendingUp}
             accentClass="bg-primary/12 text-primary"
             to="/sgi-growth"
           />
           <KpiCard
-            label="Current Sem GPA"
-            value={
-              isLiveSupabase
-                ? liveSummary?.gpa !== null && liveSummary?.gpa !== undefined
-                  ? liveSummary.gpa.toFixed(2)
-                  : "—"
-                : latestSem
-                  ? latestSem.gpa.toFixed(2)
-                  : "—"
-            }
-            subtext={
-              isLiveSupabase
-                ? `Semester ${studentSemester} SGPA`
-                : `Semester ${studentSemester} SGPA (Mock)`
-            }
-            badgeText={
-              isLiveSupabase
-                ? liveSummary?.workflowStatus
-                  ? liveSummary.workflowStatus.replace(/_/g, " ")
-                  : "Unavailable"
-                : "In Progress"
-            }
-            badgeTone="neutral"
+            label="Last Sem GPA"
+            value={lastSemGpaValue}
+            subtext={lastSemGpaSubtext}
+            badgeText={lastSemGpaBadge}
+            badgeTone={lastSemGpaBadgeTone}
             icon={BookOpen}
             accentClass="bg-purple-500/12 text-purple-700 dark:text-purple-300"
-            to={`/academics/semester/${studentSemester}`}
+            to={lastSemTargetRoute}
           />
           <KpiCard
             label="Overall CGPA"
@@ -561,7 +596,9 @@ export function StudentDashboardPage() {
               isLiveSupabase
                 ? liveSummary?.attendancePct !== null &&
                   liveSummary?.attendancePct !== undefined
-                  ? "Recorded in live academic workflow"
+                  ? (liveSummary.attendanceHalfDayCount ?? 0) > 0
+                    ? `H1/H5 rule · ${liveSummary.attendanceHalfDayCount} half-day(s)`
+                    : "Recorded in live academic workflow"
                   : "No attendance records recorded yet"
                 : "H1/H5 rule · 1 subject watch"
             }

@@ -1,15 +1,27 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  ATTENDANCE_AUTO_LOCK_HOURS,
+  ATTENDANCE_AUTO_LOCK_MS,
+  DEFAULT_ATTENDANCE_TIME_SLOTS,
+  EXTRA_ATTENDANCE_TIME_SLOTS,
   OD_ACTIVITY_CATEGORIES,
   OD_ACTIVITY_LEVELS,
+  WEEKLY_ATTENDANCE_TIME_SLOTS,
   applyOdProofRetentionCleanup,
+  buildLiveWorkingCalendarConfig,
   classifyPeriodHalfDay,
   computeBatchHalfDayReport,
+  computeLiveHalfDayStudentAttendance,
   computeStudentSubjectAttendance,
   countWorkingDaysInclusive,
+  formatTime12Hour,
+  formatTimeRange12Hour,
   getAuthorizedBatchesForUser,
   getOdDeadlineDateIso,
+  mapLiveAlterationRow,
+  mapLiveWeeklyTimetableRow,
   resolveDailyTimetable,
+  resolveEffectiveAttendanceSessionLock,
   resolveOrganizerType,
   validateOdSupportingDocument,
 } from "./attendanceRules";
@@ -770,5 +782,332 @@ describe("SGI 2.0 Attendance Management Module — Rules & Workflows", () => {
     expect(batchReport.effectivePresentUnits).toBe(1);
     expect(batchReport.odUnits).toBe(1);
     expect(batchReport.avgPct).toBe(50);
+  });
+
+  it("enforces 14-hour auto-lock deadline, immediate lock override, and Admin-only unlock window calculation", () => {
+    expect(ATTENDANCE_AUTO_LOCK_HOURS).toBe(14);
+    expect(ATTENDANCE_AUTO_LOCK_MS).toBe(14 * 60 * 60 * 1000);
+
+    const markedAt = Date.parse("2026-12-16T08:00:00.000Z");
+    const autoLockAt = new Date(markedAt + ATTENDANCE_AUTO_LOCK_MS).toISOString();
+
+    // 1. Before 14 hours: unlocked with accurate countdown
+    const after4h = resolveEffectiveAttendanceSessionLock(
+      { locked: false, autoLockAt },
+      markedAt + 4 * 60 * 60 * 1000
+    );
+    expect(after4h.effectiveLocked).toBe(false);
+    expect(after4h.autoLockedExpired).toBe(false);
+    expect(after4h.lockLabel).toBe("Auto-locks in 10h 0m");
+
+    // 2. At / after 14 hours: automatically locked even before DB sweep
+    const at14h = resolveEffectiveAttendanceSessionLock(
+      { locked: false, autoLockAt },
+      markedAt + ATTENDANCE_AUTO_LOCK_MS
+    );
+    expect(at14h.effectiveLocked).toBe(true);
+    expect(at14h.autoLockedExpired).toBe(true);
+    expect(at14h.lockLabel).toMatch(/Auto-locked/i);
+
+    // 3. Immediate lock (`locked = true`): locked regardless of autoLockAt
+    const immediateLock = resolveEffectiveAttendanceSessionLock(
+      { locked: true, autoLockAt },
+      markedAt + 60_000
+    );
+    expect(immediateLock.effectiveLocked).toBe(true);
+    expect(immediateLock.autoLockedExpired).toBe(false);
+    expect(immediateLock.lockLabel).toMatch(/Admin unlock required/i);
+  });
+
+  it("maps live Supabase timetable, alteration, and calendar rows cleanly into resolveDailyTimetable", () => {
+    const slot = mapLiveWeeklyTimetableRow({
+      id: "tt-1",
+      batch_no: "2025-2029",
+      academic_year: "2026-2027",
+      semester_no: 3,
+      day_of_week: "Wed",
+      period_code: "H1",
+      subject_code: "CS3301",
+      subject_name: "Data Structures",
+      faculty_name: "Dr. Meenakshi",
+      room: "CSE-204",
+      created_by: "MTR-CSE-014",
+    });
+
+    const alt = mapLiveAlterationRow({
+      id: "alt-1",
+      effective_date: "2026-12-16",
+      academic_year: "2026-2027",
+      semester_no: 3,
+      batch_no: "2025-2029",
+      alteration_type: "FACULTY_SUBSTITUTION",
+      period_code: "H1",
+      revised_faculty_name: "Prof. Karthik",
+      reason: "Faculty OD duty",
+      published_by: "MTR-CSE-014",
+      published_by_name: "Dr. Meenakshi",
+      created_at: "2026-12-16T02:00:00Z",
+    });
+
+    const cal = buildLiveWorkingCalendarConfig(
+      [
+        {
+          id: "cal-1",
+          rule_kind: "HOLIDAY",
+          rule_date: "2026-12-25",
+          name_reason: "Christmas Holiday",
+          holiday_type: "PLANNED_HOLIDAY",
+          batch_no: null,
+        },
+      ],
+      { sundayHoliday: true, saturdayMode: "HOLIDAY" }
+    );
+
+    const wedSchedule = resolveDailyTimetable({
+      date: "2026-12-16",
+      batchCode: "2025-2029",
+      academicYear: "2026-2027",
+      semesterNumber: 3,
+      timeSlots: DEFAULT_ATTENDANCE_TIME_SLOTS,
+      weeklyTemplate: [slot],
+      alterations: [alt],
+      calendar: cal,
+    });
+    expect(wedSchedule.isHoliday).toBe(false);
+    expect(wedSchedule.periods).toHaveLength(1);
+    expect(wedSchedule.periods[0].substitutedFacultyName).toBe("Prof. Karthik");
+
+    const holidaySchedule = resolveDailyTimetable({
+      date: "2026-12-25",
+      batchCode: "2025-2029",
+      academicYear: "2026-2027",
+      semesterNumber: 3,
+      timeSlots: DEFAULT_ATTENDANCE_TIME_SLOTS,
+      weeklyTemplate: [slot],
+      alterations: [alt],
+      calendar: cal,
+    });
+    expect(holidaySchedule.isHoliday).toBe(true);
+    expect(holidaySchedule.periods).toHaveLength(0);
+  });
+
+  it("supports H1-H7 Mon-Sat weekly defaults, date-only H8-H10 extra hours, and one-off Sunday timetables", () => {
+    expect(WEEKLY_ATTENDANCE_TIME_SLOTS.map((t) => t.periodCode)).toEqual([
+      "H1",
+      "H2",
+      "H3",
+      "H4",
+      "H5",
+      "H6",
+      "H7",
+    ]);
+    expect(EXTRA_ATTENDANCE_TIME_SLOTS.map((t) => t.periodCode)).toEqual([
+      "H8",
+      "H9",
+      "H10",
+    ]);
+
+    const cal = buildLiveWorkingCalendarConfig([]);
+    expect(cal.saturdayMode).toBe("WORKING");
+    expect(cal.sundayHoliday).toBe(true);
+
+    const satSlot = mapLiveWeeklyTimetableRow({
+      id: "tt-sat-1",
+      batch_no: "2025-2029",
+      academic_year: "2026-2027",
+      semester_no: 3,
+      day_of_week: "Sat",
+      period_no: 1,
+      period_code: "H1",
+      subject_code: "CS3301",
+      subject_name: "Data Structures",
+      faculty_name: "Dr. Meenakshi",
+      room: "CSE-204",
+    });
+
+    const wedSlot = mapLiveWeeklyTimetableRow({
+      id: "tt-wed-1",
+      batch_no: "2025-2029",
+      academic_year: "2026-2027",
+      semester_no: 3,
+      day_of_week: "Wed",
+      period_no: 1,
+      period_code: "H1",
+      subject_code: "CS3301",
+      subject_name: "Data Structures",
+      faculty_name: "Dr. Meenakshi",
+      room: "CSE-204",
+    });
+
+    // Extra H8 class on Wednesday Dec 16 only
+    const extraH8Wed = mapLiveAlterationRow({
+      id: "alt-h8",
+      effective_date: "2026-12-16",
+      academic_year: "2026-2027",
+      semester_no: 3,
+      batch_no: "2025-2029",
+      alteration_type: "EXTRA_CLASS",
+      period_code: "H8",
+      revised_subject_code: "ATT301",
+      revised_subject_name: "Placement Training",
+      revised_faculty_name: "Dr. Meenakshi",
+      reason: "Extra hour after H7 on Dec 16",
+    });
+
+    // One-off Sunday schedule for Sun Dec 20 only
+    const sundayH1 = mapLiveAlterationRow({
+      id: "alt-sun-1",
+      effective_date: "2026-12-20",
+      academic_year: "2026-2027",
+      semester_no: 3,
+      batch_no: "2025-2029",
+      alteration_type: "EXTRA_CLASS",
+      period_code: "H1",
+      revised_subject_code: "CS3301",
+      revised_subject_name: "Data Structures",
+      revised_faculty_name: "Dr. Meenakshi",
+      reason: "Sunday special class",
+    });
+
+    // Saturday Dec 19 resolves Sat weekly H1
+    const satDec19 = resolveDailyTimetable({
+      date: "2026-12-19",
+      batchCode: "2025-2029",
+      academicYear: "2026-2027",
+      semesterNumber: 3,
+      timeSlots: DEFAULT_ATTENDANCE_TIME_SLOTS,
+      weeklyTemplate: [wedSlot, satSlot],
+      alterations: [extraH8Wed, sundayH1],
+      calendar: cal,
+    });
+    expect(satDec19.isHoliday).toBe(false);
+    expect(satDec19.periods.map((p) => p.periodCode)).toEqual(["H1"]);
+
+    // Wednesday Dec 16 gets H1 + extra H8; next Wednesday Dec 23 reverts to H1 only!
+    const wedDec16 = resolveDailyTimetable({
+      date: "2026-12-16",
+      batchCode: "2025-2029",
+      academicYear: "2026-2027",
+      semesterNumber: 3,
+      timeSlots: DEFAULT_ATTENDANCE_TIME_SLOTS,
+      weeklyTemplate: [wedSlot, satSlot],
+      alterations: [extraH8Wed, sundayH1],
+      calendar: cal,
+    });
+    expect(wedDec16.periods.map((p) => p.periodCode)).toEqual(["H1", "H8"]);
+
+    const wedDec23 = resolveDailyTimetable({
+      date: "2026-12-23",
+      batchCode: "2025-2029",
+      academicYear: "2026-2027",
+      semesterNumber: 3,
+      timeSlots: DEFAULT_ATTENDANCE_TIME_SLOTS,
+      weeklyTemplate: [wedSlot, satSlot],
+      alterations: [extraH8Wed, sundayH1],
+      calendar: cal,
+    });
+    expect(wedDec23.periods.map((p) => p.periodCode)).toEqual(["H1"]);
+
+    // Sunday Dec 20 renders one-off H1; next Sunday Dec 27 reverts to Sunday holiday!
+    const sunDec20 = resolveDailyTimetable({
+      date: "2026-12-20",
+      batchCode: "2025-2029",
+      academicYear: "2026-2027",
+      semesterNumber: 3,
+      timeSlots: DEFAULT_ATTENDANCE_TIME_SLOTS,
+      weeklyTemplate: [wedSlot, satSlot],
+      alterations: [extraH8Wed, sundayH1],
+      calendar: cal,
+    });
+    expect(sunDec20.isHoliday).toBe(false);
+    expect(sunDec20.periods.map((p) => p.periodCode)).toEqual(["H1"]);
+
+    const sunDec27 = resolveDailyTimetable({
+      date: "2026-12-27",
+      batchCode: "2025-2029",
+      academicYear: "2026-2027",
+      semesterNumber: 3,
+      timeSlots: DEFAULT_ATTENDANCE_TIME_SLOTS,
+      weeklyTemplate: [wedSlot, satSlot],
+      alterations: [extraH8Wed, sundayH1],
+      calendar: cal,
+    });
+    expect(sunDec27.isHoliday).toBe(true);
+    expect(sunDec27.periods).toHaveLength(0);
+  });
+
+  it("enforces exact H1-H7 timings (08:45..16:15) and calculates live Morning (AM_H1) & Afternoon (PM_H5) half-day attendance without AM_OTHER/PM_OTHER overwriting", () => {
+    expect(WEEKLY_ATTENDANCE_TIME_SLOTS.map((s) => `${s.periodCode}:${s.startTime}-${s.endTime}`)).toEqual([
+      "H1:08:45-09:35",
+      "H2:09:35-10:25",
+      "H3:10:45-11:35",
+      "H4:11:35-12:25",
+      "H5:13:25-14:15",
+      "H6:14:15-15:05",
+      "H7:15:25-16:15",
+    ]);
+    expect(EXTRA_ATTENDANCE_TIME_SLOTS[0]).toMatchObject({
+      periodCode: "H8",
+      startTime: "16:15",
+      endTime: "17:05",
+    });
+
+    const result = computeLiveHalfDayStudentAttendance({
+      sessions: [
+        // Day 1 Morning: H1 ABSENT, H2 & H3 PRESENT (Morning anchor H1=ABSENT must win over AM_OTHER!)
+        { id: "d1-h1", session_date: "2026-12-10", period_no: 1, half_day_slot: "AM_H1", subject_code: "CS3501", status: "CONDUCTED" },
+        { id: "d1-h2", session_date: "2026-12-10", period_no: 2, half_day_slot: "AM_OTHER", subject_code: "CS3502", status: "CONDUCTED" },
+        { id: "d1-h3", session_date: "2026-12-10", period_no: 3, half_day_slot: "AM_OTHER", subject_code: "CS3501", status: "CONDUCTED" },
+        // Day 1 Afternoon: H5 OD, H8 Extra ABSENT (Afternoon anchor H5=OD must win over PM_OTHER!)
+        { id: "d1-h5", session_date: "2026-12-10", period_no: 5, half_day_slot: "PM_H5", subject_code: "CS3503", status: "CONDUCTED" },
+        { id: "d1-h8", session_date: "2026-12-10", period_no: 8, half_day_slot: "PM_OTHER", subject_code: "CS3502", status: "CONDUCTED" },
+        // Day 2 Morning only: H1 PRESENT
+        { id: "d2-h1", session_date: "2026-12-11", period_no: 1, half_day_slot: "AM_H1", subject_code: "CS3501", status: "CONDUCTED" },
+      ],
+      records: [
+        { session_id: "d1-h1", mark_status: "ABSENT" },
+        { session_id: "d1-h2", mark_status: "PRESENT" },
+        { session_id: "d1-h3", mark_status: "PRESENT" },
+        { session_id: "d1-h5", mark_status: "OD" },
+        { session_id: "d1-h8", mark_status: "ABSENT" },
+        { session_id: "d2-h1", mark_status: "PRESENT" },
+      ],
+      subjectNamesByCode: {
+        CS3501: "Distributed Systems",
+        CS3502: "Compiler Design",
+        CS3503: "Machine Learning",
+      },
+    });
+
+    // 3 half-days total: d1-AM (ABSENT), d1-PM (OD), d2-AM (PRESENT) -> 2/3 = 66.7%
+    expect(result.halfDayConducted).toBe(3);
+    expect(result.halfDayAttended).toBe(2);
+    expect(result.morningUnits).toBe(2);
+    expect(result.morningPresentOrOd).toBe(1);
+    expect(result.afternoonUnits).toBe(1);
+    expect(result.afternoonPresentOrOd).toBe(1);
+    expect(result.overallHalfDayPct).toBe(66.7);
+
+    // Daily record anchors must NOT be overwritten by AM_OTHER / PM_OTHER
+    const day1 = result.dailyRecords.find((d) => d.date === "2026-12-10");
+    expect(day1?.am).toBe("ABSENT");
+    expect(day1?.pm).toBe("OD");
+
+    // Subject propagation follows half-day anchor rules
+    const cs3501 = result.subjects.find((s) => s.code === "CS3501");
+    expect(cs3501).toMatchObject({ conducted: 3, present: 1, absent: 2, odApproved: 0, pct: 33.3 });
+    const cs3502 = result.subjects.find((s) => s.code === "CS3502");
+    expect(cs3502).toMatchObject({ conducted: 2, present: 0, absent: 1, odApproved: 1, pct: 50 });
+    const cs3503 = result.subjects.find((s) => s.code === "CS3503");
+    expect(cs3503).toMatchObject({ conducted: 1, present: 0, absent: 0, odApproved: 1, pct: 100 });
+
+    // 12-hour AM/PM display formatting
+    expect(formatTime12Hour("00:05")).toBe("12:05 AM");
+    expect(formatTime12Hour("08:45")).toBe("08:45 AM");
+    expect(formatTime12Hour("12:25")).toBe("12:25 PM");
+    expect(formatTime12Hour("13:25")).toBe("01:25 PM");
+    expect(formatTime12Hour("16:15")).toBe("04:15 PM");
+    expect(formatTimeRange12Hour("13:25", "14:15")).toBe("01:25 PM – 02:15 PM");
+    expect(formatTimeRange12Hour("15:25", "16:15")).toBe("03:25 PM – 04:15 PM");
   });
 });

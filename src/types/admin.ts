@@ -64,6 +64,7 @@ export interface InstitutionalSemesterConfig {
   startDate: string;
   endDate: string;
   status: "OPEN" | "CLOSED" | "LOCKED";
+  linkAttendanceWithSgi?: boolean;
   reopenCount: number;
   updatedBy: string;
   updatedAt: string;

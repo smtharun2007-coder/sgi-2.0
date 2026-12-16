@@ -487,10 +487,18 @@ export function SemesterDetailPage() {
             : ""
         );
         setAttendanceInput(
-          liveBundle.academics.attendancePct !== null &&
-            liveBundle.academics.attendancePct !== undefined
-            ? String(liveBundle.academics.attendancePct)
-            : ""
+          liveBundle.linkAttendanceWithSgi
+            ? liveBundle.linkedAttendancePct !== null &&
+              liveBundle.linkedAttendancePct !== undefined
+              ? String(liveBundle.linkedAttendancePct)
+              : liveBundle.academics.attendancePct !== null &&
+                  liveBundle.academics.attendancePct !== undefined
+                ? String(liveBundle.academics.attendancePct)
+                : ""
+            : liveBundle.academics.attendancePct !== null &&
+                liveBundle.academics.attendancePct !== undefined
+              ? String(liveBundle.academics.attendancePct)
+              : ""
         );
         setCaGpa(
           liveBundle.academics.gpa !== null && liveBundle.academics.gpa !== undefined
@@ -550,7 +558,13 @@ export function SemesterDetailPage() {
         }
       } else {
         setPrevGpa("");
-        setAttendanceInput("");
+        setAttendanceInput(
+          liveBundle.linkAttendanceWithSgi &&
+            liveBundle.linkedAttendancePct !== null &&
+            liveBundle.linkedAttendancePct !== undefined
+            ? String(liveBundle.linkedAttendancePct)
+            : ""
+        );
         setCaGpa("");
         setCaCgpa("");
         setCreditCourses(0);
@@ -836,6 +850,11 @@ export function SemesterDetailPage() {
   const parsedMainProjects = parseManualNonNegativeInt(mainProjects);
   const projectsInputsValid = parsedMiniProjects !== null && parsedMainProjects !== null;
 
+  const linkAttendanceWithSgi = isLiveSupabase ? Boolean(liveBundle?.linkAttendanceWithSgi) : false;
+  const linkedAttendancePct = isLiveSupabase ? (liveBundle?.linkedAttendancePct ?? null) : null;
+  const linkedAttendanceHalfDays = isLiveSupabase ? (liveBundle?.linkedAttendanceHalfDays ?? 0) : 0;
+  const linkedAttendanceMissing = linkAttendanceWithSgi && linkedAttendancePct === null;
+
   const liveSgiPreview = calculateSgiBreakdown(
     {
       cat1OutOf10: catTotals.cat1OutOf10,
@@ -844,7 +863,12 @@ export function SemesterDetailPage() {
       gpa: parseSafeBoundedNumber(caGpa, 0, 10, semester.gpa ?? 0),
       cgpa: parseSafeBoundedNumber(caCgpa, 0, 10, semester.cgpa ?? 0),
       prevGpa: parseSafeBoundedNumber(prevGpa, 0, 10, 0),
-      attendancePct: parseSafeBoundedNumber(attendanceInput, 0, 100, semester.attendancePct ?? 0),
+      attendancePct: parseSafeBoundedNumber(
+        linkAttendanceWithSgi ? (linkedAttendancePct ?? semester.attendancePct ?? 0) : attendanceInput,
+        0,
+        100,
+        semester.attendancePct ?? 0
+      ),
       creditCourses: parseSafeBoundedNumber(creditCourses, 0, 100, 0),
       codingPlatforms: parseSafeBoundedNumber(codingPlatforms, 0, 100, 0),
       normalCourses: parseSafeBoundedNumber(normalCourses, 0, 100, 0),
@@ -1262,12 +1286,17 @@ export function SemesterDetailPage() {
       return;
     }
     const parsedPrevGpa = Number.parseFloat(prevGpa);
-    const parsedAttendance = Number.parseFloat(attendanceInput);
+    const parsedAttendance = linkAttendanceWithSgi
+      ? linkedAttendancePct
+      : Number.parseFloat(attendanceInput);
     if (!Number.isFinite(parsedPrevGpa) || parsedPrevGpa < 0 || parsedPrevGpa > 10) {
       setUploadError("Previous Semester GPA must be between 0 and 10.");
       return;
     }
-    if (!Number.isFinite(parsedAttendance) || parsedAttendance < 0 || parsedAttendance > 100) {
+    if (
+      !linkAttendanceWithSgi &&
+      (parsedAttendance === null || !Number.isFinite(parsedAttendance) || parsedAttendance < 0 || parsedAttendance > 100)
+    ) {
       setUploadError("Semester Attendance % must be between 0 and 100.");
       return;
     }
@@ -1282,7 +1311,13 @@ export function SemesterDetailPage() {
       try {
         await supabaseSemesterWorkflowApi.submitVerification(
           liveBundle.workflowId,
-          `Prev GPA: ${parsedPrevGpa.toFixed(2)}, Attendance: ${parsedAttendance.toFixed(1)}%`
+          `Prev GPA: ${parsedPrevGpa.toFixed(2)}, Attendance: ${
+            linkAttendanceWithSgi
+              ? parsedAttendance !== null && Number.isFinite(parsedAttendance)
+                ? `${parsedAttendance.toFixed(1)}% (Linked H1/H5)`
+                : "Linked with Attendance (Pending)"
+              : `${(parsedAttendance ?? 0).toFixed(1)}%`
+          }`
         );
         await reload();
         showToast("Verification snapshot submitted for Mentor approval.");
@@ -1464,7 +1499,15 @@ export function SemesterDetailPage() {
     const parsedGpa = Number.parseFloat(caGpa);
     const parsedCgpa = Number.parseFloat(caCgpa);
     const parsedPrevGpa = Number.parseFloat(prevGpa);
-    const parsedAttendance = Number.parseFloat(attendanceInput);
+    const parsedAttendance = linkAttendanceWithSgi
+      ? linkedAttendancePct
+      : Number.parseFloat(attendanceInput);
+    if (linkAttendanceWithSgi && (parsedAttendance === null || !Number.isFinite(parsedAttendance))) {
+      setUploadError(
+        "Attendance is linked with SGI for this semester, but no H1/H5 attendance sessions have been recorded for you yet."
+      );
+      return;
+    }
     if (
       !Number.isFinite(parsedGpa) ||
       parsedGpa < 0 ||
@@ -1475,6 +1518,7 @@ export function SemesterDetailPage() {
       !Number.isFinite(parsedPrevGpa) ||
       parsedPrevGpa < 0 ||
       parsedPrevGpa > 10 ||
+      parsedAttendance === null ||
       !Number.isFinite(parsedAttendance) ||
       parsedAttendance < 0 ||
       parsedAttendance > 100
@@ -2599,17 +2643,44 @@ export function SemesterDetailPage() {
                     />
                   </div>
                   <div>
-                    <Label className="text-xs">Semester Attendance %</Label>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label className="text-xs">Semester Attendance %</Label>
+                      <Badge
+                        variant={linkAttendanceWithSgi ? "success" : "outline"}
+                        className="text-[10px]"
+                      >
+                        {linkAttendanceWithSgi ? "Linked with Attendance" : "Manual Input"}
+                      </Badge>
+                    </div>
                     <Input
                       type="number"
                       step="0.1"
                       max={100}
                       min={0}
-                      disabled={!workflow.canSubmitVerify}
-                      value={attendanceInput}
-                      onChange={(e) => setAttendanceInput(e.target.value)}
+                      readOnly={linkAttendanceWithSgi}
+                      disabled={!workflow.canSubmitVerify || linkAttendanceWithSgi}
+                      value={
+                        linkAttendanceWithSgi
+                          ? linkedAttendancePct !== null
+                            ? String(linkedAttendancePct)
+                            : ""
+                          : attendanceInput
+                      }
+                      onChange={(e) => {
+                        if (!linkAttendanceWithSgi) setAttendanceInput(e.target.value);
+                      }}
+                      placeholder={
+                        linkAttendanceWithSgi ? "No H1/H5 sessions recorded yet" : "e.g. 90.8"
+                      }
                       className="mt-1 h-9 text-xs"
                     />
+                    {linkAttendanceWithSgi && (
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        {linkedAttendancePct !== null
+                          ? `Auto-fetched from Attendance (${linkedAttendancePct.toFixed(1)}% across ${linkedAttendanceHalfDays} H1/H5 half-day unit(s)).`
+                          : "Linked with live Attendance (waiting for marked H1/H5 sessions)."}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="space-y-3 rounded-xl border border-border/80 bg-muted/20 p-3.5 text-xs">
@@ -3305,6 +3376,50 @@ export function SemesterDetailPage() {
               </CardHeader>
               <CardContent>
                 <form onSubmit={handleSubmitSgi} className="space-y-4">
+                  <div className="rounded-xl border border-border/80 bg-muted/20 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label className="text-xs font-semibold">
+                        Semester Overall Attendance % (Discipline Pillar)
+                      </Label>
+                      <Badge
+                        variant={linkAttendanceWithSgi ? "success" : "outline"}
+                        className="text-[10px]"
+                      >
+                        {linkAttendanceWithSgi ? "Linked with Attendance (H1/H5)" : "Manual Input"}
+                      </Badge>
+                    </div>
+                    <Input
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      max={100}
+                      readOnly={linkAttendanceWithSgi}
+                      disabled={!workflow.canSubmitCalculateSgi || linkAttendanceWithSgi}
+                      value={
+                        linkAttendanceWithSgi
+                          ? linkedAttendancePct !== null
+                            ? String(linkedAttendancePct)
+                            : ""
+                          : attendanceInput
+                      }
+                      onChange={(e) => {
+                        if (!linkAttendanceWithSgi) setAttendanceInput(e.target.value);
+                      }}
+                      placeholder={
+                        linkAttendanceWithSgi
+                          ? "Waiting for marked H1/H5 attendance sessions"
+                          : "Enter semester attendance % (0–100)"
+                      }
+                      className="mt-1.5 h-8 text-xs"
+                    />
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      {linkAttendanceWithSgi
+                        ? linkedAttendancePct !== null
+                          ? `Auto-synced from Overall Semester Attendance (${linkedAttendancePct.toFixed(1)}% across ${linkedAttendanceHalfDays} H1/H5 half-day(s)). Manual input disabled by Admin.`
+                          : "Admin linked Attendance with SGI for this semester. Mark H1/H5 attendance before submitting SGI."
+                        : "Manual mode: enter your semester attendance percentage (0–100) for SGI calculation."}
+                    </p>
+                  </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div>
                       <Label className="text-xs">Credit Courses (3 pts)</Label>
@@ -3541,6 +3656,14 @@ export function SemesterDetailPage() {
                       )}
                       {workflow.canSubmitCalculateSgi && (
                         <div className="space-y-3 border-t border-border pt-3">
+                          {linkedAttendanceMissing && (
+                            <div
+                              role="alert"
+                              className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                            >
+                              Attendance is linked with SGI for this semester, but no H1/H5 attendance sessions have been recorded for you yet.
+                            </div>
+                          )}
                           {!projectsInputsValid && (
                             <div
                               role="alert"
@@ -3562,13 +3685,19 @@ export function SemesterDetailPage() {
                             <Button
                               type="submit"
                               size="sm"
-                              disabled={Boolean(submittingStep) || !projectsInputsValid}
+                              disabled={
+                                Boolean(submittingStep) ||
+                                !projectsInputsValid ||
+                                linkedAttendanceMissing
+                              }
                             >
                               {submittingStep === "SGI_CALCULATION"
                                 ? "Submitting..."
-                                : projectsInputsValid
-                                  ? "Submit Projects & SGI for Mentor Approval"
-                                  : "Enter Projects to Submit SGI"}
+                                : linkedAttendanceMissing
+                                  ? "Attendance Sessions Required"
+                                  : projectsInputsValid
+                                    ? "Submit Projects & SGI for Mentor Approval"
+                                    : "Enter Projects to Submit SGI"}
                             </Button>
                           </div>
                         </div>

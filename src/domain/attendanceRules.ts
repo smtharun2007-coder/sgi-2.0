@@ -4,6 +4,7 @@ import type {
   AttendanceOdApplication,
   AttendanceSessionRecord,
   BatchAssignment,
+  DailyAlterationType,
   DailyTimetableAlteration,
   DayOfWeek,
   HalfDaySessionSlot,
@@ -272,9 +273,12 @@ export function resolveDailyTimetable(params: {
 
   const fullDayCancel = dayAlts.find((a) => a.type === "FULL_DAY_CANCELLED");
   const slotByCode = new Map(params.timeSlots.map((t) => [t.periodCode, t]));
+  const hasSundayDateSchedule =
+    dayStatus.holidayReason === "Sunday Weekly Holiday" &&
+    dayAlts.some((a) => a.type === "EXTRA_CLASS" || a.type === "COLLEGE_EVENT");
 
-  // Holidays generate NO normal classes, though explicit approved events/extra classes may still be inspected if non-holiday
-  if (dayStatus.isHoliday) {
+  // Holidays generate NO normal classes; however a Sunday with explicit date-specific extra/Sunday classes renders ONLY those classes for that date
+  if (dayStatus.isHoliday && !hasSundayDateSchedule) {
     return {
       date: params.date,
       batchCode: params.batchCode,
@@ -290,7 +294,7 @@ export function resolveDailyTimetable(params: {
 
   const dow = dayStatus.effectiveDayOfWeek;
   const baseRows =
-    dow === "Sun"
+    dow === "Sun" || hasSundayDateSchedule
       ? []
       : params.weeklyTemplate.filter(
         (w) =>
@@ -398,7 +402,7 @@ export function resolveDailyTimetable(params: {
     } else if (alt.type === "TIMING_ALTERATION" && target) {
       if (alt.revisedStartTime) target.startTime = alt.revisedStartTime;
       if (alt.revisedEndTime) target.endTime = alt.revisedEndTime;
-      target.alterationNotes = `Timing altered (${target.startTime}–${target.endTime}): ${alt.reason}`;
+      target.alterationNotes = `Timing altered (${formatTimeRange12Hour(target.startTime, target.endTime)}): ${alt.reason}`;
     } else if (alt.type === "COLLEGE_EVENT") {
       const slot = slotByCode.get(alt.periodCode);
       const baseExisting = target ?? {
@@ -406,8 +410,8 @@ export function resolveDailyTimetable(params: {
         periodNumber:
           slot?.periodNumber ??
           (Number.parseInt(alt.periodCode.replace(/\D/g, ""), 10) || 1),
-        startTime: alt.revisedStartTime || slot?.startTime || "10:40",
-        endTime: alt.revisedEndTime || slot?.endTime || "12:20",
+        startTime: alt.revisedStartTime || slot?.startTime || "10:45",
+        endTime: alt.revisedEndTime || slot?.endTime || "12:25",
         subjectCode: "EVENT",
         subjectName: alt.eventTitle || "College Function / Event",
         assignedFacultyName: alt.publishedByName,
@@ -1133,4 +1137,416 @@ export function applyOdProofRetentionCleanup(
     return od;
   });
   return { cleaned, purgedIds };
+}
+
+export const ATTENDANCE_AUTO_LOCK_HOURS = 14;
+export const ATTENDANCE_AUTO_LOCK_MS = ATTENDANCE_AUTO_LOCK_HOURS * 60 * 60 * 1000;
+
+/**
+ * Evaluates effective attendance session lock state combining explicit lock (`locked = true`)
+ * with the automatic 14-hour server deadline (`auto_lock_at`).
+ */
+export function resolveEffectiveAttendanceSessionLock(
+  session: {
+    locked: boolean;
+    autoLockAt?: string | null;
+    status?: string | null;
+  },
+  nowMs: number = Date.now()
+): {
+  effectiveLocked: boolean;
+  autoLockedExpired: boolean;
+  remainingMs: number;
+  lockLabel: string;
+} {
+  if (session.locked) {
+    return {
+      effectiveLocked: true,
+      autoLockedExpired: false,
+      remainingMs: 0,
+      lockLabel: "Locked (Admin unlock required)",
+    };
+  }
+
+  if (session.autoLockAt) {
+    const deadlineMs = Date.parse(session.autoLockAt);
+    if (Number.isFinite(deadlineMs)) {
+      const remainingMs = Math.max(0, deadlineMs - nowMs);
+      if (remainingMs === 0) {
+        return {
+          effectiveLocked: true,
+          autoLockedExpired: true,
+          remainingMs: 0,
+          lockLabel: "Auto-locked (14h elapsed)",
+        };
+      }
+      const totalMins = Math.max(1, Math.ceil(remainingMs / 60_000));
+      const hrs = Math.floor(totalMins / 60);
+      const mins = totalMins % 60;
+      const countdown = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+      return {
+        effectiveLocked: false,
+        autoLockedExpired: false,
+        remainingMs,
+        lockLabel: `Auto-locks in ${countdown}`,
+      };
+    }
+  }
+
+  return {
+    effectiveLocked: false,
+    autoLockedExpired: false,
+    remainingMs: 0,
+    lockLabel: "Unlocked",
+  };
+}
+
+export const DEFAULT_ATTENDANCE_TIME_SLOTS: TimeSlotMaster[] = [
+  { periodNumber: 1, periodCode: "H1", startTime: "08:45", endTime: "09:35" },
+  { periodNumber: 2, periodCode: "H2", startTime: "09:35", endTime: "10:25" },
+  { periodNumber: 3, periodCode: "H3", startTime: "10:45", endTime: "11:35" },
+  { periodNumber: 4, periodCode: "H4", startTime: "11:35", endTime: "12:25" },
+  { periodNumber: 5, periodCode: "H5", startTime: "13:25", endTime: "14:15" },
+  { periodNumber: 6, periodCode: "H6", startTime: "14:15", endTime: "15:05" },
+  { periodNumber: 7, periodCode: "H7", startTime: "15:25", endTime: "16:15" },
+  { periodNumber: 8, periodCode: "H8", startTime: "16:15", endTime: "17:05" },
+  { periodNumber: 9, periodCode: "H9", startTime: "17:05", endTime: "17:55" },
+  { periodNumber: 10, periodCode: "H10", startTime: "17:55", endTime: "18:45" },
+];
+
+export function formatTime12Hour(timeStr: string | null | undefined): string {
+  const raw = String(timeStr ?? "").trim();
+  if (!raw) return "";
+  if (/[ap]\.?m\.?/i.test(raw)) return raw;
+  const match = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(raw);
+  if (!match) return raw;
+  const hour24 = Number(match[1]);
+  const minute = Number(match[2]);
+  if (!Number.isFinite(hour24) || !Number.isFinite(minute) || hour24 < 0 || hour24 > 23 || minute < 0 || minute > 59) {
+    return raw;
+  }
+  const period = hour24 >= 12 ? "PM" : "AM";
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${String(hour12).padStart(2, "0")}:${String(minute).padStart(2, "0")} ${period}`;
+}
+
+export function formatTimeRange12Hour(
+  startTime: string | null | undefined,
+  endTime: string | null | undefined
+): string {
+  const start = formatTime12Hour(startTime);
+  const end = formatTime12Hour(endTime);
+  if (start && end) return `${start} – ${end}`;
+  return start || end || "";
+}
+
+export const WEEKLY_ATTENDANCE_TIME_SLOTS: TimeSlotMaster[] =
+  DEFAULT_ATTENDANCE_TIME_SLOTS.slice(0, 7);
+
+export const EXTRA_ATTENDANCE_TIME_SLOTS: TimeSlotMaster[] =
+  DEFAULT_ATTENDANCE_TIME_SLOTS.slice(7);
+
+export function mapLiveWeeklyTimetableRow(row: Record<string, any>): WeeklyTimetableEntry {
+  return {
+    id: String(row.id ?? ""),
+    batchCode: String(row.batch_no ?? ""),
+    academicYear: String(row.academic_year ?? ""),
+    semesterNumber: Number(row.semester_no ?? 1),
+    dayOfWeek: String(row.day_of_week ?? "Mon") as Exclude<DayOfWeek, "Sun">,
+    periodCode: String(row.period_code ?? `H${Number(row.period_no ?? 1)}`),
+    subjectCode: String(row.subject_code ?? ""),
+    subjectName: String(row.subject_name ?? ""),
+    facultyId: String(row.created_by ?? ""),
+    facultyName: String(row.faculty_name ?? ""),
+    room: String(row.room ?? ""),
+  };
+}
+
+export function mapLiveAlterationRow(row: Record<string, any>): DailyTimetableAlteration {
+  return {
+    id: String(row.id ?? ""),
+    effectiveDate: String(row.effective_date ?? ""),
+    academicYear: String(row.academic_year ?? ""),
+    semesterNumber: Number(row.semester_no ?? 1),
+    batchCodes: [String(row.batch_no ?? "")].filter(Boolean),
+    type: String(row.alteration_type ?? "FACULTY_SUBSTITUTION") as DailyAlterationType,
+    periodCode: String(row.period_code ?? "H1"),
+    exchangeWithPeriodCode: row.exchange_with_period_code
+      ? String(row.exchange_with_period_code)
+      : undefined,
+    revisedSubjectCode: row.revised_subject_code ? String(row.revised_subject_code) : undefined,
+    revisedSubjectName: row.revised_subject_name ? String(row.revised_subject_name) : undefined,
+    revisedFacultyName: row.revised_faculty_name ? String(row.revised_faculty_name) : undefined,
+    revisedStartTime: row.revised_start_time ? String(row.revised_start_time) : undefined,
+    revisedEndTime: row.revised_end_time ? String(row.revised_end_time) : undefined,
+    eventTitle: row.event_title ? String(row.event_title) : undefined,
+    isNonTeachingEvent: Boolean(row.is_non_teaching_event),
+    reason: String(row.reason ?? ""),
+    publishedBy: String(row.published_by ?? ""),
+    publishedByName: String(row.published_by_name ?? ""),
+    publishedAt: String(row.created_at ?? ""),
+  };
+}
+
+export function buildLiveWorkingCalendarConfig(
+  rulesRows: Array<Record<string, any>>,
+  settingValue?: Record<string, any> | null
+): WorkingCalendarConfig {
+  const holidays = rulesRows
+    .filter((r) => String(r.rule_kind ?? "") === "HOLIDAY")
+    .map((r) => ({
+      id: String(r.id ?? ""),
+      date: String(r.rule_date ?? ""),
+      name: String(r.name_reason ?? ""),
+      type: (String(r.holiday_type ?? "PLANNED_HOLIDAY") === "SPECIAL_HOLIDAY"
+        ? "SPECIAL_HOLIDAY"
+        : "PLANNED_HOLIDAY") as "PLANNED_HOLIDAY" | "SPECIAL_HOLIDAY",
+      batchCodes: r.batch_no ? [String(r.batch_no)] : undefined,
+    }));
+  const specialWorkingDays = rulesRows
+    .filter((r) => String(r.rule_kind ?? "") === "SPECIAL_WORKING")
+    .map((r) => ({
+      id: String(r.id ?? ""),
+      date: String(r.rule_date ?? ""),
+      templateDayOfWeek: String(r.template_day ?? "Fri") as Exclude<DayOfWeek, "Sun">,
+      reason: String(r.name_reason ?? ""),
+      batchCodes: r.batch_no ? [String(r.batch_no)] : undefined,
+    }));
+  return {
+    sundayHoliday: settingValue?.sundayHoliday !== false,
+    saturdayMode: settingValue?.saturdayMode === "HOLIDAY" ? "HOLIDAY" : "WORKING",
+    holidays,
+    specialWorkingDays,
+  };
+}
+
+export type LiveHalfDayMark = "PRESENT" | "OD" | "ABSENT";
+
+export interface LiveHalfDayAttendanceSessionRow {
+  id: string;
+  session_date: string;
+  period_no?: number | null;
+  half_day_slot?: string | null;
+  subject_code?: string | null;
+  status?: string | null;
+}
+
+export interface LiveHalfDayAttendanceRecordRow {
+  session_id: string;
+  mark_status?: string | null;
+}
+
+export interface LiveHalfDaySubjectSummary {
+  code: string;
+  name: string;
+  conducted: number;
+  present: number;
+  odApproved: number;
+  absent: number;
+  pct: number;
+}
+
+export interface LiveHalfDayDailyRecord {
+  date: string;
+  am: LiveHalfDayMark | "UNMARKED";
+  pm: LiveHalfDayMark | "UNMARKED";
+  subjects: string[];
+}
+
+export interface LiveHalfDayAttendanceResult {
+  halfDayConducted: number;
+  halfDayAttended: number;
+  presentHalfDays: number;
+  odHalfDays: number;
+  absentHalfDays: number;
+  morningUnits: number;
+  morningPresentOrOd: number;
+  afternoonUnits: number;
+  afternoonPresentOrOd: number;
+  overallHalfDayPct: number | null;
+  subjects: LiveHalfDaySubjectSummary[];
+  dailyRecords: LiveHalfDayDailyRecord[];
+}
+
+function normalizeLiveAttendanceMark(raw: unknown): LiveHalfDayMark | null {
+  const upper = String(raw ?? "").trim().toUpperCase();
+  if (upper === "PRESENT" || upper === "OD" || upper === "ABSENT") {
+    return upper;
+  }
+  return null;
+}
+
+export function computeLiveHalfDayStudentAttendance(params: {
+  sessions: LiveHalfDayAttendanceSessionRow[];
+  records: LiveHalfDayAttendanceRecordRow[];
+  subjectNamesByCode?: Map<string, string> | Record<string, string>;
+}): LiveHalfDayAttendanceResult {
+  const { sessions, records, subjectNamesByCode } = params;
+
+  const getSubjectName = (code: string): string => {
+    if (!subjectNamesByCode) return code;
+    if (subjectNamesByCode instanceof Map) {
+      return subjectNamesByCode.get(code) ?? code;
+    }
+    return subjectNamesByCode[code] ?? code;
+  };
+
+  const markBySession = new Map<string, LiveHalfDayMark>();
+  for (const r of records) {
+    const sid = String(r.session_id ?? "");
+    const mark = normalizeLiveAttendanceMark(r.mark_status);
+    if (sid && mark) {
+      markBySession.set(sid, mark);
+    }
+  }
+
+  const bySubject = new Map<
+    string,
+    { code: string; name: string; conducted: number; present: number; odApproved: number; absent: number }
+  >();
+
+  if (subjectNamesByCode instanceof Map) {
+    for (const [code, name] of subjectNamesByCode.entries()) {
+      bySubject.set(code, { code, name: name || code, conducted: 0, present: 0, odApproved: 0, absent: 0 });
+    }
+  } else if (subjectNamesByCode) {
+    for (const [code, name] of Object.entries(subjectNamesByCode)) {
+      bySubject.set(code, { code, name: name || code, conducted: 0, present: 0, odApproved: 0, absent: 0 });
+    }
+  }
+
+  const byDate = new Map<
+    string,
+    {
+      morning: LiveHalfDayAttendanceSessionRow[];
+      afternoon: LiveHalfDayAttendanceSessionRow[];
+      subjectTags: string[];
+    }
+  >();
+
+  for (const sess of sessions) {
+    if (String(sess.status ?? "").trim().toUpperCase() !== "CONDUCTED") continue;
+    const dateIso = String(sess.session_date ?? "").trim();
+    if (!dateIso) continue;
+
+    const bucket = byDate.get(dateIso) ?? { morning: [], afternoon: [], subjectTags: [] };
+    const slotStr = String(sess.half_day_slot ?? "").trim().toUpperCase();
+    const periodNo = Number(sess.period_no ?? 1);
+    const isMorning = slotStr.startsWith("AM") || (!slotStr.startsWith("PM") && periodNo <= 4);
+
+    if (isMorning) {
+      bucket.morning.push(sess);
+    } else {
+      bucket.afternoon.push(sess);
+    }
+
+    const mark = markBySession.get(String(sess.id ?? ""));
+    const code = String(sess.subject_code ?? "GENERAL");
+    if (mark) {
+      bucket.subjectTags.push(`${code}:${mark}`);
+    }
+    byDate.set(dateIso, bucket);
+  }
+
+  let halfDayConducted = 0;
+  let presentHalfDays = 0;
+  let odHalfDays = 0;
+  let absentHalfDays = 0;
+  let morningUnits = 0;
+  let morningPresentOrOd = 0;
+  let afternoonUnits = 0;
+  let afternoonPresentOrOd = 0;
+
+  const dailyRecords: LiveHalfDayDailyRecord[] = [];
+  const sortedDates = Array.from(byDate.keys()).sort((a, b) => b.localeCompare(a));
+
+  const applyHalfDay = (
+    slotSessions: LiveHalfDayAttendanceSessionRow[],
+    isMorning: boolean
+  ): LiveHalfDayMark | "UNMARKED" => {
+    const anchor = slotSessions.find((s) => {
+      const slotStr = String(s.half_day_slot ?? "").trim().toUpperCase();
+      const pNo = Number(s.period_no ?? 0);
+      return isMorning
+        ? slotStr === "AM_H1" || (slotStr === "" && pNo === 1)
+        : slotStr === "PM_H5" || (slotStr === "" && pNo === 5);
+    });
+    if (!anchor) return "UNMARKED";
+
+    const anchorMark = markBySession.get(String(anchor.id ?? ""));
+    if (!anchorMark) return "UNMARKED";
+
+    halfDayConducted += 1;
+    if (anchorMark === "PRESENT") presentHalfDays += 1;
+    else if (anchorMark === "OD") odHalfDays += 1;
+    else absentHalfDays += 1;
+
+    if (isMorning) {
+      morningUnits += 1;
+      if (anchorMark !== "ABSENT") morningPresentOrOd += 1;
+    } else {
+      afternoonUnits += 1;
+      if (anchorMark !== "ABSENT") afternoonPresentOrOd += 1;
+    }
+
+    for (const sess of slotSessions) {
+      const code = String(sess.subject_code ?? "GENERAL");
+      const row = bySubject.get(code) ?? {
+        code,
+        name: getSubjectName(code),
+        conducted: 0,
+        present: 0,
+        odApproved: 0,
+        absent: 0,
+      };
+      row.conducted += 1;
+      if (anchorMark === "PRESENT") row.present += 1;
+      else if (anchorMark === "OD") row.odApproved += 1;
+      else row.absent += 1;
+      bySubject.set(code, row);
+    }
+
+    return anchorMark;
+  };
+
+  for (const dateIso of sortedDates) {
+    const bucket = byDate.get(dateIso)!;
+    const am = applyHalfDay(bucket.morning, true);
+    const pm = applyHalfDay(bucket.afternoon, false);
+    dailyRecords.push({
+      date: dateIso,
+      am,
+      pm,
+      subjects: bucket.subjectTags,
+    });
+  }
+
+  const halfDayAttended = presentHalfDays + odHalfDays;
+  const overallHalfDayPct =
+    halfDayConducted > 0
+      ? Math.round((halfDayAttended / halfDayConducted) * 1000) / 10
+      : null;
+
+  const subjects: LiveHalfDaySubjectSummary[] = Array.from(bySubject.values()).map((row) => ({
+    ...row,
+    pct:
+      row.conducted > 0
+        ? Math.round(((row.present + row.odApproved) / row.conducted) * 1000) / 10
+        : 0,
+  }));
+
+  return {
+    halfDayConducted,
+    halfDayAttended,
+    presentHalfDays,
+    odHalfDays,
+    absentHalfDays,
+    morningUnits,
+    morningPresentOrOd,
+    afternoonUnits,
+    afternoonPresentOrOd,
+    overallHalfDayPct,
+    subjects,
+    dailyRecords,
+  };
 }

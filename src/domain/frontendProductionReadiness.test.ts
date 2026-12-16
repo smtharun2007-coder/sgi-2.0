@@ -113,7 +113,13 @@ describe("SGI 2.0 — Frontend Cleanup, Mock Removal & GitHub Readiness", () => 
       },
       {
         file: "src/features/mentor/profile/MentorProfileSupportPage.tsx",
-        tokens: ["fetchLiveOwnProfileDetails", "updateLiveOwnProfileFields"],
+        tokens: [
+          "fetchLiveOwnProfileDetails",
+          "updateLiveOwnProfileFields",
+          "submitSupportRequest",
+          "fetchLiveSupportRequestsForUser",
+          "retrySupportEmailDelivery",
+        ],
       },
       {
         file: "src/features/admin/dashboard/AdminDashboardPage.tsx",
@@ -524,5 +530,94 @@ describe("SGI 2.0 — Frontend Cleanup, Mock Removal & GitHub Readiness", () => 
     expect(adminSapSrc).not.toContain("until dedicated Supabase SAP governance RPCs are implemented");
     expect(adminSapSrc).toContain("createSemesterInDb");
     expect(adminSapSrc).toContain("updateSemesterStatusInDb");
+  });
+
+  it("enforces 14-hour attendance auto-lock and Admin-only unlock across Migration 0028, Mentor UI, and Admin UI", () => {
+    const migration0028 = fs.readFileSync(
+      path.join(
+        ROOT,
+        "supabase/migrations/202612060028_attendance_14h_autolock_and_admin_unlock.sql"
+      ),
+      "utf8"
+    );
+    expect(migration0028).toContain("ADD COLUMN IF NOT EXISTS auto_lock_at timestamptz");
+    expect(migration0028).toContain("interval '14 hours'");
+    expect(migration0028).toContain("CREATE OR REPLACE FUNCTION public.mentor_mark_attendance_session(");
+    expect(migration0028).toContain("CREATE OR REPLACE FUNCTION public.admin_set_attendance_session_lock(");
+    expect(migration0028).toContain("v_admin.role <> 'admin'");
+    expect(migration0028).toContain("CREATE OR REPLACE FUNCTION public.auto_lock_expired_attendance_sessions()");
+    expect(migration0028).toContain("GRANT EXECUTE ON FUNCTION public.auto_lock_expired_attendance_sessions()\n  TO service_role;");
+    expect(migration0028).toContain("GRANT EXECUTE ON FUNCTION public.admin_set_attendance_session_lock(uuid, boolean, text)\n  TO authenticated;");
+    expect(migration0028).toContain("ATTENDANCE_SESSION_UNLOCKED");
+    expect(migration0028).toContain("ATTENDANCE_SESSION_AUTO_LOCKED");
+
+    const mentorAttSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/mentor/attendance/MentorAttendancePage.tsx"),
+      "utf8"
+    );
+    expect(mentorAttSrc).toContain("resolveEffectiveAttendanceSessionLock");
+    expect(mentorAttSrc).toContain("Lock session immediately after saving");
+    expect(mentorAttSrc).toContain("locks automatically after 14 hours");
+
+    const adminAttSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/admin/attendance/AdminAttendancePage.tsx"),
+      "utf8"
+    );
+    expect(adminAttSrc).toContain("adminSetLiveAttendanceSessionLockRpc");
+    expect(adminAttSrc).toContain("Unlock Attendance Session (Admin Only)");
+    expect(adminAttSrc).toContain("Mandatory Governance Reason");
+
+    // 6. Migration 0029 + live parity tabs across Student, Mentor, and Admin Attendance
+    const migration0029 = fs.readFileSync(
+      path.join(
+        ROOT,
+        "supabase/migrations/202612060029_live_attendance_timetable_calendar_corrections.sql"
+      ),
+      "utf8"
+    );
+    expect(migration0029).toContain("CREATE TABLE IF NOT EXISTS public.attendance_weekly_timetable");
+    expect(migration0029).toContain("CREATE TABLE IF NOT EXISTS public.attendance_daily_alterations");
+    expect(migration0029).toContain("CREATE TABLE IF NOT EXISTS public.attendance_calendar_rules");
+    expect(migration0029).toContain("CREATE TABLE IF NOT EXISTS public.attendance_correction_requests");
+    expect(migration0029).toContain("CREATE OR REPLACE FUNCTION public.upsert_live_weekly_timetable_slot");
+    expect(migration0029).toContain("CREATE OR REPLACE FUNCTION public.publish_live_attendance_alteration");
+    expect(migration0029).toContain("CREATE OR REPLACE FUNCTION public.admin_upsert_attendance_calendar_rule");
+    expect(migration0029).toContain("CREATE OR REPLACE FUNCTION public.mentor_submit_attendance_correction_request");
+    expect(migration0029).toContain("CREATE OR REPLACE FUNCTION public.admin_decide_attendance_correction");
+
+    const stuAttSrc2 = fs.readFileSync(
+      path.join(ROOT, "src/features/student/attendance/AttendancePage.tsx"),
+      "utf8"
+    );
+    expect(stuAttSrc2).not.toContain("Weekly timetable is not configured in live database");
+    expect(stuAttSrc2).toContain("liveDailySchedule");
+    expect(stuAttSrc2).toContain("liveWeeklyTimetable");
+
+    expect(mentorAttSrc).toContain("upsertLiveWeeklyTimetableSlotRpc");
+    expect(mentorAttSrc).toContain("publishLiveAttendanceAlterationRpc");
+    expect(mentorAttSrc).toContain("submitLiveAttendanceCorrectionRpc");
+
+    expect(adminAttSrc).toContain("exportLiveCsvReport");
+    expect(adminAttSrc).toContain("decideLiveAttendanceCorrectionRpc");
+    expect(adminAttSrc).toContain("adminUpsertLiveCalendarRuleRpc");
+
+    // 7. Migration 0030 aligns H1-H7 weekly timetable, H8-H10 date-only extra hours, Sunday one-off timetables, and attendance-only subjects
+    const migration0030 = fs.readFileSync(
+      path.join(
+        ROOT,
+        "supabase/migrations/202612060030_attendance_h1_h7_extra_hours_sunday_and_att_only_subjects.sql"
+      ),
+      "utf8"
+    );
+    expect(migration0030).toContain("ADD COLUMN IF NOT EXISTS attendance_only boolean");
+    expect(migration0030).toContain("CREATE OR REPLACE FUNCTION public.mentor_or_admin_create_attendance_only_subject");
+    expect(migration0030).toContain("COALESCE(subj.attendance_only, FALSE) = FALSE");
+    expect(migration0030).toContain("CHECK (period_no BETWEEN 1 AND 7)");
+    expect(migration0030).toContain("CHECK (period_no BETWEEN 1 AND 10)");
+    expect(mentorAttSrc).toContain("WEEKLY_ATTENDANCE_TIME_SLOTS");
+    expect(mentorAttSrc).toContain("EXTRA_ATTENDANCE_TIME_SLOTS");
+    expect(mentorAttSrc).toContain("createLiveAttendanceOnlySubjectRpc");
+    expect(mentorAttSrc).toContain("Create Sunday Timetable Hour");
+    expect(mentorAttSrc).toContain("Add Extra Hour (After H7)");
   });
 });

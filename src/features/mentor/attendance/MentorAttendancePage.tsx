@@ -38,9 +38,15 @@ import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
+  createLiveAttendanceOnlySubjectRpc,
   decideLiveOdRequest,
+  deleteLiveAttendanceAlterationRpc,
+  deleteLiveWeeklyTimetableSlotRpc,
   fetchLiveRoleAttendanceBundle,
   markLiveAttendanceSessionRpc,
+  publishLiveAttendanceAlterationRpc,
+  submitLiveAttendanceCorrectionRpc,
+  upsertLiveWeeklyTimetableSlotRpc,
 } from "@/services/liveRolePortalService";
 import { resolveLiveAttachmentSignedUrl } from "@/services/liveStudentPortalService";
 import {
@@ -48,12 +54,17 @@ import {
   ReadOnlyPreviewBanner,
 } from "@/features/shared/PreviewReadOnlyGuard";
 import {
+  DEFAULT_ATTENDANCE_TIME_SLOTS,
+  EXTRA_ATTENDANCE_TIME_SLOTS,
   OD_ACTIVITY_CATEGORIES,
   OD_ACTIVITY_LEVELS,
+  WEEKLY_ATTENDANCE_TIME_SLOTS,
   buildAttendanceSessionId,
   computeBatchHalfDayReport,
+  formatTimeRange12Hour,
   getAuthorizedBatchesForUser,
   resolveDailyTimetable,
+  resolveEffectiveAttendanceSessionLock,
   summarizeSessionCounts,
 } from "@/domain/attendanceRules";
 import { SessionStatusBadge } from "@/features/shared/AttendanceWidgets";
@@ -118,6 +129,54 @@ export function MentorAttendancePage() {
     tone: "ok" | "err";
   } | null>(null);
   const [liveOdRemarks, setLiveOdRemarks] = React.useState<Record<string, string>>({});
+  const [liveOdStatusFilter, setLiveOdStatusFilter] = React.useState<"ALL" | "PENDING" | "APPROVED" | "REJECTED">("ALL");
+
+  // Live Weekly Timetable, Daily Alteration & Exceptional Correction state
+  const [liveTtDay, setLiveTtDay] = React.useState<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat">("Mon");
+  const [liveTtPeriodNo, setLiveTtPeriodNo] = React.useState(1);
+  const [liveTtSubCode, setLiveTtSubCode] = React.useState("");
+  const [liveTtSubName, setLiveTtSubName] = React.useState("");
+  const [liveTtFaculty, setLiveTtFaculty] = React.useState("");
+  const [liveTtRoom, setLiveTtRoom] = React.useState("");
+
+  const [liveAltType, setLiveAltType] = React.useState<DailyAlterationType>("FACULTY_SUBSTITUTION");
+  const [liveAltDate, setLiveAltDate] = React.useState(() => new Date().toISOString().slice(0, 10));
+  const [liveAltPeriod, setLiveAltPeriod] = React.useState("H1");
+  const [liveAltExchangePeriod, setLiveAltExchangePeriod] = React.useState("H5");
+  const [liveAltSubCode, setLiveAltSubCode] = React.useState("");
+  const [liveAltSubName, setLiveAltSubName] = React.useState("");
+  const [liveAltFaculty, setLiveAltFaculty] = React.useState("");
+  const [liveAltEventTitle, setLiveAltEventTitle] = React.useState("");
+  const [liveAltReason, setLiveAltReason] = React.useState("");
+
+  const [liveCorrModal, setLiveCorrModal] = React.useState<{
+    sessionId: string;
+    batchNo: string;
+    sessionDate: string;
+    periodNo: number;
+    subjectCode: string;
+  } | null>(null);
+  const [liveCorrStudentId, setLiveCorrStudentId] = React.useState("");
+  const [liveCorrRequestedStatus, setLiveCorrRequestedStatus] = React.useState<"PRESENT" | "ABSENT" | "OD">("PRESENT");
+  const [liveCorrReason, setLiveCorrReason] = React.useState("");
+
+  // Create Attendance-Only Subject Modal state
+  const [liveAttSubOpen, setLiveAttSubOpen] = React.useState(false);
+  const [liveAttSubCode, setLiveAttSubCode] = React.useState("");
+  const [liveAttSubFullName, setLiveAttSubFullName] = React.useState("");
+  const [liveAttSubShortName, setLiveAttSubShortName] = React.useState("");
+  const [liveAttSubType, setLiveAttSubType] = React.useState<"Theory" | "Lab" | "Integrated" | "Elective">("Theory");
+  const [liveAttSubCredits, setLiveAttSubCredits] = React.useState(0);
+  const [liveAttSubFaculty, setLiveAttSubFaculty] = React.useState("");
+
+  // Date-Specific Extra Hour (H8-H10) / Sunday One-Off Timetable Modal state
+  const [liveDatePeriodOpen, setLiveDatePeriodOpen] = React.useState(false);
+  const [liveDatePeriodCode, setLiveDatePeriodCode] = React.useState("H8");
+  const [liveDateSubCode, setLiveDateSubCode] = React.useState("");
+  const [liveDateFaculty, setLiveDateFaculty] = React.useState("");
+  const [liveDateStartTime, setLiveDateStartTime] = React.useState("16:15");
+  const [liveDateEndTime, setLiveDateEndTime] = React.useState("17:05");
+  const [liveDateReason, setLiveDateReason] = React.useState("");
 
   const [attState, setAttState] = React.useState(() => loadAttendanceState());
 
@@ -560,8 +619,18 @@ export function MentorAttendancePage() {
     const liveSemesters = liveBundle?.semesters ?? [];
     const liveStudents = liveBundle?.students ?? [];
     const liveSessions = liveBundle?.sessions ?? [];
+    const liveRecords = liveBundle?.records ?? [];
     const liveOds = liveBundle?.odRequests ?? [];
     const liveSubjects = liveBundle?.subjects ?? [];
+    const liveWeeklyTimetable = liveBundle?.weeklyTimetable ?? [];
+    const liveAlterations = liveBundle?.alterations ?? [];
+    const liveCalendar = liveBundle?.calendar ?? {
+      sundayHoliday: true,
+      saturdayMode: "HOLIDAY" as const,
+      holidays: [],
+      specialWorkingDays: [],
+    };
+    const liveCorrections = liveBundle?.corrections ?? [];
     const activeBatch =
       liveBatches.find((b) => b.batchNo === selectedBatchCode) ?? liveBatches[0] ?? null;
     const activeBatchNo = activeBatch?.batchNo ?? session?.batch ?? "";
@@ -574,6 +643,368 @@ export function MentorAttendancePage() {
     const scopedStudents = activeBatchNo
       ? liveStudents.filter((s) => s.batchNo === activeBatchNo)
       : liveStudents;
+    const batchSemesterSubjects = liveSubjects.filter((s) => {
+      const sBatch = s.batchNo.trim().toUpperCase();
+      const targetBatch = activeBatchNo.trim().toUpperCase();
+      const batchMatches = !targetBatch || sBatch === targetBatch || sBatch === "ALL";
+      const semMatches = !activeOpenSemester || s.semesterNo === activeOpenSemester.semesterNo;
+      return batchMatches && semMatches;
+    });
+    const effectiveLiveDate = selectedDate || new Date().toISOString().slice(0, 10);
+    const isSelectedDateSunday =
+      new Date(`${effectiveLiveDate}T00:00:00Z`).getUTCDay() === 0;
+    const periodNoToHalfDay = (pNo: number): "AM_H1" | "AM_OTHER" | "PM_H5" | "PM_OTHER" => {
+      if (pNo === 1) return "AM_H1";
+      if (pNo >= 2 && pNo <= 4) return "AM_OTHER";
+      if (pNo === 5) return "PM_H5";
+      return "PM_OTHER";
+    };
+    const liveResolvedSchedule = activeBatchNo && activeOpenSemester
+      ? resolveDailyTimetable({
+          date: effectiveLiveDate,
+          batchCode: activeBatchNo,
+          academicYear: activeOpenSemester.academicYearLabel || "",
+          semesterNumber: activeOpenSemester.semesterNo,
+          timeSlots: DEFAULT_ATTENDANCE_TIME_SLOTS,
+          weeklyTemplate: liveWeeklyTimetable,
+          alterations: liveAlterations,
+          calendar: liveCalendar,
+        })
+      : null;
+    const scopedBatchSessions = liveSessions.filter(
+      (s) => !activeBatchNo || s.batchNo === activeBatchNo
+    );
+    const scopedSessionIds = new Set(
+      scopedBatchSessions.filter((s) => s.status === "CONDUCTED").map((s) => s.id)
+    );
+    const liveStudentSummaries = scopedStudents.map((stu) => {
+      const stuRecords = liveRecords.filter(
+        (r) => r.studentId === stu.id && scopedSessionIds.has(r.sessionId)
+      );
+      const conducted = stuRecords.length;
+      const present = stuRecords.filter((r) => r.markStatus === "PRESENT").length;
+      const absent = stuRecords.filter((r) => r.markStatus === "ABSENT").length;
+      const od = stuRecords.filter((r) => r.markStatus === "OD").length;
+      const pct = conducted > 0 ? Math.round(((present + od) / conducted) * 1000) / 10 : 0;
+      return { ...stu, conducted, present, absent, od, pct };
+    });
+    const filteredLiveOds =
+      liveOdStatusFilter === "ALL"
+        ? liveOds
+        : liveOds.filter((o) => o.status === liveOdStatusFilter);
+
+    const handleLiveSaveTimetableSlot = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setLiveActionNotice(null);
+      if (!activeBatchNo || !activeOpenSemester) {
+        setLiveActionNotice({
+          text: "An active batch and OPEN semester are required to save weekly timetable slots.",
+          tone: "err",
+        });
+        return;
+      }
+      const matchedSub = liveSubjects.find(
+        (s) => s.code.trim().toUpperCase() === liveTtSubCode.trim().toUpperCase()
+      );
+      const subCode = liveTtSubCode.trim().toUpperCase();
+      const subName = (liveTtSubName.trim() || matchedSub?.fullName || "").trim();
+      if (!subCode || !subName) {
+        setLiveActionNotice({ text: "Subject code and full name are required.", tone: "err" });
+        return;
+      }
+      const slot =
+        DEFAULT_ATTENDANCE_TIME_SLOTS.find((t) => t.periodNumber === liveTtPeriodNo) ??
+        DEFAULT_ATTENDANCE_TIME_SLOTS[0];
+      setLiveBusy(true);
+      try {
+        await upsertLiveWeeklyTimetableSlotRpc({
+          batchNo: activeBatchNo,
+          department: activeOpenSemester.department || activeBatch?.department || "CSE",
+          academicYear: activeOpenSemester.academicYearLabel || "",
+          semesterNo: activeOpenSemester.semesterNo,
+          dayOfWeek: liveTtDay,
+          periodNo: liveTtPeriodNo,
+          startTime: slot.startTime,
+          endTime: slot.endTime,
+          subjectCode: subCode,
+          subjectName: subName,
+          facultyName: liveTtFaculty.trim() || session?.name || "",
+          room: liveTtRoom.trim(),
+        });
+        setLiveTtSubCode("");
+        setLiveTtSubName("");
+        setLiveTtRoom("");
+        await reloadLive();
+        setLiveActionNotice({
+          text: `Saved ${activeBatchNo} ${liveTtDay} ${slot.periodCode} (${subCode}) in Supabase.`,
+          tone: "ok",
+        });
+      } catch (err) {
+        setLiveActionNotice({
+          text: err instanceof Error ? err.message : "Failed to save timetable slot.",
+          tone: "err",
+        });
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveDeleteTimetableSlot = async (slotId: string) => {
+      setLiveBusy(true);
+      setLiveActionNotice(null);
+      try {
+        await deleteLiveWeeklyTimetableSlotRpc(slotId);
+        await reloadLive();
+        setLiveActionNotice({ text: "Timetable slot removed.", tone: "ok" });
+      } catch (err) {
+        setLiveActionNotice({
+          text: err instanceof Error ? err.message : "Failed to delete timetable slot.",
+          tone: "err",
+        });
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLivePublishAlteration = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setLiveActionNotice(null);
+      if (!activeBatchNo || !activeOpenSemester) {
+        setLiveActionNotice({
+          text: "An active batch and OPEN semester are required to publish daily alterations.",
+          tone: "err",
+        });
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        await publishLiveAttendanceAlterationRpc({
+          batchNo: activeBatchNo,
+          academicYear: activeOpenSemester.academicYearLabel || "",
+          semesterNo: activeOpenSemester.semesterNo,
+          effectiveDate: liveAltDate,
+          alterationType: liveAltType,
+          periodCode: liveAltType === "FULL_DAY_CANCELLED" ? "ALL" : liveAltPeriod,
+          reason: liveAltReason,
+          exchangeWithPeriodCode:
+            liveAltType === "PERIOD_EXCHANGE" ? liveAltExchangePeriod : undefined,
+          revisedSubjectCode: liveAltSubCode.trim() || undefined,
+          revisedSubjectName: liveAltSubName.trim() || undefined,
+          revisedFacultyName: liveAltFaculty.trim() || undefined,
+          eventTitle: liveAltEventTitle.trim() || undefined,
+        });
+        setLiveAltReason("");
+        setLiveAltSubCode("");
+        setLiveAltSubName("");
+        setLiveAltFaculty("");
+        setLiveAltEventTitle("");
+        await reloadLive();
+        setLiveActionNotice({
+          text: `Published ${liveAltType.replace(/_/g, " ")} for ${activeBatchNo} on ${liveAltDate}.`,
+          tone: "ok",
+        });
+      } catch (err) {
+        setLiveActionNotice({
+          text: err instanceof Error ? err.message : "Failed to publish alteration.",
+          tone: "err",
+        });
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveDeleteAlteration = async (altId: string) => {
+      setLiveBusy(true);
+      setLiveActionNotice(null);
+      try {
+        await deleteLiveAttendanceAlterationRpc(altId);
+        await reloadLive();
+        setLiveActionNotice({ text: "Daily alteration removed.", tone: "ok" });
+      } catch (err) {
+        setLiveActionNotice({
+          text: err instanceof Error ? err.message : "Failed to delete alteration.",
+          tone: "err",
+        });
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveSubmitCorrection = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!liveCorrModal) return;
+      setLiveBusy(true);
+      setLiveActionNotice(null);
+      try {
+        await submitLiveAttendanceCorrectionRpc({
+          sessionId: liveCorrModal.sessionId,
+          studentId: liveCorrStudentId,
+          requestedStatus: liveCorrRequestedStatus,
+          reason: liveCorrReason,
+        });
+        setLiveCorrModal(null);
+        setLiveCorrReason("");
+        await reloadLive();
+        setLiveActionNotice({
+          text: "Attendance correction request submitted to Admin with full audit trail.",
+          tone: "ok",
+        });
+      } catch (err) {
+        setLiveActionNotice({
+          text: err instanceof Error ? err.message : "Failed to submit correction request.",
+          tone: "err",
+        });
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveCreateAttendanceOnlySubject = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!activeBatchNo || !activeOpenSemester) {
+        setLiveActionNotice({
+          text: "An active batch and OPEN semester are required before creating an attendance-only subject.",
+          tone: "err",
+        });
+        return;
+      }
+      setLiveBusy(true);
+      setLiveActionNotice(null);
+      try {
+        const created = await createLiveAttendanceOnlySubjectRpc({
+          code: liveAttSubCode,
+          fullName: liveAttSubFullName,
+          shortName: liveAttSubShortName,
+          subjectType: liveAttSubType,
+          credits: liveAttSubCredits,
+          semesterNo: activeOpenSemester.semesterNo,
+          department: activeOpenSemester.department || activeBatch?.department || "CSE",
+          batchNo: activeBatchNo,
+          facultyName: liveAttSubFaculty || session?.name || "",
+        });
+        setLiveTtSubCode(created.code);
+        setLiveTtSubName(created.fullName);
+        setLiveSubjectCode(created.code);
+        setLiveDateSubCode(created.code);
+        setLiveAttSubOpen(false);
+        setLiveAttSubCode("");
+        setLiveAttSubFullName("");
+        setLiveAttSubShortName("");
+        setLiveAttSubCredits(0);
+        await reloadLive();
+        setLiveActionNotice({
+          text: `Created Attendance-Only Subject ${created.code} (${created.fullName}). Reusable across any day in Semester ${activeOpenSemester.semesterNo} without affecting marks/SGI.`,
+          tone: "ok",
+        });
+      } catch (err) {
+        setLiveActionNotice({
+          text: err instanceof Error ? err.message : "Failed to create attendance-only subject.",
+          tone: "err",
+        });
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveAddDateSpecificPeriod = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!activeBatchNo || !activeOpenSemester) {
+        setLiveActionNotice({
+          text: "An active batch and OPEN semester are required to add a date-specific class.",
+          tone: "err",
+        });
+        return;
+      }
+      const chosenCode = liveDateSubCode.trim().toUpperCase();
+      const matched = batchSemesterSubjects.find(
+        (s) => s.code.trim().toUpperCase() === chosenCode
+      );
+      if (!chosenCode) {
+        setLiveActionNotice({ text: "Select or enter a subject for this hour.", tone: "err" });
+        return;
+      }
+      setLiveBusy(true);
+      setLiveActionNotice(null);
+      try {
+        await publishLiveAttendanceAlterationRpc({
+          batchNo: activeBatchNo,
+          academicYear: activeOpenSemester.academicYearLabel || "",
+          semesterNo: activeOpenSemester.semesterNo,
+          effectiveDate: effectiveLiveDate,
+          alterationType: "EXTRA_CLASS",
+          periodCode: liveDatePeriodCode,
+          reason:
+            liveDateReason.trim() ||
+            (isSelectedDateSunday
+              ? `One-off Sunday schedule for ${effectiveLiveDate}`
+              : `Extra hour ${liveDatePeriodCode} on ${effectiveLiveDate}`),
+          revisedSubjectCode: chosenCode,
+          revisedSubjectName: matched?.fullName || chosenCode,
+          revisedFacultyName: liveDateFaculty.trim() || matched?.facultyName || session?.name || "",
+          revisedStartTime: liveDateStartTime,
+          revisedEndTime: liveDateEndTime,
+        });
+        const pNum = Number.parseInt(liveDatePeriodCode.replace(/\D/g, ""), 10) || 8;
+        setLivePeriodNo(pNum);
+        setLiveSubjectCode(chosenCode);
+        setLiveHalfDaySlot(periodNoToHalfDay(pNum));
+        setLiveDatePeriodOpen(false);
+        setLiveDateReason("");
+        await reloadLive();
+        setLiveActionNotice({
+          text: `Added ${liveDatePeriodCode} (${chosenCode}) strictly for ${effectiveLiveDate}. Weekly timetable for next week stays unchanged.`,
+          tone: "ok",
+        });
+      } catch (err) {
+        setLiveActionNotice({
+          text: err instanceof Error ? err.message : "Failed to add date-specific period.",
+          tone: "err",
+        });
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const selectLivePeriodFromDateSchedule = (p: {
+      periodNumber: number;
+      subjectCode: string;
+    }) => {
+      setLivePeriodNo(p.periodNumber);
+      setLiveSubjectCode(p.subjectCode);
+      setLiveHalfDaySlot(periodNoToHalfDay(p.periodNumber));
+      const existingSess = activeOpenSemester
+        ? liveSessions.find(
+            (s) =>
+              s.batchNo === activeBatchNo &&
+              s.semesterNo === activeOpenSemester.semesterNo &&
+              s.sessionDate === effectiveLiveDate &&
+              s.periodNo === p.periodNumber
+          )
+        : null;
+      if (existingSess) {
+        const nextMarks: Record<string, "PRESENT" | "ABSENT" | "OD"> = {};
+        for (const r of liveRecords) {
+          if (r.sessionId === existingSess.id) {
+            nextMarks[r.studentId] = r.markStatus;
+          }
+        }
+        setLiveMarksByStudentId(nextMarks);
+      } else {
+        setLiveMarksByStudentId({});
+      }
+    };
+    const matchingLiveSession = activeOpenSemester
+      ? liveSessions.find(
+          (s) =>
+            s.batchNo === activeBatchNo &&
+            s.semesterNo === activeOpenSemester.semesterNo &&
+            s.sessionDate === effectiveLiveDate &&
+            s.periodNo === livePeriodNo
+        ) ?? null
+      : null;
+    const matchingLiveLock = matchingLiveSession
+      ? resolveEffectiveAttendanceSessionLock(matchingLiveSession)
+      : null;
 
     const handleLiveSaveSession = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -589,6 +1020,13 @@ export function MentorAttendancePage() {
         });
         return;
       }
+      if (matchingLiveLock?.effectiveLocked) {
+        setLiveActionNotice({
+          text: "Attendance session is locked and cannot be modified by Mentors. Contact Admin to unlock.",
+          tone: "err",
+        });
+        return;
+      }
       if (!liveSubjectCode.trim()) {
         setLiveActionNotice({ text: "Enter or select a subject code.", tone: "err" });
         return;
@@ -599,12 +1037,12 @@ export function MentorAttendancePage() {
       }
       setLiveBusy(true);
       try {
-        await markLiveAttendanceSessionRpc({
+        const saved = await markLiveAttendanceSessionRpc({
           batchNo: activeBatchNo,
           department: activeOpenSemester.department || activeBatch?.department || session?.department || "CSE",
           academicYear: activeOpenSemester.academicYearLabel || activeBatch?.academicYear || "2026-2027",
           semesterNo: activeOpenSemester.semesterNo,
-          sessionDate: selectedDate || new Date().toISOString().slice(0, 10),
+          sessionDate: effectiveLiveDate,
           periodNo: livePeriodNo,
           halfDaySlot: liveHalfDaySlot,
           subjectCode: liveSubjectCode.trim().toUpperCase(),
@@ -615,8 +1053,13 @@ export function MentorAttendancePage() {
           lockSession: liveLockSession,
         });
         await reloadLive();
+        const subCode = liveSubjectCode.trim().toUpperCase();
         setLiveActionNotice({
-          text: `Saved attendance for ${activeBatchNo} · ${liveSubjectCode.trim().toUpperCase()} (${selectedDate}).`,
+          text: saved.locked
+            ? `Saved and locked attendance for ${activeBatchNo} · ${subCode} (${effectiveLiveDate}). Only Admin can unlock it.`
+            : `Saved attendance for ${activeBatchNo} · ${subCode} (${effectiveLiveDate}). Session will automatically lock in 14 hours${
+                saved.autoLockAt ? ` (${new Date(saved.autoLockAt).toLocaleString()})` : ""
+              }.`,
           tone: "ok",
         });
       } catch (err) {
@@ -714,9 +1157,11 @@ export function MentorAttendancePage() {
             <TabsList className="flex-wrap">
               <TabsTrigger value="mark">Mark Period Attendance</TabsTrigger>
               <TabsTrigger value="sessions">Marked Sessions ({liveSessions.length})</TabsTrigger>
+              <TabsTrigger value="alterations">Timetable &amp; Alterations</TabsTrigger>
               <TabsTrigger value="od">
                 OD Requests ({liveOds.filter((o) => o.status === "PENDING").length} pending)
               </TabsTrigger>
+              <TabsTrigger value="history">Batch History &amp; Corrections</TabsTrigger>
             </TabsList>
 
             <TabsContent value="mark" className="mt-4">
@@ -732,6 +1177,25 @@ export function MentorAttendancePage() {
                     >
                       <strong>Semester Prerequisite Required:</strong> Admin has not created and opened a semester for batch{" "}
                       <span className="font-mono font-semibold">{activeBatchNo}</span> yet. Attendance marking is blocked until a semester is created and marked <strong>OPEN</strong>.
+                    </div>
+                  )}
+                  {matchingLiveSession && matchingLiveLock?.effectiveLocked && (
+                    <div
+                      role="alert"
+                      className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
+                    >
+                      <strong>Session Locked:</strong> Attendance for <span className="font-mono">{activeBatchNo} · {effectiveLiveDate} · P{livePeriodNo}</span>{" "}
+                      ({matchingLiveLock.lockLabel}). Mentors cannot edit locked sessions — only an Admin can unlock it.
+                    </div>
+                  )}
+                  {matchingLiveSession && matchingLiveLock && !matchingLiveLock.effectiveLocked && (
+                    <div
+                      role="status"
+                      className="mb-4 rounded-xl border border-primary/30 bg-primary/10 px-4 py-2.5 text-xs text-foreground"
+                    >
+                      <strong>Existing Editable Session:</strong> Saving updates this session. {matchingLiveLock.lockLabel}
+                      {matchingLiveSession.autoLockAt ? ` (${new Date(matchingLiveSession.autoLockAt).toLocaleString()})` : ""} unless you check{" "}
+                      <em>Lock session immediately after saving</em>.
                     </div>
                   )}
                   <form onSubmit={handleLiveSaveSession} className="space-y-4 text-xs">
@@ -755,41 +1219,59 @@ export function MentorAttendancePage() {
                         </select>
                       </div>
                       <div>
-                        <Label className="text-xs">Subject Code *</Label>
-                        <Input
-                          list="live-att-subjects"
+                        <Label className="text-xs">Subject *</Label>
+                        <select
                           value={liveSubjectCode}
                           onChange={(e) => setLiveSubjectCode(e.target.value)}
-                          placeholder="CS3501"
-                          className="mt-1 h-9 font-mono text-xs"
-                        />
-                        <datalist id="live-att-subjects">
-                          {liveSubjects.map((s) => (
-                            <option key={`${s.code}-${s.semesterNo}`} value={s.code}>
-                              {s.fullName}
+                          className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
+                        >
+                          {batchSemesterSubjects.length === 0 ? (
+                            <option value={liveSubjectCode || ""}>
+                              {liveSubjectCode || "No subjects yet"}
                             </option>
-                          ))}
-                        </datalist>
+                          ) : (
+                            <>
+                              {!batchSemesterSubjects.some(
+                                (s) => s.code.toUpperCase() === liveSubjectCode.toUpperCase()
+                              ) &&
+                                liveSubjectCode && (
+                                  <option value={liveSubjectCode}>{liveSubjectCode}</option>
+                                )}
+                              {batchSemesterSubjects.map((s) => (
+                                <option key={`${s.code}-${s.semesterNo}`} value={s.code}>
+                                  {s.code} · {s.fullName}{s.attendanceOnly ? " (Attendance-Only)" : ""}
+                                </option>
+                              ))}
+                            </>
+                          )}
+                        </select>
                       </div>
                       <div>
-                        <Label className="text-xs">Date *</Label>
+                        <Label className="text-xs">Date (Mon–Sat or Sunday Date) *</Label>
                         <Input
                           type="date"
-                          value={selectedDate}
+                          value={effectiveLiveDate}
                           onChange={(e) => setSelectedDate(e.target.value)}
                           className="mt-1 h-9 text-xs"
                         />
                       </div>
                       <div>
-                        <Label className="text-xs">Period (1-8)</Label>
-                        <Input
-                          type="number"
-                          min={1}
-                          max={8}
+                        <Label className="text-xs">Hour / Period (H1–H10)</Label>
+                        <select
                           value={livePeriodNo}
-                          onChange={(e) => setLivePeriodNo(Number(e.target.value) || 1)}
-                          className="mt-1 h-9 text-xs"
-                        />
+                          onChange={(e) => {
+                            const pNo = Number(e.target.value) || 1;
+                            setLivePeriodNo(pNo);
+                            setLiveHalfDaySlot(periodNoToHalfDay(pNo));
+                          }}
+                          className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
+                        >
+                          {DEFAULT_ATTENDANCE_TIME_SLOTS.map((t) => (
+                            <option key={t.periodNumber} value={t.periodNumber}>
+                              {t.periodCode} ({formatTimeRange12Hour(t.startTime, t.endTime)})
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       <div>
                         <Label className="text-xs">Half-Day Slot</Label>
@@ -801,9 +1283,149 @@ export function MentorAttendancePage() {
                           <option value="AM_H1">AM_H1 (Morning P1)</option>
                           <option value="AM_OTHER">AM_OTHER (Morning)</option>
                           <option value="PM_H5">PM_H5 (Afternoon P5)</option>
-                          <option value="PM_OTHER">PM_OTHER (Afternoon)</option>
+                          <option value="PM_OTHER">PM_OTHER (Afternoon / Extra Hr)</option>
                         </select>
                       </div>
+                    </div>
+
+                    {/* Step 3 & Step 4: Date Periods Picker + Extra Hour / Sunday One-Off Timetable Builder */}
+                    <div className="space-y-2.5 rounded-xl border border-border bg-muted/20 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-foreground">
+                            Hours for {effectiveLiveDate}{" "}
+                            {isSelectedDateSunday
+                              ? "(Sunday — Date-Only Timetable)"
+                              : "(Mon–Sat Weekly H1–H7 + Date Extra Hours)"}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            Click any hour below to mark its attendance separately. Extra hours &amp; Sunday schedules apply only to this date.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={!activeOpenSemester}
+                            className="h-7 gap-1 text-[11px]"
+                            onClick={() => {
+                              const nextSlot = isSelectedDateSunday
+                                ? WEEKLY_ATTENDANCE_TIME_SLOTS[0]
+                                : EXTRA_ATTENDANCE_TIME_SLOTS[0];
+                              setLiveDatePeriodCode(nextSlot.periodCode);
+                              setLiveDateStartTime(nextSlot.startTime);
+                              setLiveDateEndTime(nextSlot.endTime);
+                              setLiveDateSubCode(
+                                batchSemesterSubjects[0]?.code ?? liveSubjectCode ?? ""
+                              );
+                              setLiveDateFaculty(session?.name ?? "");
+                              setLiveDateReason("");
+                              setLiveDatePeriodOpen(true);
+                            }}
+                          >
+                            <CalendarPlus className="h-3 w-3" />
+                            {isSelectedDateSunday
+                              ? "Create Sunday Timetable Hour"
+                              : "Add Extra Hour (After H7)"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={!activeOpenSemester}
+                            className="h-7 text-[11px]"
+                            onClick={() => {
+                              setLiveAttSubFaculty(session?.name ?? "");
+                              setLiveAttSubOpen(true);
+                            }}
+                          >
+                            + Attendance-Only Subject
+                          </Button>
+                        </div>
+                      </div>
+
+                      {liveResolvedSchedule?.isHoliday ? (
+                        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+                          {liveResolvedSchedule.holidayReason || "Configured holiday."}
+                          {isSelectedDateSunday &&
+                            " Use 'Create Sunday Timetable Hour' above if special classes are conducted on this Sunday only."}
+                        </div>
+                      ) : !liveResolvedSchedule || liveResolvedSchedule.periods.length === 0 ? (
+                        <div className="rounded-lg border border-dashed border-border px-3 py-3 text-[11px] text-muted-foreground">
+                          No weekly timetable hours configured for this day yet. Initialize Mon–Sat H1–H7 in the{" "}
+                          <strong>Timetable &amp; Alterations</strong> tab or add a date-specific hour above.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                          {liveResolvedSchedule.periods.map((p) => {
+                            const existingSess = activeOpenSemester
+                              ? liveSessions.find(
+                                  (s) =>
+                                    s.batchNo === activeBatchNo &&
+                                    s.semesterNo === activeOpenSemester.semesterNo &&
+                                    s.sessionDate === effectiveLiveDate &&
+                                    s.periodNo === p.periodNumber
+                                )
+                              : null;
+                            const sessLock = existingSess
+                              ? resolveEffectiveAttendanceSessionLock(existingSess)
+                              : null;
+                            const isSelected = livePeriodNo === p.periodNumber;
+                            return (
+                              <button
+                                key={p.periodCode}
+                                type="button"
+                                disabled={p.isCancelled}
+                                onClick={() => selectLivePeriodFromDateSchedule(p)}
+                                className={`rounded-lg border p-2.5 text-left transition ${
+                                  p.isCancelled
+                                    ? "cursor-not-allowed border-destructive/30 bg-destructive/5 opacity-70"
+                                    : isSelected
+                                      ? "border-primary bg-primary/10 ring-1 ring-primary"
+                                      : "border-border bg-card hover:border-primary/50"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="font-mono font-bold text-primary">
+                                    {p.periodCode}
+                                    {p.isExtraClass ? " (Extra)" : ""}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-muted-foreground">
+                                    {formatTimeRange12Hour(p.startTime, p.endTime)}
+                                  </span>
+                                </div>
+                                <div className="mt-1 truncate font-semibold text-foreground">
+                                  {p.subjectCode} · {p.subjectName}
+                                </div>
+                                <div className="mt-1 flex items-center justify-between">
+                                  {p.isCancelled ? (
+                                    <Badge variant="destructive" className="text-[10px]">
+                                      Cancelled
+                                    </Badge>
+                                  ) : existingSess ? (
+                                    <Badge
+                                      variant={sessLock?.effectiveLocked ? "success" : "secondary"}
+                                      className="text-[10px]"
+                                    >
+                                      {sessLock?.effectiveLocked ? "LOCKED" : sessLock?.lockLabel || "Marked"}
+                                    </Badge>
+                                  ) : (
+                                    <Badge variant="outline" className="text-[10px]">
+                                      Unmarked
+                                    </Badge>
+                                  )}
+                                  {isSelected && (
+                                    <span className="text-[10px] font-semibold text-primary">
+                                      Selected
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     {scopedStudents.length === 0 ? (
@@ -864,15 +1486,30 @@ export function MentorAttendancePage() {
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <label className="inline-flex items-center gap-2 text-xs">
-                        <input
-                          type="checkbox"
-                          checked={liveLockSession}
-                          onChange={(e) => setLiveLockSession(e.target.checked)}
-                        />
-                        <span>Lock session immediately after saving</span>
-                      </label>
-                      <Button type="submit" disabled={liveBusy || scopedStudents.length === 0 || !activeOpenSemester} className="text-xs">
+                      <div className="space-y-1">
+                        <label className="inline-flex items-center gap-2 text-xs font-medium">
+                          <input
+                            type="checkbox"
+                            checked={liveLockSession}
+                            disabled={Boolean(matchingLiveLock?.effectiveLocked)}
+                            onChange={(e) => setLiveLockSession(e.target.checked)}
+                          />
+                          <span>Lock session immediately after saving</span>
+                        </label>
+                        <p className="text-[11px] text-muted-foreground">
+                          If left unchecked, marked attendance locks automatically after 14 hours. Once locked, only an Admin can unlock it.
+                        </p>
+                      </div>
+                      <Button
+                        type="submit"
+                        disabled={
+                          liveBusy ||
+                          scopedStudents.length === 0 ||
+                          !activeOpenSemester ||
+                          Boolean(matchingLiveLock?.effectiveLocked)
+                        }
+                        className="text-xs"
+                      >
                         {liveBusy ? "Saving Session..." : "Save Attendance Session"}
                       </Button>
                     </div>
@@ -901,19 +1538,36 @@ export function MentorAttendancePage() {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {liveSessions.map((s) => (
-                          <TableRow key={s.id}>
-                            <TableCell className="font-mono text-xs">{s.sessionDate}</TableCell>
-                            <TableCell className="text-xs">{s.batchNo} · Sem {s.semesterNo}</TableCell>
-                            <TableCell className="font-mono text-xs">P{s.periodNo} ({s.halfDaySlot})</TableCell>
-                            <TableCell className="font-mono text-xs">{s.subjectCode}</TableCell>
-                            <TableCell>
-                              <Badge variant={s.locked ? "success" : "outline"} className="text-[10px]">
-                                {s.status} {s.locked ? "· LOCKED" : ""}
-                              </Badge>
-                            </TableCell>
-                          </TableRow>
-                        ))}
+                        {liveSessions.map((s) => {
+                          const lockState = resolveEffectiveAttendanceSessionLock(s);
+                          return (
+                            <TableRow key={s.id}>
+                              <TableCell className="font-mono text-xs">{s.sessionDate}</TableCell>
+                              <TableCell className="text-xs">{s.batchNo} · Sem {s.semesterNo}</TableCell>
+                              <TableCell className="font-mono text-xs">P{s.periodNo} ({s.halfDaySlot})</TableCell>
+                              <TableCell className="font-mono text-xs">{s.subjectCode}</TableCell>
+                              <TableCell>
+                                <div className="space-y-0.5">
+                                  <Badge variant={lockState.effectiveLocked ? "success" : "outline"} className="text-[10px]">
+                                    {s.status}{" "}
+                                    {lockState.effectiveLocked
+                                      ? lockState.autoLockedExpired && !s.locked
+                                        ? "· LOCKED (Auto 14h)"
+                                        : "· LOCKED"
+                                      : "· UNLOCKED"}
+                                  </Badge>
+                                  <p className="text-[10px] text-muted-foreground">
+                                    {lockState.effectiveLocked
+                                      ? "Only Admin can unlock"
+                                      : s.unlockedBy
+                                        ? `${lockState.lockLabel} · Unlocked by ${s.unlockedBy}`
+                                        : lockState.lockLabel}
+                                  </p>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
                       </TableBody>
                     </Table>
                   </CardContent>
@@ -922,13 +1576,27 @@ export function MentorAttendancePage() {
             </TabsContent>
 
             <TabsContent value="od" className="mt-4 space-y-3">
-              {liveOds.length === 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(["ALL", "PENDING", "APPROVED", "REJECTED"] as const).map((st) => (
+                  <Button
+                    key={st}
+                    type="button"
+                    size="sm"
+                    variant={liveOdStatusFilter === st ? "default" : "outline"}
+                    className="h-7 text-[11px]"
+                    onClick={() => setLiveOdStatusFilter(st)}
+                  >
+                    {st}
+                  </Button>
+                ))}
+              </div>
+              {filteredLiveOds.length === 0 ? (
                 <EmptyState
-                  title="No OD requests from assigned students"
+                  title="No OD requests matching filter"
                   description="Student On-Duty submissions will appear here for verification."
                 />
               ) : (
-                liveOds.map((od) => (
+                filteredLiveOds.map((od) => (
                   <Card key={od.id}>
                     <CardContent className="space-y-3 p-4 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1011,7 +1679,837 @@ export function MentorAttendancePage() {
                 ))
               )}
             </TabsContent>
+
+            <TabsContent value="alterations" className="mt-4 space-y-6">
+              {liveResolvedSchedule && (
+                <Card>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="flex items-center justify-between gap-2 text-base">
+                      <span>
+                        Effective Resolved Schedule — {activeBatchNo} on {effectiveLiveDate}
+                      </span>
+                      {liveResolvedSchedule.isHoliday ? (
+                        <Badge variant="warning" className="text-[10px]">
+                          Holiday · {liveResolvedSchedule.holidayReason}
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-[10px]">
+                          {liveResolvedSchedule.periods.length} Periods
+                        </Badge>
+                      )}
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    {liveResolvedSchedule.periods.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        {liveResolvedSchedule.isHoliday
+                          ? liveResolvedSchedule.holidayReason || "Configured holiday — no classes scheduled."
+                          : "No regular classes configured for this day yet. Add weekly slots below."}
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                        {liveResolvedSchedule.periods.map((p) => (
+                          <div key={p.periodCode} className="rounded-lg border border-border bg-muted/20 p-2.5">
+                            <div className="flex items-center justify-between font-mono">
+                              <strong className="text-primary">{p.periodCode}</strong>
+                              <span className="text-[10px] text-muted-foreground">
+                                {formatTimeRange12Hour(p.startTime, p.endTime)}
+                              </span>
+                            </div>
+                            <div className="mt-1 font-semibold">
+                              {p.subjectCode} · {p.subjectName}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {p.substitutedFacultyName || p.assignedFacultyName || "Faculty"}
+                              {p.room ? ` · ${p.room}` : ""}
+                            </div>
+                            {!p.isCancelled && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="mt-1.5 h-6 px-2 text-[10px]"
+                                onClick={() => {
+                                  setLiveSubjectCode(p.subjectCode);
+                                  setLivePeriodNo(p.periodNumber);
+                                  setLiveHalfDaySlot(
+                                    p.periodNumber === 1
+                                      ? "AM_H1"
+                                      : p.periodNumber < 5
+                                        ? "AM_OTHER"
+                                        : p.periodNumber === 5
+                                          ? "PM_H5"
+                                          : "PM_OTHER"
+                                  );
+                                  setLiveActionNotice({
+                                    text: `Loaded ${p.periodCode} (${p.subjectCode}) into Mark Period Attendance.`,
+                                    tone: "ok",
+                                  });
+                                }}
+                              >
+                                Use in Mark Tab
+                              </Button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+
+              <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+                <Card className="xl:col-span-6">
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base">
+                      Configure Weekly Timetable Slot ({activeBatchNo || "No Batch"})
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4 text-xs">
+                    <form onSubmit={handleLiveSaveTimetableSlot} className="space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <Label className="text-xs">Day *</Label>
+                          <select
+                            value={liveTtDay}
+                            onChange={(e) => setLiveTtDay(e.target.value as any)}
+                            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                          >
+                            {(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const).map((d) => (
+                              <option key={d} value={d}>
+                                {d}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <Label className="text-xs">Period Slot (H1–H7 Weekly) *</Label>
+                          <select
+                            value={liveTtPeriodNo}
+                            onChange={(e) => setLiveTtPeriodNo(Number(e.target.value))}
+                            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
+                          >
+                            {WEEKLY_ATTENDANCE_TIME_SLOTS.map((t) => (
+                              <option key={t.periodNumber} value={t.periodNumber}>
+                                {t.periodCode} ({formatTimeRange12Hour(t.startTime, t.endTime)})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <Label className="text-xs">Select Batch / Semester Subject *</Label>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={!activeOpenSemester}
+                            className="h-6 px-2 text-[10px]"
+                            onClick={() => {
+                              setLiveAttSubFaculty(session?.name ?? "");
+                              setLiveAttSubOpen(true);
+                            }}
+                          >
+                            + Create Attendance-Only Subject
+                          </Button>
+                        </div>
+                        <select
+                          value={liveTtSubCode}
+                          onChange={(e) => {
+                            const code = e.target.value;
+                            setLiveTtSubCode(code);
+                            const match = batchSemesterSubjects.find(
+                              (s) => s.code.trim().toUpperCase() === code.trim().toUpperCase()
+                            );
+                            if (match) {
+                              setLiveTtSubName(match.fullName);
+                              if (match.facultyName) setLiveTtFaculty(match.facultyName);
+                            }
+                          }}
+                          className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                          required
+                        >
+                          <option value="">Select subject for this hour...</option>
+                          {batchSemesterSubjects.map((s) => (
+                            <option key={`${s.code}-${s.semesterNo}`} value={s.code}>
+                              {s.code} · {s.fullName}{s.attendanceOnly ? " [Attendance-Only]" : " [Academic]"}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <Label className="text-xs">Selected Subject Display Name *</Label>
+                        <Input
+                          value={liveTtSubName}
+                          onChange={(e) => setLiveTtSubName(e.target.value)}
+                          placeholder="Auto-filled from selected subject"
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <Label className="text-xs">Faculty Name</Label>
+                          <Input
+                            value={liveTtFaculty}
+                            onChange={(e) => setLiveTtFaculty(e.target.value)}
+                            placeholder={session?.name || "Faculty"}
+                            className="mt-1 h-9 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Room / Lab</Label>
+                          <Input
+                            value={liveTtRoom}
+                            onChange={(e) => setLiveTtRoom(e.target.value)}
+                            placeholder="CSE-301"
+                            className="mt-1 h-9 text-xs"
+                          />
+                        </div>
+                      </div>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={liveBusy || !activeOpenSemester}
+                        className="w-full text-xs"
+                      >
+                        {liveBusy ? "Saving..." : "Save Timetable Slot"}
+                      </Button>
+                    </form>
+
+                    {liveWeeklyTimetable.filter((w) => !activeBatchNo || w.batchCode === activeBatchNo).length > 0 && (
+                      <div className="space-y-1.5 border-t border-border pt-3">
+                        <div className="font-semibold text-foreground">Saved Batch Slots</div>
+                        <div className="max-h-64 space-y-1.5 overflow-y-auto">
+                          {liveWeeklyTimetable
+                            .filter((w) => !activeBatchNo || w.batchCode === activeBatchNo)
+                            .map((w) => (
+                              <div
+                                key={w.id}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-2.5 py-1.5"
+                              >
+                                <div>
+                                  <span className="font-mono font-semibold text-primary">
+                                    {w.dayOfWeek} · {w.periodCode}
+                                  </span>{" "}
+                                  — {w.subjectCode} ({w.subjectName})
+                                </div>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={liveBusy}
+                                  onClick={() => void handleLiveDeleteTimetableSlot(w.id)}
+                                  className="h-6 px-2 text-[10px] text-destructive"
+                                >
+                                  Remove
+                                </Button>
+                              </div>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+
+                <Card className="xl:col-span-6">
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base">Publish Daily Timetable Alteration</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4 text-xs">
+                    <form onSubmit={handleLivePublishAlteration} className="space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <Label className="text-xs">Alteration Type *</Label>
+                          <select
+                            value={liveAltType}
+                            onChange={(e) => setLiveAltType(e.target.value as DailyAlterationType)}
+                            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                          >
+                            <option value="FACULTY_SUBSTITUTION">Faculty Substitution</option>
+                            <option value="SUBJECT_REPLACEMENT">Subject Replacement</option>
+                            <option value="PERIOD_CANCELLED">Period Cancellation</option>
+                            <option value="PERIOD_EXCHANGE">Period Exchange</option>
+                            <option value="TIMING_ALTERATION">Timing Alteration</option>
+                            <option value="EXTRA_CLASS">Extra Teaching Class</option>
+                            <option value="COLLEGE_EVENT">College Event (Non-Teaching)</option>
+                            <option value="FULL_DAY_CANCELLED">Full Day Cancellation</option>
+                          </select>
+                        </div>
+                        <div>
+                          <Label className="text-xs">Effective Date *</Label>
+                          <Input
+                            type="date"
+                            value={liveAltDate}
+                            onChange={(e) => setLiveAltDate(e.target.value)}
+                            className="mt-1 h-9 text-xs"
+                            required
+                          />
+                        </div>
+                      </div>
+
+                      {liveAltType !== "FULL_DAY_CANCELLED" && (
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <Label className="text-xs">Period Slot</Label>
+                            <select
+                              value={liveAltPeriod}
+                              onChange={(e) => setLiveAltPeriod(e.target.value)}
+                              className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
+                            >
+                              {DEFAULT_ATTENDANCE_TIME_SLOTS.map((t) => (
+                                <option key={t.periodCode} value={t.periodCode}>
+                                  {t.periodCode} ({formatTimeRange12Hour(t.startTime, t.endTime)})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          {liveAltType === "PERIOD_EXCHANGE" && (
+                            <div>
+                              <Label className="text-xs">Exchange With</Label>
+                              <select
+                                value={liveAltExchangePeriod}
+                                onChange={(e) => setLiveAltExchangePeriod(e.target.value)}
+                                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
+                              >
+                                {DEFAULT_ATTENDANCE_TIME_SLOTS.map((t) => (
+                                  <option key={t.periodCode} value={t.periodCode}>
+                                    {t.periodCode}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {(liveAltType === "SUBJECT_REPLACEMENT" || liveAltType === "EXTRA_CLASS") && (
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <Label className="text-xs">Revised Subject Code</Label>
+                            <Input
+                              value={liveAltSubCode}
+                              onChange={(e) => setLiveAltSubCode(e.target.value)}
+                              className="mt-1 h-9 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <Label className="text-xs">Revised Subject Name</Label>
+                            <Input
+                              value={liveAltSubName}
+                              onChange={(e) => setLiveAltSubName(e.target.value)}
+                              className="mt-1 h-9 text-xs"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {(liveAltType === "FACULTY_SUBSTITUTION" ||
+                        liveAltType === "SUBJECT_REPLACEMENT" ||
+                        liveAltType === "EXTRA_CLASS") && (
+                        <div>
+                          <Label className="text-xs">Assigned / Substitute Faculty Name</Label>
+                          <Input
+                            value={liveAltFaculty}
+                            onChange={(e) => setLiveAltFaculty(e.target.value)}
+                            className="mt-1 h-9 text-xs"
+                          />
+                        </div>
+                      )}
+
+                      {liveAltType === "COLLEGE_EVENT" && (
+                        <div>
+                          <Label className="text-xs">Event Title</Label>
+                          <Input
+                            value={liveAltEventTitle}
+                            onChange={(e) => setLiveAltEventTitle(e.target.value)}
+                            placeholder="Symposium / Placement Drive..."
+                            className="mt-1 h-9 text-xs"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <Label className="text-xs">Reason (min 5 characters) *</Label>
+                        <Input
+                          value={liveAltReason}
+                          onChange={(e) => setLiveAltReason(e.target.value)}
+                          placeholder="Explain schedule change..."
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={liveBusy || !activeOpenSemester}
+                        className="w-full text-xs"
+                      >
+                        {liveBusy ? "Publishing..." : "Publish Daily Alteration"}
+                      </Button>
+                    </form>
+
+                    {liveAlterations.length > 0 && (
+                      <div className="space-y-1.5 border-t border-border pt-3">
+                        <div className="font-semibold text-foreground">
+                          Recent Alterations ({liveAlterations.length})
+                        </div>
+                        <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                          {liveAlterations.map((alt) => (
+                            <div
+                              key={alt.id}
+                              className="flex items-start justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 p-2.5"
+                            >
+                              <div>
+                                <div className="font-mono font-semibold text-primary">
+                                  {alt.effectiveDate} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
+                                </div>
+                                <div className="text-muted-foreground">{alt.reason}</div>
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={liveBusy}
+                                onClick={() => void handleLiveDeleteAlteration(alt.id)}
+                                className="h-6 px-2 text-[10px] text-destructive"
+                              >
+                                Remove
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              </div>
+            </TabsContent>
+
+            <TabsContent value="history" className="mt-4 space-y-6">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-base">
+                    Batch Student Attendance Standing — {activeBatchNo || "Cohort"}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="px-0 pb-2">
+                  {liveStudentSummaries.length === 0 ? (
+                    <p className="px-4 py-4 text-xs text-muted-foreground">
+                      No assigned students in this batch yet.
+                    </p>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Student</TableHead>
+                          <TableHead className="text-center">Conducted</TableHead>
+                          <TableHead className="text-center">Present</TableHead>
+                          <TableHead className="text-center">OD</TableHead>
+                          <TableHead className="text-center">Absent</TableHead>
+                          <TableHead className="text-center">Attendance %</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {liveStudentSummaries.map((stu) => (
+                          <TableRow key={stu.id}>
+                            <TableCell className="text-xs">
+                              <span className="font-mono font-semibold text-primary">
+                                {stu.rollNo}
+                              </span>{" "}
+                              · {stu.name}
+                            </TableCell>
+                            <TableCell className="text-center font-mono text-xs">{stu.conducted}</TableCell>
+                            <TableCell className="text-center font-mono text-xs text-emerald-600">{stu.present}</TableCell>
+                            <TableCell className="text-center font-mono text-xs text-primary">{stu.od}</TableCell>
+                            <TableCell className="text-center font-mono text-xs text-destructive">{stu.absent}</TableCell>
+                            <TableCell className="text-center">
+                              <Badge
+                                variant={
+                                  stu.conducted === 0
+                                    ? "outline"
+                                    : stu.pct >= 75
+                                      ? "success"
+                                      : "warning"
+                                }
+                                className="font-mono text-[10px]"
+                              >
+                                {stu.conducted > 0 ? `${stu.pct.toFixed(1)}%` : "Pending"}
+                              </Badge>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-base">
+                    Session Correction Requests ({liveCorrections.length})
+                  </CardTitle>
+                  <p className="text-xs text-muted-foreground">
+                    Submit exceptional record corrections for Admin review when a session is locked.
+                  </p>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {scopedBatchSessions.length > 0 && (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Date / Period</TableHead>
+                          <TableHead>Subject</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="text-right">Action</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {scopedBatchSessions.map((sess) => (
+                          <TableRow key={sess.id}>
+                            <TableCell className="font-mono text-xs">
+                              {sess.batchNo} · {sess.sessionDate} · P{sess.periodNo}
+                            </TableCell>
+                            <TableCell className="font-mono text-xs">{sess.subjectCode}</TableCell>
+                            <TableCell>
+                              <Badge variant={sess.locked ? "success" : "outline"} className="text-[10px]">
+                                {sess.status} {sess.locked ? "· LOCKED" : ""}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-7 gap-1 text-[11px]"
+                                disabled={scopedStudents.length === 0}
+                                onClick={() => {
+                                  setLiveCorrModal({
+                                    sessionId: sess.id,
+                                    batchNo: sess.batchNo,
+                                    sessionDate: sess.sessionDate,
+                                    periodNo: sess.periodNo,
+                                    subjectCode: sess.subjectCode,
+                                  });
+                                  setLiveCorrStudentId(scopedStudents[0]?.id ?? "");
+                                  setLiveCorrRequestedStatus("PRESENT");
+                                  setLiveCorrReason("");
+                                }}
+                              >
+                                <FilePenLine className="h-3 w-3" />
+                                Request Correction
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
+
+                  {liveCorrections.length > 0 && (
+                    <div className="space-y-2 border-t border-border pt-3 text-xs">
+                      <div className="font-semibold text-foreground">Submitted Requests</div>
+                      {liveCorrections.map((c) => (
+                        <div key={c.id} className="rounded-lg border border-border bg-muted/20 p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span>
+                              <strong className="font-mono text-primary">{c.studentRoll}</strong> ({c.studentName}) · {c.sessionDate} P{c.periodNo}:{" "}
+                              <strong>{c.previousStatus} → {c.requestedStatus}</strong>
+                            </span>
+                            <Badge
+                              variant={
+                                c.status === "APPROVED"
+                                  ? "success"
+                                  : c.status === "REJECTED"
+                                    ? "destructive"
+                                    : "warning"
+                              }
+                              className="text-[10px]"
+                            >
+                              {c.status}
+                            </Badge>
+                          </div>
+                          <p className="mt-1 text-muted-foreground">Reason: {c.reason}</p>
+                          {c.adminRemarks && (
+                            <p className="mt-0.5 text-foreground">Admin Remarks: {c.adminRemarks}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
           </Tabs>
+
+          <Dialog
+            open={Boolean(liveCorrModal)}
+            onOpenChange={(open) => !open && setLiveCorrModal(null)}
+            title="Request Attendance Correction"
+            description={
+              liveCorrModal
+                ? `${liveCorrModal.batchNo} · ${liveCorrModal.sessionDate} · P${liveCorrModal.periodNo} (${liveCorrModal.subjectCode})`
+                : undefined
+            }
+          >
+            <form onSubmit={handleLiveSubmitCorrection} className="space-y-3 text-xs">
+              <div>
+                <Label className="text-xs">Student *</Label>
+                <select
+                  value={liveCorrStudentId}
+                  onChange={(e) => setLiveCorrStudentId(e.target.value)}
+                  className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                >
+                  {scopedStudents.map((stu) => (
+                    <option key={stu.id} value={stu.id}>
+                      {stu.rollNo} · {stu.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <Label className="text-xs">Requested Corrected Status *</Label>
+                <select
+                  value={liveCorrRequestedStatus}
+                  onChange={(e) =>
+                    setLiveCorrRequestedStatus(e.target.value as "PRESENT" | "ABSENT" | "OD")
+                  }
+                  className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                >
+                  <option value="PRESENT">PRESENT</option>
+                  <option value="OD">OD</option>
+                  <option value="ABSENT">ABSENT</option>
+                </select>
+              </div>
+              <div>
+                <Label className="text-xs">Mandatory Justification (min 5 characters) *</Label>
+                <Textarea
+                  value={liveCorrReason}
+                  onChange={(e) => setLiveCorrReason(e.target.value)}
+                  placeholder="Explain why an Admin correction is needed..."
+                  className="mt-1 text-xs"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={liveBusy}
+                  onClick={() => setLiveCorrModal(null)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={liveBusy}>
+                  {liveBusy ? "Submitting..." : "Submit Correction Request"}
+                </Button>
+              </div>
+            </form>
+          </Dialog>
+
+          {/* Create Attendance-Only Subject Dialog (Reusable across semester, excluded from marks/SGI) */}
+          <Dialog
+            open={liveAttSubOpen}
+            onOpenChange={setLiveAttSubOpen}
+            title="Create Attendance-Only Subject"
+            description={`Batch ${activeBatchNo} · Semester ${activeOpenSemester?.semesterNo ?? "—"} · Tracked in Attendance & Timetable only (excluded from CAT/GPA/SGI calculations).`}
+          >
+            <form onSubmit={handleLiveCreateAttendanceOnlySubject} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs">Subject Code *</Label>
+                  <Input
+                    value={liveAttSubCode}
+                    onChange={(e) => setLiveAttSubCode(e.target.value)}
+                    placeholder="ATT301"
+                    className="mt-1 h-9 font-mono text-xs"
+                    required
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Short Name</Label>
+                  <Input
+                    value={liveAttSubShortName}
+                    onChange={(e) => setLiveAttSubShortName(e.target.value)}
+                    placeholder="PLACEMENT"
+                    className="mt-1 h-9 text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <Label className="text-xs">Full Subject Name *</Label>
+                <Input
+                  value={liveAttSubFullName}
+                  onChange={(e) => setLiveAttSubFullName(e.target.value)}
+                  placeholder="Placement Readiness / Mentoring Hour"
+                  className="mt-1 h-9 text-xs"
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <Label className="text-xs">Type</Label>
+                  <select
+                    value={liveAttSubType}
+                    onChange={(e) => setLiveAttSubType(e.target.value as any)}
+                    className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                  >
+                    <option value="Theory">Theory</option>
+                    <option value="Lab">Lab</option>
+                    <option value="Integrated">Integrated</option>
+                    <option value="Elective">Elective</option>
+                  </select>
+                </div>
+                <div>
+                  <Label className="text-xs">Credits (0–10)</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={10}
+                    value={liveAttSubCredits}
+                    onChange={(e) => setLiveAttSubCredits(Number(e.target.value) || 0)}
+                    className="mt-1 h-9 text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Faculty Name</Label>
+                  <Input
+                    value={liveAttSubFaculty}
+                    onChange={(e) => setLiveAttSubFaculty(e.target.value)}
+                    className="mt-1 h-9 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" size="sm" disabled={liveBusy} onClick={() => setLiveAttSubOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={liveBusy}>
+                  {liveBusy ? "Creating..." : "Create Subject"}
+                </Button>
+              </div>
+            </form>
+          </Dialog>
+
+          {/* Date-Specific Extra Hour (After H7) / Sunday Timetable Dialog */}
+          <Dialog
+            open={liveDatePeriodOpen}
+            onOpenChange={setLiveDatePeriodOpen}
+            title={
+              isSelectedDateSunday
+                ? `Add Sunday Class Hour (${effectiveLiveDate})`
+                : `Add Extra Hour After H7 (${effectiveLiveDate})`
+            }
+            description="Applies ONLY to this selected date. Next week reverts automatically to your Mon–Sat H1–H7 timetable."
+          >
+            <form onSubmit={handleLiveAddDateSpecificPeriod} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs">Hour Slot *</Label>
+                  <select
+                    value={liveDatePeriodCode}
+                    onChange={(e) => {
+                      const code = e.target.value;
+                      setLiveDatePeriodCode(code);
+                      const slot = DEFAULT_ATTENDANCE_TIME_SLOTS.find((t) => t.periodCode === code);
+                      if (slot) {
+                        setLiveDateStartTime(slot.startTime);
+                        setLiveDateEndTime(slot.endTime);
+                      }
+                    }}
+                    className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
+                  >
+                    {(isSelectedDateSunday
+                      ? DEFAULT_ATTENDANCE_TIME_SLOTS
+                      : EXTRA_ATTENDANCE_TIME_SLOTS
+                    ).map((t) => (
+                      <option key={t.periodCode} value={t.periodCode}>
+                        {t.periodCode} ({formatTimeRange12Hour(t.startTime, t.endTime)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <Label className="text-xs">Subject *</Label>
+                  <select
+                    value={liveDateSubCode}
+                    onChange={(e) => {
+                      const code = e.target.value;
+                      setLiveDateSubCode(code);
+                      const m = batchSemesterSubjects.find((s) => s.code === code);
+                      if (m?.facultyName) setLiveDateFaculty(m.facultyName);
+                    }}
+                    className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
+                    required
+                  >
+                    <option value="">Select subject...</option>
+                    {batchSemesterSubjects.map((s) => (
+                      <option key={`${s.code}-${s.semesterNo}`} value={s.code}>
+                        {s.code} · {s.fullName}{s.attendanceOnly ? " [Att-Only]" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <Label className="text-xs">Custom Start Time *</Label>
+                  <Input
+                    type="time"
+                    required
+                    value={liveDateStartTime}
+                    onChange={(e) => setLiveDateStartTime(e.target.value)}
+                    className="mt-1 h-9 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Custom End Time *</Label>
+                  <Input
+                    type="time"
+                    required
+                    value={liveDateEndTime}
+                    onChange={(e) => setLiveDateEndTime(e.target.value)}
+                    className="mt-1 h-9 font-mono text-xs"
+                  />
+                  <span className="mt-0.5 block text-[10px] text-muted-foreground">
+                    {formatTimeRange12Hour(liveDateStartTime, liveDateEndTime)}
+                  </span>
+                </div>
+                <div>
+                  <Label className="text-xs">Faculty</Label>
+                  <Input
+                    value={liveDateFaculty}
+                    onChange={(e) => setLiveDateFaculty(e.target.value)}
+                    className="mt-1 h-9 text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <Label className="text-xs">Reason (optional)</Label>
+                <Input
+                  value={liveDateReason}
+                  onChange={(e) => setLiveDateReason(e.target.value)}
+                  placeholder={
+                    isSelectedDateSunday
+                      ? "Special Sunday class for syllabus completion..."
+                      : "Extra hour after H7..."
+                  }
+                  className="mt-1 h-9 text-xs"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" size="sm" disabled={liveBusy} onClick={() => setLiveDatePeriodOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={liveBusy}>
+                  {liveBusy ? "Adding..." : "Save For This Date"}
+                </Button>
+              </div>
+            </form>
+          </Dialog>
           <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
         </div>
       </AppShell>
@@ -1222,7 +2720,7 @@ export function MentorAttendancePage() {
                             {p.subjectCode} · {p.subjectName}
                           </div>
                           <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-                            {p.startTime} – {p.endTime} · {p.room}
+                            {formatTimeRange12Hour(p.startTime, p.endTime)} · {p.room}
                           </div>
                           <div className="mt-1 text-[11px] text-muted-foreground">
                             {p.substitutedFacultyName ? (
@@ -1272,7 +2770,7 @@ export function MentorAttendancePage() {
                     </CardTitle>
                     <p className="mt-1 text-xs text-muted-foreground">
                       Batch {selectedBatchCode} ({batchStudents.length} students) ·{" "}
-                      {activePeriod.startTime}–{activePeriod.endTime} · Teaching Faculty:{" "}
+                      {formatTimeRange12Hour(activePeriod.startTime, activePeriod.endTime)} · Teaching Faculty:{" "}
                       {activePeriod.substitutedFacultyName || activePeriod.assignedFacultyName}
                     </p>
                   </div>
@@ -1543,7 +3041,7 @@ export function MentorAttendancePage() {
                         >
                           {attState.timeSlots.map((t) => (
                             <option key={t.periodCode} value={t.periodCode}>
-                              {t.periodCode} ({t.startTime}–{t.endTime})
+                              {t.periodCode} ({formatTimeRange12Hour(t.startTime, t.endTime)})
                             </option>
                           ))}
                         </select>

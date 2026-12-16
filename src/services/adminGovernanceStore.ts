@@ -735,6 +735,7 @@ export function createInstitutionalSemester(
 
   const created: InstitutionalSemesterConfig = {
     ...input,
+    linkAttendanceWithSgi: Boolean(input.linkAttendanceWithSgi),
     id: `SEM-${input.batchNo}-${input.semesterNo}-${Date.now()}`,
     reopenCount: 0,
     updatedBy: actorIdentifier,

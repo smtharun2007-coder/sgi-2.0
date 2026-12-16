@@ -8,6 +8,7 @@ import {
   type SgiRuleConfig,
   type WorkflowMarkState,
 } from "@/domain/sgiRules";
+import { computeLiveHalfDayStudentAttendance } from "@/domain/attendanceRules";
 import {
   mapStudentSemesterDocumentRow,
   type StudentSemesterDocumentRecord,
@@ -1547,6 +1548,9 @@ export interface LiveSemesterWorkflowBundle {
   academicYearLabel: string;
   batchSemesterStatus?: "OPEN" | "CLOSED" | "LOCKED" | null;
   batchAcademicYearLabel?: string | null;
+  linkAttendanceWithSgi?: boolean;
+  linkedAttendancePct?: number | null;
+  linkedAttendanceHalfDays?: number;
   workflowStatus: "NOT_REGISTERED" | "PENDING_REGISTRATION_APPROVAL" | "ACTIVE" | "REJECTED" | "FINALIZED";
   registrationApproved: boolean;
   registrationRejectedReason: string | null;
@@ -2261,6 +2265,9 @@ export const supabaseSemesterWorkflowApi = {
 
     let batchSemesterStatus: "OPEN" | "CLOSED" | "LOCKED" | null | undefined = undefined;
     let batchAcademicYearLabel: string | null = null;
+    let linkAttendanceWithSgi = false;
+    let linkedAttendancePct: number | null = null;
+    let linkedAttendanceHalfDays = 0;
     try {
       const { data: profRow } = await client
         .from("profiles")
@@ -2272,7 +2279,7 @@ export const supabaseSemesterWorkflowApi = {
       if (batchNo && batchNo.toUpperCase() !== "ALL") {
         const { data: semRows, error: semErr } = await client
           .from("semesters")
-          .select("semester_no, academic_year_label, batch_no, department, status, updated_at")
+          .select("semester_no, academic_year_label, batch_no, department, status, link_attendance_with_sgi, updated_at")
           .eq("semester_no", semesterNo)
           .order("updated_at", { ascending: false });
         if (!semErr && Array.isArray(semRows)) {
@@ -2291,9 +2298,50 @@ export const supabaseSemesterWorkflowApi = {
             batchAcademicYearLabel = picked.academic_year_label
               ? String(picked.academic_year_label)
               : null;
+            linkAttendanceWithSgi = Boolean(picked.link_attendance_with_sgi);
           } else {
             batchSemesterStatus = null;
           }
+        }
+        try {
+          const [attSessRes, attRecRes] = await Promise.all([
+            client
+              .from("attendance_sessions")
+              .select("id, session_date, period_no, half_day_slot, subject_code, status")
+              .eq("batch_no", batchNo)
+              .eq("semester_no", semesterNo),
+            client
+              .from("attendance_records")
+              .select("id, session_id, mark_status")
+              .eq("student_id", studentId),
+          ]);
+          if (
+            !attSessRes?.error &&
+            !attRecRes?.error &&
+            Array.isArray(attSessRes?.data) &&
+            Array.isArray(attRecRes?.data)
+          ) {
+            const halfDay = computeLiveHalfDayStudentAttendance({
+              sessions: (attSessRes.data as Array<Record<string, any>>).map((s) => ({
+                id: String(s.id ?? ""),
+                session_date: String(s.session_date ?? ""),
+                period_no: s.period_no != null ? Number(s.period_no) : null,
+                half_day_slot: s.half_day_slot ? String(s.half_day_slot) : null,
+                subject_code: s.subject_code ? String(s.subject_code) : null,
+                status: s.status ? String(s.status) : null,
+              })),
+              records: (attRecRes.data as Array<Record<string, any>>).map((r) => ({
+                session_id: String(r.session_id ?? ""),
+                mark_status: r.mark_status ? String(r.mark_status) : null,
+              })),
+            });
+            if (halfDay.halfDayConducted > 0) {
+              linkedAttendanceHalfDays = halfDay.halfDayConducted;
+              linkedAttendancePct = halfDay.overallHalfDayPct;
+            }
+          }
+        } catch {
+          // Graceful fallback if attendance tables are unavailable in minimal test mocks
         }
       }
     } catch {
@@ -2337,6 +2385,9 @@ export const supabaseSemesterWorkflowApi = {
         academicYearLabel: batchAcademicYearLabel || base.academicYearLabel,
         batchSemesterStatus,
         batchAcademicYearLabel,
+        linkAttendanceWithSgi,
+        linkedAttendancePct,
+        linkedAttendanceHalfDays,
       };
     }
 
@@ -2390,6 +2441,9 @@ export const supabaseSemesterWorkflowApi = {
       ...mapped,
       batchSemesterStatus,
       batchAcademicYearLabel,
+      linkAttendanceWithSgi,
+      linkedAttendancePct,
+      linkedAttendanceHalfDays,
     };
   },
 
@@ -2412,7 +2466,7 @@ export const supabaseSemesterWorkflowApi = {
 
     const { data, error } = await client
       .from("subjects")
-      .select("code, full_name, short_name, subject_type, credits, department, batch_no")
+      .select("code, full_name, short_name, subject_type, credits, department, batch_no, attendance_only")
       .eq("is_active", true)
       .eq("semester_no", params.semesterNo)
       .order("code", { ascending: true });
@@ -2435,6 +2489,7 @@ export const supabaseSemesterWorkflowApi = {
     >();
 
     for (const row of (data ?? []) as Array<Record<string, any>>) {
+      if (row.attendance_only === true) continue;
       const rowDept = String(row.department ?? "").trim().toUpperCase();
       if (targetDept && rowDept !== targetDept && rowDept !== "ALL") continue;
       const rowBatch = String(row.batch_no ?? "").trim().toUpperCase();
@@ -2929,7 +2984,7 @@ export const supabaseSemesterWorkflowApi = {
     gpa: number;
     prevGpa: number;
     cgpa: number;
-    attendancePct: number;
+    attendancePct: number | null;
     creditCourses: number;
     codingPlatforms: number;
     normalCourses: number;
@@ -3027,8 +3082,12 @@ export const supabaseSemesterWorkflowApi = {
     workflowStatus: string | null;
     resultState: ResolvedAcademicResultState;
     gpa: number | null;
+    lastSemGpa: number | null;
+    lastSemNo: number | null;
     cgpa: number | null;
+    overallSgi: number | null;
     attendancePct: number | null;
+    attendanceHalfDayCount: number;
     cat1Avg: number | null;
     cat2Avg: number | null;
     cat3Avg: number | null;
@@ -3082,7 +3141,7 @@ export const supabaseSemesterWorkflowApi = {
       client
         .from("student_academics")
         .select(
-          "semester_no, cat1_avg, cat2_avg, cat3_avg, ca_percent, gpa, cgpa, attendance_pct, academic_score, skills_score, projects_score, activities_score, discipline_score, final_sgi, sgi_grade, approval_status, is_current, invalidated_at, projects_approval_status"
+          "semester_no, cat1_avg, cat2_avg, cat3_avg, ca_percent, prev_gpa, gpa, cgpa, attendance_pct, academic_score, skills_score, projects_score, activities_score, discipline_score, final_sgi, sgi_grade, approval_status, is_current, invalidated_at, projects_approval_status"
         )
         .eq("student_id", studentId)
         .order("semester_no", { ascending: true }),
@@ -3099,6 +3158,7 @@ export const supabaseSemesterWorkflowApi = {
     if (reqRes.error) throw new Error(reqRes.error.message);
 
     const workflows = (wfRes.data ?? []) as Array<Record<string, any>>;
+    let resolvedBatchNo = "";
     let resolvedOpenBatchSem: {
       semesterNo: number;
       academicYearLabel: string;
@@ -3111,8 +3171,9 @@ export const supabaseSemesterWorkflowApi = {
         .eq("id", studentId)
         .maybeSingle();
       if (stuProf?.batch_no) {
+        resolvedBatchNo = String(stuProf.batch_no);
         resolvedOpenBatchSem = await resolveActiveBatchSemester(client, {
-          batchNo: String(stuProf.batch_no),
+          batchNo: resolvedBatchNo,
           department: stuProf.department ? String(stuProf.department) : null,
           fallbackSemester: Number(stuProf.current_semester ?? 1),
           fallbackAcademicYear: "",
@@ -3169,6 +3230,95 @@ export const supabaseSemesterWorkflowApi = {
           invalidated_at: a.invalidated_at ? String(a.invalidated_at) : null,
         }).isCurrentVerified
     );
+
+    const activeSemNoResolved = resolvedOpenBatchSem?.fromOpenSemester
+      ? resolvedOpenBatchSem.semesterNo
+      : latestWf
+        ? Number(latestWf.semester_no)
+        : latestAcad
+          ? Number(latestAcad.semester_no)
+          : null;
+
+    const verifiedSgiScores = verifiedRows
+      .map((a) => toFiniteNullable(a.final_sgi))
+      .filter((n): n is number => n !== null);
+    const overallSgi =
+      verifiedSgiScores.length > 0
+        ? Math.round(
+            (verifiedSgiScores.reduce((acc, v) => acc + v, 0) / verifiedSgiScores.length) * 100
+          ) / 100
+        : null;
+
+    const prevCandidates = academicRows.filter(
+      (a) =>
+        !a.invalidated_at &&
+        (activeSemNoResolved !== null ? Number(a.semester_no) < activeSemNoResolved : true) &&
+        toFiniteNullable(a.gpa) !== null
+    );
+    const prevSemRow =
+      prevCandidates.length > 0 ? prevCandidates[prevCandidates.length - 1] : null;
+    const fallbackPrevGpa =
+      latestAcad &&
+      resultState.kind !== "INVALIDATED" &&
+      activeSemNoResolved !== null &&
+      activeSemNoResolved > 1
+        ? toFiniteNullable(latestAcad.prev_gpa)
+        : null;
+    const lastSemGpa = prevSemRow
+      ? toFiniteNullable(prevSemRow.gpa)
+      : fallbackPrevGpa !== null && fallbackPrevGpa > 0
+        ? fallbackPrevGpa
+        : null;
+    const lastSemNo = prevSemRow
+      ? Number(prevSemRow.semester_no)
+      : lastSemGpa !== null && activeSemNoResolved !== null && activeSemNoResolved > 1
+        ? activeSemNoResolved - 1
+        : null;
+
+    let liveAttendancePct: number | null = null;
+    let attendanceHalfDayCount = 0;
+    if (resolvedBatchNo && activeSemNoResolved !== null && activeSemNoResolved > 0) {
+      try {
+        const [attSessRes, attRecRes] = await Promise.all([
+          client
+            .from("attendance_sessions")
+            .select("id, session_date, period_no, half_day_slot, subject_code, status")
+            .eq("batch_no", resolvedBatchNo)
+            .eq("semester_no", activeSemNoResolved),
+          client
+            .from("attendance_records")
+            .select("id, session_id, mark_status")
+            .eq("student_id", studentId),
+        ]);
+        if (
+          !attSessRes?.error &&
+          !attRecRes?.error &&
+          Array.isArray(attSessRes?.data) &&
+          Array.isArray(attRecRes?.data)
+        ) {
+          const halfDay = computeLiveHalfDayStudentAttendance({
+            sessions: (attSessRes.data as Array<Record<string, any>>).map((s) => ({
+              id: String(s.id ?? ""),
+              session_date: String(s.session_date ?? ""),
+              period_no: s.period_no != null ? Number(s.period_no) : null,
+              half_day_slot: s.half_day_slot ? String(s.half_day_slot) : null,
+              subject_code: s.subject_code ? String(s.subject_code) : null,
+              status: s.status ? String(s.status) : null,
+            })),
+            records: (attRecRes.data as Array<Record<string, any>>).map((r) => ({
+              session_id: String(r.session_id ?? ""),
+              mark_status: r.mark_status ? String(r.mark_status) : null,
+            })),
+          });
+          if (halfDay.halfDayConducted > 0) {
+            attendanceHalfDayCount = halfDay.halfDayConducted;
+            liveAttendancePct = halfDay.overallHalfDayPct;
+          }
+        }
+      } catch {
+        // Keep academic attendance_pct fallback if attendance tables are unavailable in minimal mocks
+      }
+    }
 
     let subjects: Array<{
       code: string;
@@ -3335,14 +3485,20 @@ export const supabaseSemesterWorkflowApi = {
         latestAcad && resultState.kind !== "INVALIDATED"
           ? toFiniteNullable(latestAcad.gpa)
           : null,
+      lastSemGpa,
+      lastSemNo,
       cgpa:
         latestAcad && resultState.kind !== "INVALIDATED"
           ? toFiniteNullable(latestAcad.cgpa)
           : null,
+      overallSgi,
       attendancePct:
-        latestAcad && resultState.kind !== "INVALIDATED"
-          ? toFiniteNullable(latestAcad.attendance_pct)
-          : null,
+        liveAttendancePct !== null
+          ? liveAttendancePct
+          : latestAcad && resultState.kind !== "INVALIDATED"
+            ? toFiniteNullable(latestAcad.attendance_pct)
+            : null,
+      attendanceHalfDayCount,
       cat1Avg:
         latestAcad && resultState.kind !== "INVALIDATED"
           ? toFiniteNullable(latestAcad.cat1_avg)

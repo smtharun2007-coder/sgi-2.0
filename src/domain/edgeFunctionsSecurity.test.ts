@@ -7,7 +7,11 @@ import {
   fetchCachedCodingProfilesFromEdge,
   resolveCodingEdgeAuthHeaders,
 } from "@/services/codingProfileProviders";
-import { sendTransactionalEmail } from "../../supabase/functions/_shared/emailProvider";
+import {
+  encodeMimeHeaderValue,
+  formatMimeFromHeader,
+  sendTransactionalEmail,
+} from "../../supabase/functions/_shared/emailProvider";
 import { handleAdminInstitutionOps } from "../../supabase/functions/admin-institution-ops/handler";
 import { handleAdminManageUsers } from "../../supabase/functions/admin-manage-users/handler";
 import { handleOdProofRetentionCleanup } from "../../supabase/functions/od-proof-retention-cleanup/handler";
@@ -2869,5 +2873,279 @@ describe("Supabase Edge Functions Deployment-Readiness Security & Telemetry", ()
     );
     expect(indexSrc).toContain("autoRefreshToken: false");
     expect(indexSrc).toContain("persistSession: false");
+  });
+
+  it("allows Active Mentors to SUBMIT and RETRY_DELIVERY on support requests while still rejecting Admins and foreign attachments", async () => {
+    const nowMs = Date.parse("2026-12-10T09:00:00.000Z");
+    const mock = createMockSupabase({}, () => nowMs);
+    const sendEmail = vi.fn(async (_mail: { to: string; subject: string; html: string; text?: string }) => ({
+      delivered: true,
+      provider: "resend" as const,
+      messageId: "re_mentor_1",
+    }));
+
+    // 1. Active Mentor submits a support request with mentor-scoped attachment
+    const submitRes = await handleSendSupportEmail(
+      makePost(
+        {
+          action: "SUBMIT",
+          category: "LEAP",
+          subject: "Batch LEAP enrollment discrepancy",
+          message: "Please verify LEAP session sync for batch 11TCS20.",
+          attachmentPath: "mentor-1/leap-evidence.pdf",
+          attachmentName: "leap-evidence.pdf",
+        },
+        { bearerToken: "jwt-mentor-1" }
+      ),
+      {
+        adminClient: mock,
+        supportInbox: "support@thgroups.edu",
+        appUrl: "https://sgi.thgroups.edu",
+        sendEmail,
+        nowMs,
+      }
+    );
+    expect(submitRes.status).toBe(200);
+    const submitJson = await submitRes.json();
+    expect(submitJson.emailDelivered).toBe(true);
+    expect(submitJson.request).toEqual(
+      expect.objectContaining({
+        user_id: "mentor-1",
+        student_name: "Dr. Meenakshi",
+        roll_number: "MTR-CSE-014",
+        email: "meenakshi@kongu.edu",
+        category: "LEAP",
+        email_delivery_status: "DELIVERED",
+      })
+    );
+    expect(sendEmail).toHaveBeenCalledTimes(2);
+    expect(sendEmail.mock.calls[0]?.[0]?.html).toContain(
+      "<strong>Requester:</strong> Dr. Meenakshi (MTR-CSE-014)"
+    );
+
+    // 2. Mentor cannot attach another user's folder path
+    const foreignAttRes = await handleSendSupportEmail(
+      makePost(
+        {
+          action: "SUBMIT",
+          category: "Technical Issue",
+          subject: "Foreign attachment probe",
+          message: "Trying another user folder path here.",
+          attachmentPath: "stu-1/secret.pdf",
+          attachmentName: "secret.pdf",
+        },
+        { bearerToken: "jwt-mentor-1" }
+      ),
+      {
+        adminClient: mock,
+        supportInbox: "support@thgroups.edu",
+        appUrl: "https://sgi.thgroups.edu",
+        sendEmail,
+        nowMs: nowMs + 60_000,
+      }
+    );
+    expect(foreignAttRes.status).toBe(400);
+
+    // 3. Mentor can RETRY_DELIVERY on their own FAILED ticket (student cannot retry mentor's ticket)
+    mock.db.support_requests.push({
+      id: "req-mentor-failed",
+      request_code: "SUP-2026-2001",
+      user_id: "mentor-1",
+      student_name: "Dr. Meenakshi",
+      roll_number: "MTR-CSE-014",
+      email: "meenakshi@kongu.edu",
+      category: "LEAP",
+      subject: "Pending retry ticket",
+      message: "Notification retry test for mentor ticket.",
+      status: "Submitted",
+      email_delivery_status: "FAILED",
+      retry_claim_token: null,
+      retry_claimed_at: null,
+      last_retry_started_at: null,
+      created_at: new Date(nowMs - 120_000).toISOString(),
+      updated_at: new Date(nowMs - 120_000).toISOString(),
+    });
+
+    const studentRetryMentorRes = await handleSendSupportEmail(
+      makePost(
+        { action: "RETRY_DELIVERY", requestId: "req-mentor-failed" },
+        { bearerToken: "jwt-stu-1" }
+      ),
+      {
+        adminClient: mock,
+        supportInbox: "support@thgroups.edu",
+        appUrl: "https://sgi.thgroups.edu",
+        sendEmail,
+        nowMs: nowMs + 120_000,
+      }
+    );
+    expect(studentRetryMentorRes.status).toBe(403);
+
+    const mentorRetryRes = await handleSendSupportEmail(
+      makePost(
+        { action: "RETRY_DELIVERY", requestId: "req-mentor-failed" },
+        { bearerToken: "jwt-mentor-1" }
+      ),
+      {
+        adminClient: mock,
+        supportInbox: "support@thgroups.edu",
+        appUrl: "https://sgi.thgroups.edu",
+        sendEmail,
+        nowMs: nowMs + 120_000,
+      }
+    );
+    expect(mentorRetryRes.status).toBe(200);
+    const mentorRetryJson = await mentorRetryRes.json();
+    expect(mentorRetryJson.emailDelivered).toBe(true);
+    expect(mentorRetryJson.request.email_delivery_status).toBe("DELIVERED");
+
+    // 4. Admin cannot use student/mentor SUBMIT endpoint -> 403
+    const adminSubmitRes = await handleSendSupportEmail(
+      makePost(
+        {
+          action: "SUBMIT",
+          category: "Other",
+          subject: "Admin probe",
+          message: "Admins manage support rather than filing student/mentor tickets.",
+        },
+        { bearerToken: "jwt-admin-active" }
+      ),
+      {
+        adminClient: mock,
+        supportInbox: "support@thgroups.edu",
+        appUrl: "https://sgi.thgroups.edu",
+        sendEmail,
+        nowMs: nowMs + 180_000,
+      }
+    );
+    expect(adminSubmitRes.status).toBe(403);
+  });
+
+  it("encodes non-ASCII Gmail MIME headers with RFC 2047 UTF-8 Base64 folding while preserving ASCII headers, injection checks, and Base64URL body", async () => {
+    const decodeRfc2047Value = (headerVal: string): string => {
+      const unfolded = headerVal.replace(/\r\n[ \t]+/g, " ");
+      const words = [...unfolded.matchAll(/=\?UTF-8\?B\?([A-Za-z0-9+/=]+)\?=/g)];
+      expect(words.length).toBeGreaterThan(0);
+      const byteChunks = words.map((m) => Buffer.from(m[1], "base64"));
+      return Buffer.concat(byteChunks).toString("utf8");
+    };
+
+    // 1. ASCII sender name & subject remain plain ASCII without unnecessary RFC 2047 encoding
+    expect(formatMimeFromHeader("SGI Support", "support.tgsgi@gmail.com")).toBe(
+      '"SGI Support" <support.tgsgi@gmail.com>'
+    );
+    expect(encodeMimeHeaderValue("Support Ticket SUP-2026-1002", "Subject: ".length)).toBe(
+      "Support Ticket SUP-2026-1002"
+    );
+
+    // 2. Default Unicode sender name ("SGI — Student Growth Index") uses unquoted RFC 2047 + plain email
+    const defaultFrom = formatMimeFromHeader("SGI — Student Growth Index", "support.tgsgi@gmail.com");
+    expect(defaultFrom).not.toContain('"=?UTF-8');
+    expect(defaultFrom).toContain("=?UTF-8?B?");
+    expect(defaultFrom).toContain("<support.tgsgi@gmail.com>");
+    expect(decodeRfc2047Value(defaultFrom)).toBe("SGI — Student Growth Index");
+    for (const line of `From: ${defaultFrom}`.split("\r\n")) {
+      expect(line.length).toBeLessThanOrEqual(76);
+    }
+
+    // 3. Em dash, curly quotes, bullet, accented characters, and emoji encode cleanly without splitting UTF-8 code points
+    const trickyText = "SGI — Café ’26 • Update 🎓 End";
+    const encodedTricky = encodeMimeHeaderValue(trickyText, "Subject: ".length);
+    expect(decodeRfc2047Value(encodedTricky)).toBe(trickyText);
+
+    // 4. Long Unicode headers fold cleanly within RFC 2047 (<=75 chars/word) and RFC 5322 line length (<=76 chars)
+    const longUnicodeSubject =
+      "SGI — Student Growth Index Notification — Semesters I–VIII Verification Update · Café résumé 🎓🚀";
+    const encodedLongSubject = encodeMimeHeaderValue(longUnicodeSubject, "Subject: ".length);
+    expect(encodedLongSubject).toContain("\r\n ");
+    expect(decodeRfc2047Value(encodedLongSubject)).toBe(longUnicodeSubject);
+    for (const word of encodedLongSubject.split("\r\n ")) {
+      expect(word).toMatch(/^=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=$/);
+      expect(word.length).toBeLessThanOrEqual(75);
+    }
+    for (const line of `Subject: ${encodedLongSubject}`.split("\r\n")) {
+      expect(line.length).toBeLessThanOrEqual(76);
+    }
+
+    // 5. CR/LF/NUL header injection attempts are neutralized before encoding
+    const injectedFrom = formatMimeFromHeader(
+      "SGI — Portal\r\nBcc: attacker@evil.com\0",
+      "support.tgsgi@gmail.com\r\nCc: bad@evil.com"
+    );
+    expect(injectedFrom).not.toMatch(/[\r\n]\s*Bcc:/i);
+    expect(injectedFrom).not.toMatch(/[\r\n]\s*Cc:/i);
+    const injectedSubj = encodeMimeHeaderValue("Alert — Verify\r\nBcc: evil@test.com", "Subject: ".length);
+    expect(injectedSubj).not.toMatch(/[\r\n]\s*Bcc:/i);
+    expect(decodeRfc2047Value(injectedSubj)).toBe("Alert — Verify Bcc: evil@test.com");
+
+    // 6. Full Gmail API end-to-end Base64URL MIME message verification
+    let capturedRaw = "";
+    const mockFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return new Response(JSON.stringify({ access_token: "ya29.test-token" }), { status: 200 });
+      }
+      if (url.includes("gmail.googleapis.com/gmail/v1/users/me/messages/send")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        capturedRaw = String(body.raw ?? "");
+        return new Response(JSON.stringify({ id: "gmail-msg-utf8" }), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const result = await sendTransactionalEmail(
+      {
+        to: "student@kongu.edu",
+        replyTo: "mentor@kongu.edu",
+        subject: "SGI Support Request Received — SUP-2026-1002",
+        html: "<p>Hello — your ticket <strong>SUP-2026-1002</strong> was received.</p>",
+        text: "Hello — your ticket SUP-2026-1002 was received.",
+      },
+      {
+        fetchImpl: mockFetch,
+        envGet: (k) =>
+          ({
+            EMAIL_PROVIDER: "gmail_api",
+            GMAIL_OAUTH_CLIENT_ID: "cid",
+            GMAIL_OAUTH_CLIENT_SECRET: "csec",
+            GMAIL_OAUTH_REFRESH_TOKEN: "rtok",
+            SGI_SENDER_EMAIL: "support.tgsgi@gmail.com",
+          })[k],
+      }
+    );
+
+    expect(result).toEqual({
+      delivered: true,
+      provider: "gmail_api",
+      messageId: "gmail-msg-utf8",
+    });
+    // Base64URL has no +, /, or trailing = padding
+    expect(capturedRaw).not.toMatch(/[+/=]/);
+
+    const decodedMime = Buffer.from(
+      capturedRaw.replace(/-/g, "+").replace(/_/g, "/"),
+      "base64"
+    ).toString("utf8");
+
+    const [rawHeaders, rawHtmlBody] = decodedMime.split("\r\n\r\n");
+    const unfoldedHeaders = rawHeaders.replace(/\r\n /g, " ");
+    const fromHeader = unfoldedHeaders
+      .split("\r\n")
+      .find((line) => line.startsWith("From: ")) ?? "";
+    const subjectHeader = unfoldedHeaders
+      .split("\r\n")
+      .find((line) => line.startsWith("Subject: ")) ?? "";
+
+    expect(fromHeader).toMatch(/^From: =\?UTF-8\?B\?.*?\?= <support\.tgsgi@gmail\.com>$/);
+    expect(decodeRfc2047Value(fromHeader)).toBe("SGI — Student Growth Index");
+    expect(subjectHeader).toContain("=?UTF-8?B?");
+    expect(decodeRfc2047Value(subjectHeader)).toBe(
+      "SGI Support Request Received — SUP-2026-1002"
+    );
+    expect(rawHeaders).toContain("To: student@kongu.edu");
+    expect(rawHeaders).toContain("Reply-To: mentor@kongu.edu");
+    expect(rawHeaders).toContain('Content-Type: text/html; charset="UTF-8"');
+    expect(rawHtmlBody).toBe(
+      "<p>Hello — your ticket <strong>SUP-2026-1002</strong> was received.</p>"
+    );
   });
 });

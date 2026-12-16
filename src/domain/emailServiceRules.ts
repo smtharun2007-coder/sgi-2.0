@@ -103,7 +103,7 @@ export function validateSupportSubmissionFields(input: {
   message: string;
 }): void {
   if (!input.studentName.trim() || !input.rollNumber.trim()) {
-    throw new Error("Authenticated student identity is required.");
+    throw new Error("Authenticated account identity is required.");
   }
   validateSafeEmailAddress(input.email);
   if (!SUPPORT_CATEGORIES.includes(input.category as SupportCategory)) {

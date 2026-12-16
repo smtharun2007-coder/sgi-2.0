@@ -747,17 +747,17 @@ export const MOCK_OD_REQUESTS: OdRequestRecord[] = [
 ];
 
 export const MOCK_TIMETABLE: TimetableSlot[] = [
-  { day: "Mon", hour: "H1", timeRange: "08:45 – 09:35", code: "CS3501", subject: "Distributed Systems", faculty: "Dr. Meenakshi", room: "CSE-301" },
-  { day: "Mon", hour: "H2", timeRange: "09:35 – 10:25", code: "CS3502", subject: "Compiler Design", faculty: "Prof. Karthikeyan", room: "CSE-301" },
-  { day: "Mon", hour: "H5", timeRange: "13:30 – 14:20", code: "CS3505", subject: "Networks Lab", faculty: "Prof. Balaji", room: "LAB-2" },
-  { day: "Tue", hour: "H1", timeRange: "08:45 – 09:35", code: "CS3503", subject: "ML Foundations", faculty: "Dr. Ananya", room: "CSE-301" },
-  { day: "Tue", hour: "H3", timeRange: "10:40 – 11:30", code: "CS3504", subject: "Cloud Native Arch.", faculty: "Prof. Vignesh", room: "CSE-304" },
-  { day: "Wed", hour: "H1", timeRange: "08:45 – 09:35", code: "CS3502", subject: "Compiler Design", faculty: "Prof. Karthikeyan", room: "CSE-301" },
-  { day: "Wed", hour: "H5", timeRange: "13:30 – 14:20", code: "CS3504", subject: "Cloud Native Arch.", faculty: "Prof. Vignesh", room: "CSE-304" },
-  { day: "Thu", hour: "H1", timeRange: "08:45 – 09:35", code: "CS3501", subject: "Distributed Systems", faculty: "Dr. Meenakshi", room: "CSE-301" },
-  { day: "Thu", hour: "H5", timeRange: "13:30 – 14:20", code: "OE3501", subject: "Product Innovation", faculty: "Dr. Vasudevan", room: "SEM-1" },
-  { day: "Fri", hour: "H1", timeRange: "08:45 – 09:35", code: "CS3503", subject: "ML Foundations", faculty: "Dr. Ananya", room: "CSE-301" },
-  { day: "Fri", hour: "H5", timeRange: "13:30 – 14:20", code: "CS3501", subject: "Distributed Systems", faculty: "Dr. Meenakshi", room: "CSE-301" },
+  { day: "Mon", hour: "H1", timeRange: "08:45 AM – 09:35 AM", code: "CS3501", subject: "Distributed Systems", faculty: "Dr. Meenakshi", room: "CSE-301" },
+  { day: "Mon", hour: "H2", timeRange: "09:35 AM – 10:25 AM", code: "CS3502", subject: "Compiler Design", faculty: "Prof. Karthikeyan", room: "CSE-301" },
+  { day: "Mon", hour: "H5", timeRange: "01:25 PM – 02:15 PM", code: "CS3505", subject: "Networks Lab", faculty: "Prof. Balaji", room: "LAB-2" },
+  { day: "Tue", hour: "H1", timeRange: "08:45 AM – 09:35 AM", code: "CS3503", subject: "ML Foundations", faculty: "Dr. Ananya", room: "CSE-301" },
+  { day: "Tue", hour: "H3", timeRange: "10:45 AM – 11:35 AM", code: "CS3504", subject: "Cloud Native Arch.", faculty: "Prof. Vignesh", room: "CSE-304" },
+  { day: "Wed", hour: "H1", timeRange: "08:45 AM – 09:35 AM", code: "CS3502", subject: "Compiler Design", faculty: "Prof. Karthikeyan", room: "CSE-301" },
+  { day: "Wed", hour: "H5", timeRange: "01:25 PM – 02:15 PM", code: "CS3504", subject: "Cloud Native Arch.", faculty: "Prof. Vignesh", room: "CSE-304" },
+  { day: "Thu", hour: "H1", timeRange: "08:45 AM – 09:35 AM", code: "CS3501", subject: "Distributed Systems", faculty: "Dr. Meenakshi", room: "CSE-301" },
+  { day: "Thu", hour: "H5", timeRange: "01:25 PM – 02:15 PM", code: "OE3501", subject: "Product Innovation", faculty: "Dr. Vasudevan", room: "SEM-1" },
+  { day: "Fri", hour: "H1", timeRange: "08:45 AM – 09:35 AM", code: "CS3503", subject: "ML Foundations", faculty: "Dr. Ananya", room: "CSE-301" },
+  { day: "Fri", hour: "H5", timeRange: "01:25 PM – 02:15 PM", code: "CS3501", subject: "Distributed Systems", faculty: "Dr. Meenakshi", room: "CSE-301" },
 ];
 
 export const MOCK_LEAP_PROGRAMMES: LeapProgramme[] = [
