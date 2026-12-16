@@ -71,7 +71,8 @@ const FEATURE_HIGHLIGHTS = [
 
 export function LoginPage({ defaultRole = "student" }: { defaultRole?: StudentMentorRole }) {
   const navigate = useNavigate();
-  const { signInWithCredentials } = useMockAuth();
+  const { signInWithCredentials, signInWithGoogle } = useMockAuth();
+  const [googleSubmitting, setGoogleSubmitting] = React.useState(false);
 
   const [role, setRole] = React.useState<StudentMentorRole>(() =>
     normalizeStudentMentorRole(defaultRole)
@@ -188,10 +189,26 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: StudentMe
     }
   };
 
-  const handleGoogleSignIn = () => {
-    setError(
-      "Google OAuth sign-in is not yet enabled on this portal. Please sign in with your institutional email and password."
-    );
+  const handleGoogleSignIn = async () => {
+    if (submitting || googleSubmitting) return;
+    setError("");
+    if (!signInWithGoogle) {
+      setError(
+        "Google sign-in is unavailable in this environment. Please use your institutional credentials."
+      );
+      return;
+    }
+    setGoogleSubmitting(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to connect to Google Sign-In. Please try again."
+      );
+      setGoogleSubmitting(false);
+    }
   };
 
   return (
@@ -390,7 +407,8 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: StudentMe
                 type="button"
                 variant="outline"
                 size="lg"
-                onClick={handleGoogleSignIn}
+                disabled={submitting || googleSubmitting}
+                onClick={() => void handleGoogleSignIn()}
                 className="h-11 w-full gap-2.5 border-border bg-transparent text-xs font-semibold text-foreground transition-colors duration-300 hover:border-primary/40 hover:bg-secondary"
               >
                 <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -411,7 +429,7 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: StudentMe
                     d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
                   />
                 </svg>
-                Continue with Google
+                {googleSubmitting ? "Redirecting to Google..." : "Continue with Google"}
               </Button>
             </form>
 

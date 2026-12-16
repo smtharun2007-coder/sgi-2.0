@@ -14,6 +14,11 @@ const AdminLoginPage = React.lazy(() =>
     default: m.AdminLoginPage,
   }))
 );
+const AuthCallbackPage = React.lazy(() =>
+  import("@/features/auth/AuthCallbackPage").then((m) => ({
+    default: m.AuthCallbackPage,
+  }))
+);
 const ResetPasswordPage = React.lazy(() =>
   import("@/features/auth/ResetPasswordPage").then((m) => ({
     default: m.ResetPasswordPage,
@@ -393,6 +398,7 @@ export function App() {
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route path="/signup" element={<SignupPage />} />
+              <Route path="/auth/callback" element={<AuthCallbackPage />} />
               <Route path="/mentor/login" element={<LoginPage defaultRole="mentor" />} />
               <Route path="/mentor/signup" element={<SignupPage defaultRole="mentor" />} />
               <Route path="/admin/login" element={<AdminLoginPage />} />

@@ -385,35 +385,84 @@ export async function handleStudentRegister(
       );
     }
 
-    const { data: created, error: createErr } = await deps.adminClient.auth.admin.createUser({
-      email,
-      password,
-      email_confirm: true,
-      ban_duration: "876000h",
-      user_metadata: {
-        role: "student",
-        roll_no: rollNo,
-        reg_no: regNo,
-        name,
-      },
-    });
+    if (ownershipProofJwt) {
+      // Verified Google OAuth onboarding: reuse the existing verified Auth user instead of creating a duplicate,
+      // and enforce banned state until Mentor/Admin approval & unban.
+      const proofRes = await deps.adminClient.auth.getUser(ownershipProofJwt);
+      const proofUser = proofRes?.data?.user;
+      if (
+        proofRes?.error ||
+        !proofUser?.id ||
+        (proofUser.email ?? "").trim().toLowerCase() !== email
+      ) {
+        await safeCompleteRateLimitReservation(deps.adminClient, requestId, "FAILED");
+        return publicJson(
+          {
+            error: "Verified Google session ownership could not be confirmed for this email.",
+            code: "OAUTH_VERIFICATION_FAILED",
+          },
+          403,
+          rawOrigin
+        );
+      }
 
-    if (createErr || !created?.user?.id) {
-      await safeCompleteRateLimitReservation(deps.adminClient, requestId, "FAILED");
-      return publicJson(
-        {
-          error:
-            "Unable to complete registration with the submitted details. Please verify your information or contact your administrator.",
-          code: "REGISTRATION_UNAVAILABLE",
+      const { error: updErr } = await deps.adminClient.auth.admin.updateUserById(proofUser.id, {
+        password,
+        ban_duration: "876000h",
+        email_confirm: true,
+        user_metadata: {
+          role: "student",
+          roll_no: rollNo,
+          reg_no: regNo,
+          name,
         },
-        409,
-        rawOrigin
-      );
-    }
+      });
+      if (updErr) {
+        await safeCompleteRateLimitReservation(deps.adminClient, requestId, "CANCELLED");
+        return publicJson(
+          {
+            error: updErr.message ?? "Failed to secure account for registration review.",
+            code: "AUTH_PROVISION_FAILED",
+          },
+          502,
+          rawOrigin
+        );
+      }
 
-    authUserId = created.user.id;
-    createdNewAuthUser = true;
-    passwordUpdated = true;
+      authUserId = proofUser.id;
+      createdNewAuthUser = false;
+      passwordUpdated = true;
+    } else {
+      const { data: created, error: createErr } = await deps.adminClient.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+        ban_duration: "876000h",
+        user_metadata: {
+          role: "student",
+          roll_no: rollNo,
+          reg_no: regNo,
+          name,
+        },
+      });
+
+      if (createErr || !created?.user?.id) {
+        await safeCompleteRateLimitReservation(deps.adminClient, requestId, "FAILED");
+        return publicJson(
+          {
+            error:
+              "Unable to complete registration with the submitted details. Please verify your information or contact your administrator.",
+            code: "REGISTRATION_UNAVAILABLE",
+          },
+          409,
+          rawOrigin
+        );
+      }
+
+      authUserId = created.user.id;
+      createdNewAuthUser = true;
+      passwordUpdated = true;
+    }
   }
 
   const submitRes = await deps.adminClient.rpc("submit_or_resubmit_student_registration_record", {

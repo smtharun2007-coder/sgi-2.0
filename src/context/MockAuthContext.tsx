@@ -11,6 +11,35 @@ import {
 } from "@/services/pushSubscriptionService";
 import type { MockUserSession, UserRole } from "@/types/sgi";
 
+export interface GoogleOAuthResolutionResult {
+  outcome:
+    | "APPROVED"
+    | "NEEDS_REGISTRATION"
+    | "PENDING_REGISTRATION"
+    | "REJECTED_REGISTRATION"
+    | "SIGNUP_DISABLED"
+    | "ADMIN_GOOGLE_BLOCKED"
+    | "DUPLICATE_IDENTITY"
+    | "IDENTITY_LINK_MISMATCH"
+    | "ACCOUNT_UNAVAILABLE"
+    | "CANCELLED"
+    | "ERROR";
+  session?: MockUserSession;
+  email?: string;
+  suggestedName?: string;
+  ownershipProofJwt?: string;
+  message?: string;
+  registration?: {
+    id?: string;
+    rollNo?: string;
+    name?: string;
+    status?: string;
+    rejectionReason?: string | null;
+    attemptNumber?: number;
+    createdAt?: string | null;
+  } | null;
+}
+
 interface MockAuthContextValue {
   session: MockUserSession | null;
   authLoading: boolean;
@@ -21,6 +50,8 @@ interface MockAuthContextValue {
     requestedRole?: UserRole,
     turnstileToken?: string
   ) => Promise<MockUserSession>;
+  signInWithGoogle?: () => Promise<void>;
+  resolveGoogleOAuthCallback?: (callbackUrl?: string) => Promise<GoogleOAuthResolutionResult>;
   signInMock: (identifier: string, requestedRole?: UserRole) => MockUserSession;
   updateSessionProfile: (patch: Partial<MockUserSession>) => void;
   changePassword: (currentPassword: string, newPassword: string) => Promise<string>;
@@ -130,6 +161,225 @@ export function buildProfileLookupErrorMessage(
 
   const ref = code || (status !== null ? String(status) : "DB_ERROR");
   return `Unable to retrieve account profile (${ref}). Contact an Administrator.`;
+}
+
+export function isOAuthSessionJwt(accessToken: string | null | undefined): boolean {
+  if (!accessToken || typeof accessToken !== "string") return false;
+  const parts = accessToken.split(".");
+  if (parts.length !== 3 || !parts[1]) return false;
+  try {
+    const normalized = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const pad = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
+    const jsonText =
+      typeof atob === "function"
+        ? atob(`${normalized}${pad}`)
+        : Buffer.from(`${normalized}${pad}`, "base64").toString("utf8");
+    const payload = JSON.parse(jsonText) as { amr?: Array<{ method?: string }> };
+    return Array.isArray(payload?.amr) && payload.amr.some((item) => item?.method === "oauth");
+  } catch {
+    return false;
+  }
+}
+
+export async function initiateGoogleOAuthSignIn(params: {
+  client: SupabaseClient | null;
+  origin?: string;
+}): Promise<void> {
+  if (!params.client) {
+    throw new Error(
+      "Google sign-in requires a live Supabase Auth configuration."
+    );
+  }
+  const resolvedOrigin =
+    params.origin ||
+    (typeof window !== "undefined" ? window.location.origin : "");
+  if (!resolvedOrigin) {
+    throw new Error("Unable to determine callback origin for Google sign-in.");
+  }
+
+  const { error } = await params.client.auth.signInWithOAuth({
+    provider: "google",
+    options: {
+      redirectTo: `${resolvedOrigin.replace(/\/+$/, "")}/auth/callback`,
+      queryParams: {
+        prompt: "select_account",
+      },
+    },
+  });
+  if (error) {
+    throw new Error(error.message || "Unable to start Google sign-in.");
+  }
+}
+
+export async function resolveGoogleOAuthSession(params: {
+  client: SupabaseClient;
+  callbackUrl?: string;
+  onAuthenticatedAccessToken?: (token: string) => void;
+}): Promise<GoogleOAuthResolutionResult> {
+  const { client } = params;
+  const rawUrl =
+    params.callbackUrl ?? (typeof window !== "undefined" ? window.location.href : "");
+
+  let searchParams = new URLSearchParams();
+  let hashParams = new URLSearchParams();
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl, "https://sgi.local");
+      searchParams = parsed.searchParams;
+      hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ""));
+    } catch {
+      // Ignore malformed URL details
+    }
+  }
+
+  const oauthError = hashParams.get("error") || searchParams.get("error") || "";
+  const oauthErrorCode = hashParams.get("error_code") || searchParams.get("error_code") || "";
+  const oauthErrorDesc =
+    hashParams.get("error_description") || searchParams.get("error_description") || "";
+
+  if (oauthError || oauthErrorCode) {
+    const descLower = `${oauthError} ${oauthErrorCode} ${oauthErrorDesc}`.toLowerCase();
+    if (oauthErrorCode === "user_banned" || descLower.includes("banned")) {
+      return {
+        outcome: "PENDING_REGISTRATION",
+        message:
+          "Your institutional account is pending Mentor/Admin approval and activation (or currently inactive). Check your registration status below or try again once approved.",
+      };
+    }
+    if (descLower.includes("access_denied") || descLower.includes("cancel")) {
+      return {
+        outcome: "CANCELLED",
+        message: "Google sign-in was cancelled. You can try again or sign in with your institutional ID.",
+      };
+    }
+    return {
+      outcome: "ERROR",
+      message: oauthErrorDesc || "Google authentication failed. Please try again.",
+    };
+  }
+
+  let sessionRes = await client.auth.getSession();
+  const authCode = searchParams.get("code");
+  if (!sessionRes.data?.session && authCode && typeof client.auth.exchangeCodeForSession === "function") {
+    const exRes = await client.auth.exchangeCodeForSession(authCode);
+    if (exRes.error) {
+      return {
+        outcome: "ERROR",
+        message: exRes.error.message || "Google sign-in session exchange failed. Please retry.",
+      };
+    }
+    sessionRes = await client.auth.getSession();
+  }
+
+  const activeSession = sessionRes.data?.session;
+  const accessToken = activeSession?.access_token ?? "";
+  if (!accessToken || !activeSession?.user?.id) {
+    return {
+      outcome: "ERROR",
+      message: "No active Google authentication session found. Please try signing in again.",
+    };
+  }
+
+  const { data: resolvedRaw, error: invokeErr } = await client.functions.invoke(
+    "google-auth-resolve",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
+
+  let resolved = (resolvedRaw ?? null) as (Record<string, unknown> & Partial<GoogleOAuthResolutionResult>) | null;
+  if (invokeErr) {
+    const errCtx = (invokeErr as { context?: { json?: () => Promise<unknown> } }).context;
+    if (errCtx && typeof errCtx.json === "function") {
+      try {
+        resolved = (await errCtx.json()) as Record<string, unknown> & Partial<GoogleOAuthResolutionResult>;
+      } catch {
+        // Ignore parse failure
+      }
+    }
+    if (!resolved) {
+      await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+      return {
+        outcome: "ERROR",
+        message:
+          invokeErr instanceof Error
+            ? invokeErr.message
+            : "Unable to verify Google account with SGI authentication server.",
+      };
+    }
+  }
+
+  const outcome = resolved?.outcome;
+  if (outcome === "NEEDS_REGISTRATION") {
+    return {
+      outcome: "NEEDS_REGISTRATION",
+      email: typeof resolved?.email === "string" ? resolved.email : activeSession.user.email ?? "",
+      suggestedName: typeof resolved?.suggestedName === "string" ? resolved.suggestedName : "",
+      ownershipProofJwt: accessToken,
+      message:
+        typeof resolved?.message === "string"
+          ? resolved.message
+          : "Complete your Student Self-Registration application.",
+    };
+  }
+
+  if (outcome !== "APPROVED") {
+    await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+    const allowedFailOutcomes = new Set([
+      "PENDING_REGISTRATION",
+      "REJECTED_REGISTRATION",
+      "SIGNUP_DISABLED",
+      "ADMIN_GOOGLE_BLOCKED",
+      "DUPLICATE_IDENTITY",
+      "IDENTITY_LINK_MISMATCH",
+      "ACCOUNT_UNAVAILABLE",
+    ]);
+    return {
+      outcome:
+        typeof outcome === "string" && allowedFailOutcomes.has(outcome)
+          ? (outcome as GoogleOAuthResolutionResult["outcome"])
+          : "ERROR",
+      message:
+        typeof resolved?.error === "string"
+          ? resolved.error
+          : typeof resolved?.message === "string"
+            ? resolved.message
+            : "Google sign-in could not be authorized for SGI.",
+      registration: (resolved?.registration as GoogleOAuthResolutionResult["registration"]) ?? null,
+    };
+  }
+
+  // Re-verify live RLS profile strictly on client before creating SGI session (never trust Admin role here)
+  const { data: profile, error: profErr } = await client
+    .from("profiles")
+    .select(PROFILE_SELECT_COLUMNS)
+    .eq("id", activeSession.user.id)
+    .maybeSingle();
+
+  if (
+    profErr ||
+    !profile ||
+    profile.account_status !== "Active" ||
+    (profile.role !== "student" && profile.role !== "mentor")
+  ) {
+    await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+    return {
+      outcome: profile?.role === "admin" ? "ADMIN_GOOGLE_BLOCKED" : "ACCOUNT_UNAVAILABLE",
+      message:
+        profile?.role === "admin"
+          ? "Administrator accounts cannot sign in with Google. Use the dedicated Admin Login portal."
+          : buildProfileLookupErrorMessage(profErr, Boolean(profile)),
+    };
+  }
+
+  params.onAuthenticatedAccessToken?.(accessToken);
+  return {
+    outcome: "APPROVED",
+    session: mapProfileRowToSession(profile as Record<string, any>, activeSession.user.email),
+  };
 }
 
 export function createAuthFlowController() {
@@ -515,6 +765,9 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
 
     const syncSupabaseUser = async (userId: string, email?: string) => {
       try {
+        if (typeof window !== "undefined" && window.location.pathname === "/auth/callback") {
+          return;
+        }
         const { data: profile, error } = await client
           .from("profiles")
           .select(PROFILE_SELECT_COLUMNS)
@@ -523,6 +776,12 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
 
         if (!mounted || authFlowRef.current.isLoginInFlight()) return;
         if (error || !profile) {
+          await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+          if (mounted) setSession(null);
+          return;
+        }
+        if (profile.role === "admin" && isOAuthSessionJwt(activeAccessTokenRef.current)) {
+          activeAccessTokenRef.current = null;
           await client.auth.signOut({ scope: "local" }).catch(() => undefined);
           if (mounted) setSession(null);
           return;
@@ -643,6 +902,47 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
     [signInMock]
   );
 
+  const signInWithGoogle = React.useCallback(async (): Promise<void> => {
+    const client = getSupabaseClient();
+    await initiateGoogleOAuthSignIn({ client });
+  }, []);
+
+  const resolveGoogleOAuthCallback = React.useCallback(
+    async (callbackUrl?: string): Promise<GoogleOAuthResolutionResult> => {
+      const client = getSupabaseClient();
+      if (!client) {
+        return {
+          outcome: "ERROR",
+          message: "Supabase authentication is not configured for Google sign-in.",
+        };
+      }
+      return authFlowRef.current.runLogin(async () => {
+        const result = await resolveGoogleOAuthSession({
+          client,
+          callbackUrl,
+          onAuthenticatedAccessToken: (tok) => {
+            advancePushAuthTransitionEpoch();
+            clearCachedActivePushSubscription();
+            activeAccessTokenRef.current = tok;
+          },
+        });
+        if (result.outcome === "APPROVED" && result.session) {
+          setSession(result.session);
+          if (isPreviewAuthEnabled() && typeof window !== "undefined") {
+            window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(result.session));
+          }
+        } else {
+          setSession(null);
+          if (result.outcome !== "NEEDS_REGISTRATION") {
+            activeAccessTokenRef.current = null;
+          }
+        }
+        return result;
+      });
+    },
+    []
+  );
+
   const updateSessionProfile = React.useCallback((patch: Partial<MockUserSession>) => {
     setSession((prev) => {
       if (!prev) return prev;
@@ -705,6 +1005,8 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
         authLoading,
         previewAuthEnabled,
         signInWithCredentials,
+        signInWithGoogle,
+        resolveGoogleOAuthCallback,
         signInMock,
         updateSessionProfile,
         changePassword,

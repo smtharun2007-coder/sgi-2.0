@@ -2448,6 +2448,7 @@ export async function submitLiveStudentRegistration(payload: {
   section: string;
   currentSemester?: number;
   password: string;
+  ownershipProofJwt?: string;
   turnstileToken?: string;
 }): Promise<{ message: string; mentorAssigned: boolean }> {
   const client = requireLiveClient();

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -24,23 +24,37 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ReadOnlyPreviewBanner } from "@/features/shared/PreviewReadOnlyGuard";
-import { isSupabaseConfigured } from "@/lib/supabase";
+import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import {
   checkLiveStudentRegistrationStatus,
   submitLiveStudentRegistration,
 } from "@/services/liveRolePortalService";
 
 export function SignupPage({ defaultRole = "student" }: { defaultRole?: "student" | "mentor" }) {
+  const location = useLocation();
+  const googleSignupState = (
+    location.state as {
+      googleSignup?: {
+        email?: string;
+        suggestedName?: string;
+        ownershipProofJwt?: string;
+      };
+    } | null
+  )?.googleSignup;
   const liveSupabaseAvailable = isSupabaseConfigured();
   const [role, setRole] = React.useState<"student" | "mentor">(defaultRole);
-  const [pageMode, setPageMode] = React.useState<"register" | "status">("register");
-  const [name, setName] = React.useState("");
+  const [pageMode, setPageMode] = React.useState<"register" | "status">(() =>
+    new URLSearchParams(location.search).get("mode") === "status" ? "status" : "register"
+  );
+  const [name, setName] = React.useState(() => googleSignupState?.suggestedName?.trim() || "");
   const [idCode, setIdCode] = React.useState("");
   const [regNo, setRegNo] = React.useState("");
   const [dob, setDob] = React.useState("");
   const [father, setFather] = React.useState("");
   const [mother, setMother] = React.useState("");
-  const [email, setEmail] = React.useState("");
+  const [email, setEmail] = React.useState(() => googleSignupState?.email?.trim() || "");
+  const googleVerifiedEmail = googleSignupState?.email?.trim().toLowerCase() || "";
+  const googleOwnershipProofJwt = googleSignupState?.ownershipProofJwt?.trim() || "";
   const [programme, setProgramme] = React.useState("B.E.");
   const [dept, setDept] = React.useState("");
   const [batchNo, setBatchNo] = React.useState("");
@@ -139,10 +153,15 @@ export function SignupPage({ defaultRole = "student" }: { defaultRole?: "student
         batchNo: batchNo.trim(),
         section: classSection.trim() || "A",
         password,
+        ...(googleOwnershipProofJwt ? { ownershipProofJwt: googleOwnershipProofJwt } : {}),
         ...(challengeState.turnstileToken
           ? { turnstileToken: challengeState.turnstileToken }
           : {}),
       });
+      if (googleOwnershipProofJwt) {
+        const client = getSupabaseClient();
+        await client?.auth.signOut({ scope: "local" }).catch(() => undefined);
+      }
       setSuccessMsg(
         `${res.message}${res.mentorAssigned ? " A batch mentor has been assigned." : " Queued for institutional review."}`
       );
@@ -384,6 +403,11 @@ export function SignupPage({ defaultRole = "student" }: { defaultRole?: "student
               </div>
             ) : (
             <form onSubmit={handleSubmit} className="space-y-3.5" noValidate>
+              {googleVerifiedEmail && (
+                <div role="status" className="rounded-lg border border-primary/30 bg-primary/10 px-3 py-2 text-xs text-foreground">
+                  <strong>Google Email Verified ({googleVerifiedEmail}):</strong> Complete your Student Self-Registration details below. Your account remains pending until Mentor/Admin approval.
+                </div>
+              )}
               {error && (
                 <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                   {error}
@@ -443,7 +467,14 @@ export function SignupPage({ defaultRole = "student" }: { defaultRole?: "student
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <Label className="text-xs">Email Address *</Label>
-                  <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="mt-1 h-9 text-xs" required />
+                  <Input
+                    type="email"
+                    value={googleVerifiedEmail || email}
+                    readOnly={Boolean(googleVerifiedEmail)}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className={`mt-1 h-9 text-xs ${googleVerifiedEmail ? "bg-muted/60 font-medium" : ""}`}
+                    required
+                  />
                 </div>
                 <div>
                   <Label className="text-xs">Phone Number *</Label>

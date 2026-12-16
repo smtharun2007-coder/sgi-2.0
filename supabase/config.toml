@@ -51,3 +51,6 @@ verify_jwt = false
 
 [functions.upload-academic-document]
 verify_jwt = true
+
+[functions.google-auth-resolve]
+verify_jwt = true
