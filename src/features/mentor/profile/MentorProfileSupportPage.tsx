@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { AboutPortalAndLeapSections } from "@/features/shared/AboutPortalAndLeapSections";
 import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -594,6 +595,8 @@ export function MentorProfileSupportPage() {
                   ))}
                 </TableBody>
               </Table>
+
+              <AboutPortalAndLeapSections />
             </CardContent>
           </Card>
 

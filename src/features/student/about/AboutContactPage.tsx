@@ -37,6 +37,7 @@ import {
   type ViewableDocument,
 } from "@/features/shared/DocumentViewer";
 import { SgiPdfInlineViewerCard } from "@/features/shared/SgiPdfViewerCard";
+import { AboutPortalAndLeapSections } from "@/features/shared/AboutPortalAndLeapSections";
 import { MOCK_PROFILE } from "@/services/mockStudentDatabase";
 import {
   fetchLiveSupportRequestsForStudent,
@@ -239,6 +240,7 @@ export function AboutContactPage() {
                   </li>
                 </ul>
               </div>
+              <AboutPortalAndLeapSections />
             </CardContent>
           </Card>
 
