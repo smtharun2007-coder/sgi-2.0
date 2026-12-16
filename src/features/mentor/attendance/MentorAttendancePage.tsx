@@ -43,10 +43,16 @@ import {
   deleteLiveAttendanceAlterationRpc,
   deleteLiveWeeklyTimetableSlotRpc,
   fetchLiveRoleAttendanceBundle,
+  fetchLiveRoleDateLogsByFilter,
+  finalizeLiveWeeklyTimetableRpc,
   markLiveAttendanceSessionRpc,
+  mentorOrAdminDeleteCalendarRuleRpc,
+  mentorOrAdminSaveCalendarRuleRpc,
+  mentorRequestWeeklyTimetableChangeRpc,
   publishLiveAttendanceAlterationRpc,
   submitLiveAttendanceCorrectionRpc,
   upsertLiveWeeklyTimetableSlotRpc,
+  type LiveRoleAttendanceBundle,
 } from "@/services/liveRolePortalService";
 import { resolveLiveAttachmentSignedUrl } from "@/services/liveStudentPortalService";
 import {
@@ -63,6 +69,7 @@ import {
   computeBatchHalfDayReport,
   formatTimeRange12Hour,
   getAuthorizedBatchesForUser,
+  getDefaultSingleDateFilter,
   matchesAttendanceDateFilter,
   resolveDailyTimetable,
   resolveEffectiveAttendanceSessionLock,
@@ -140,9 +147,31 @@ export function MentorAttendancePage() {
 
   // Live Weekly Timetable, Daily Alteration & Exceptional Correction state
   const [liveTab, setLiveTab] = React.useState("mark");
-  const [mentorLogFilter, setMentorLogFilter] = React.useState<AttendanceDateFilterConfig>({
-    mode: "all",
-  });
+  const [mentorLogFilter, setMentorLogFilter] = React.useState<AttendanceDateFilterConfig>(() =>
+    getDefaultSingleDateFilter()
+  );
+  const [liveQueriedSessions, setLiveQueriedSessions] = React.useState<
+    LiveRoleAttendanceBundle["sessions"] | null
+  >(null);
+  const [liveSessionsQueryLoading, setLiveSessionsQueryLoading] = React.useState(false);
+  const hasAutoSelectedMentorDate = React.useRef(false);
+  const [liveTtEditReason, setLiveTtEditReason] = React.useState("");
+  const [liveTtDeleteTarget, setLiveTtDeleteTarget] = React.useState<{
+    id: string;
+    dayOfWeek: "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat";
+    periodNo: number;
+    subjectCode: string;
+    subjectName: string;
+    startTime: string;
+    endTime: string;
+  } | null>(null);
+  const [liveTtDeleteReason, setLiveTtDeleteReason] = React.useState("");
+  const [liveCalRuleKind, setLiveCalRuleKind] = React.useState<"HOLIDAY" | "SPECIAL_WORKING">("HOLIDAY");
+  const [liveCalDate, setLiveCalDate] = React.useState(() => new Date().toISOString().slice(0, 10));
+  const [liveCalHolidayType, setLiveCalHolidayType] = React.useState<"PLANNED_HOLIDAY" | "SPECIAL_HOLIDAY">("PLANNED_HOLIDAY");
+  const [liveCalTemplateDay, setLiveCalTemplateDay] = React.useState<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat">("Mon");
+  const [liveCalReason, setLiveCalReason] = React.useState("");
+  const [liveConfirmNoHolidays, setLiveConfirmNoHolidays] = React.useState(false);
   const [mentorMonthCursor, setMentorMonthCursor] = React.useState(() =>
     new Date().toISOString().slice(0, 7)
   );
@@ -229,6 +258,47 @@ export function MentorAttendancePage() {
       setSelectedBatchCode(authorizedBatches[0].batchCode);
     }
   }, [authorizedBatches, selectedBatchCode]);
+
+  React.useEffect(() => {
+    if (!isLiveSupabase || !liveBundle) return;
+    if (!hasAutoSelectedMentorDate.current && liveBundle.sessions.length > 0) {
+      hasAutoSelectedMentorDate.current = true;
+      setMentorLogFilter(getDefaultSingleDateFilter(liveBundle.sessions[0].sessionDate));
+    }
+  }, [isLiveSupabase, liveBundle]);
+
+  React.useEffect(() => {
+    if (!isLiveSupabase || (liveTab !== "sessions" && liveTab !== "history") || !liveBundle) {
+      return;
+    }
+    const effBatch =
+      liveBundle.batches.find((b) => b.batchNo === selectedBatchCode)?.batchNo ??
+      liveBundle.batches[0]?.batchNo ??
+      session?.batch ??
+      "";
+    const effSem = liveBundle.semesters.find(
+      (s) => s.batchNo.trim().toUpperCase() === effBatch.trim().toUpperCase() && s.status === "OPEN"
+    )?.semesterNo;
+    let cancelled = false;
+    setLiveSessionsQueryLoading(true);
+    fetchLiveRoleDateLogsByFilter({
+      batchNo: effBatch || undefined,
+      semesterNo: effSem,
+      filter: mentorLogFilter,
+    })
+      .then((res) => {
+        if (!cancelled) setLiveQueriedSessions(res.sessions);
+      })
+      .catch(() => {
+        if (!cancelled) setLiveQueriedSessions(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLiveSessionsQueryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLiveSupabase, liveTab, liveBundle, selectedBatchCode, session?.batch, mentorLogFilter]);
 
   const [selectedPeriodCode, setSelectedPeriodCode] = React.useState<string>("");
   const [marksDraft, setMarksDraft] = React.useState<Record<string, AttendanceMarkStatus>>({});
@@ -640,6 +710,8 @@ export function MentorAttendancePage() {
     const liveOds = liveBundle?.odRequests ?? [];
     const liveSubjects = liveBundle?.subjects ?? [];
     const liveWeeklyTimetable = liveBundle?.weeklyTimetable ?? [];
+    const liveTimetableLocks = liveBundle?.timetableLocks ?? [];
+    const liveTimetableChangeRequests = liveBundle?.timetableChangeRequests ?? [];
     const liveAlterations = liveBundle?.alterations ?? [];
     const liveCalendar = liveBundle?.calendar ?? {
       sundayHoliday: true,
@@ -657,6 +729,35 @@ export function MentorAttendancePage() {
           s.batchNo.trim().toUpperCase() === activeBatchNo.trim().toUpperCase() &&
           s.status === "OPEN"
       ) ?? null;
+    const activeTimetableLock = activeOpenSemester
+      ? liveTimetableLocks.find(
+          (l) =>
+            l.batchNo.trim().toUpperCase() === activeBatchNo.trim().toUpperCase() &&
+            l.semesterNo === activeOpenSemester.semesterNo
+        ) ?? null
+      : null;
+    const isWeeklyTimetableLocked = Boolean(activeTimetableLock?.isLocked);
+    const scopedTimetableRequests = liveTimetableChangeRequests.filter(
+      (r) =>
+        (!activeBatchNo || r.batchNo.trim().toUpperCase() === activeBatchNo.trim().toUpperCase()) &&
+        (!activeOpenSemester || r.semesterNo === activeOpenSemester.semesterNo)
+    );
+    const scopedWeeklySlots = liveWeeklyTimetable.filter(
+      (w) => !activeBatchNo || w.batchCode === activeBatchNo
+    );
+    const hasWeeklySlots = scopedWeeklySlots.length > 0;
+    const isAttendanceSetupComplete = Boolean(
+      activeOpenSemester &&
+        hasWeeklySlots &&
+        isWeeklyTimetableLocked &&
+        (activeTimetableLock?.holidaysConfigured ?? true)
+    );
+    const activeBatchHolidays = liveCalendar.holidays.filter(
+      (h) =>
+        !h.batchCodes ||
+        h.batchCodes.length === 0 ||
+        (activeBatchNo && h.batchCodes.some((b) => b.toUpperCase() === activeBatchNo.toUpperCase()))
+    );
     const scopedStudents = activeBatchNo
       ? liveStudents.filter((s) => s.batchNo === activeBatchNo)
       : liveStudents;
@@ -691,12 +792,14 @@ export function MentorAttendancePage() {
     const scopedBatchSessions = liveSessions.filter(
       (s) => !activeBatchNo || s.batchNo === activeBatchNo
     );
-    const filteredLiveSessions = liveSessions.filter((s) =>
-      matchesAttendanceDateFilter(s.sessionDate, mentorLogFilter)
-    );
-    const filteredScopedSessions = scopedBatchSessions.filter((s) =>
-      matchesAttendanceDateFilter(s.sessionDate, mentorLogFilter)
-    );
+    const filteredLiveSessions =
+      liveQueriedSessions !== null
+        ? liveQueriedSessions
+        : liveSessions.filter((s) => matchesAttendanceDateFilter(s.sessionDate, mentorLogFilter));
+    const filteredScopedSessions =
+      liveQueriedSessions !== null
+        ? liveQueriedSessions.filter((s) => !activeBatchNo || s.batchNo === activeBatchNo)
+        : scopedBatchSessions.filter((s) => matchesAttendanceDateFilter(s.sessionDate, mentorLogFilter));
     const liveSessionCountByDate = new Map<string, number>();
     for (const s of scopedBatchSessions) {
       liveSessionCountByDate.set(s.sessionDate, (liveSessionCountByDate.get(s.sessionDate) ?? 0) + 1);
@@ -752,31 +855,64 @@ export function MentorAttendancePage() {
       const slot =
         DEFAULT_ATTENDANCE_TIME_SLOTS.find((t) => t.periodNumber === liveTtPeriodNo) ??
         DEFAULT_ATTENDANCE_TIME_SLOTS[0];
+      if (isWeeklyTimetableLocked && liveTtEditReason.trim().length < 5) {
+        setLiveActionNotice({
+          text: "Weekly timetable is locked for this semester. Enter a brief reason (min 5 characters) to submit this edit for Admin approval.",
+          tone: "err",
+        });
+        return;
+      }
       setLiveBusy(true);
       try {
-        await upsertLiveWeeklyTimetableSlotRpc({
-          batchNo: activeBatchNo,
-          department: activeOpenSemester.department || activeBatch?.department || "CSE",
-          academicYear: activeOpenSemester.academicYearLabel || "",
-          semesterNo: activeOpenSemester.semesterNo,
-          dayOfWeek: liveTtDay,
-          periodNo: liveTtPeriodNo,
-          startTime: slot.startTime,
-          endTime: slot.endTime,
-          subjectCode: subCode,
-          subjectName: subName,
-          facultyName: liveTtFaculty.trim() || session?.name || "",
-          room: liveTtRoom.trim(),
-        });
-        setLiveTtSubCode("");
-        setLiveTtSubName("");
-        setLiveTtRoom("");
-        setLiveSlotDialogOpen(false);
-        await reloadLive();
-        setLiveActionNotice({
-          text: `Saved ${activeBatchNo} ${liveTtDay} ${slot.periodCode} (${subCode}) in Supabase.`,
-          tone: "ok",
-        });
+        if (isWeeklyTimetableLocked) {
+          await mentorRequestWeeklyTimetableChangeRpc({
+            batchNo: activeBatchNo,
+            department: activeOpenSemester.department || activeBatch?.department || "CSE",
+            academicYear: activeOpenSemester.academicYearLabel || "",
+            semesterNo: activeOpenSemester.semesterNo,
+            actionType: "UPSERT",
+            dayOfWeek: liveTtDay,
+            periodNo: liveTtPeriodNo,
+            startTime: slot.startTime,
+            endTime: slot.endTime,
+            subjectCode: subCode,
+            subjectName: subName,
+            facultyName: liveTtFaculty.trim() || session?.name || "",
+            room: liveTtRoom.trim(),
+            reason: liveTtEditReason.trim(),
+          });
+          setLiveTtEditReason("");
+          setLiveSlotDialogOpen(false);
+          await reloadLive();
+          setLiveActionNotice({
+            text: `Timetable edit request (${liveTtDay} ${slot.periodCode} → ${subCode}) sent to Admin for approval.`,
+            tone: "ok",
+          });
+        } else {
+          await upsertLiveWeeklyTimetableSlotRpc({
+            batchNo: activeBatchNo,
+            department: activeOpenSemester.department || activeBatch?.department || "CSE",
+            academicYear: activeOpenSemester.academicYearLabel || "",
+            semesterNo: activeOpenSemester.semesterNo,
+            dayOfWeek: liveTtDay,
+            periodNo: liveTtPeriodNo,
+            startTime: slot.startTime,
+            endTime: slot.endTime,
+            subjectCode: subCode,
+            subjectName: subName,
+            facultyName: liveTtFaculty.trim() || session?.name || "",
+            room: liveTtRoom.trim(),
+          });
+          setLiveTtSubCode("");
+          setLiveTtSubName("");
+          setLiveTtRoom("");
+          setLiveSlotDialogOpen(false);
+          await reloadLive();
+          setLiveActionNotice({
+            text: `Saved ${activeBatchNo} ${liveTtDay} ${slot.periodCode} (${subCode}) in Supabase.`,
+            tone: "ok",
+          });
+        }
       } catch (err) {
         setLiveActionNotice({
           text: err instanceof Error ? err.message : "Failed to save timetable slot.",
@@ -788,6 +924,27 @@ export function MentorAttendancePage() {
     };
 
     const handleLiveDeleteTimetableSlot = async (slotId: string) => {
+      if (isWeeklyTimetableLocked) {
+        const target = liveWeeklyTimetable.find((w) => w.id === slotId);
+        if (target) {
+          const matchedSlot = DEFAULT_ATTENDANCE_TIME_SLOTS.find(
+            (t) => t.periodCode === target.periodCode
+          );
+          const periodNo =
+            matchedSlot?.periodNumber ?? (Number(target.periodCode.replace(/^H/i, "")) || 1);
+          setLiveTtDeleteReason("");
+          setLiveTtDeleteTarget({
+            id: target.id,
+            dayOfWeek: target.dayOfWeek as "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat",
+            periodNo,
+            subjectCode: target.subjectCode,
+            subjectName: target.subjectName,
+            startTime: matchedSlot?.startTime ?? "08:45",
+            endTime: matchedSlot?.endTime ?? "09:35",
+          });
+        }
+        return;
+      }
       setLiveBusy(true);
       setLiveActionNotice(null);
       try {
@@ -797,6 +954,150 @@ export function MentorAttendancePage() {
       } catch (err) {
         setLiveActionNotice({
           text: err instanceof Error ? err.message : "Failed to delete timetable slot.",
+          tone: "err",
+        });
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveSubmitDeleteRequest = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!liveTtDeleteTarget || !activeBatchNo || !activeOpenSemester) return;
+      if (liveTtDeleteReason.trim().length < 5) {
+        setLiveActionNotice({
+          text: "Provide a reason (min 5 characters) for removing a locked timetable slot.",
+          tone: "err",
+        });
+        return;
+      }
+      setLiveBusy(true);
+      setLiveActionNotice(null);
+      try {
+        await mentorRequestWeeklyTimetableChangeRpc({
+          batchNo: activeBatchNo,
+          department: activeOpenSemester.department || activeBatch?.department || "CSE",
+          academicYear: activeOpenSemester.academicYearLabel || "",
+          semesterNo: activeOpenSemester.semesterNo,
+          actionType: "DELETE",
+          targetSlotId: liveTtDeleteTarget.id,
+          dayOfWeek: liveTtDeleteTarget.dayOfWeek,
+          periodNo: liveTtDeleteTarget.periodNo,
+          startTime: liveTtDeleteTarget.startTime,
+          endTime: liveTtDeleteTarget.endTime,
+          subjectCode: liveTtDeleteTarget.subjectCode,
+          subjectName: liveTtDeleteTarget.subjectName,
+          reason: liveTtDeleteReason.trim(),
+        });
+        setLiveTtDeleteTarget(null);
+        setLiveTtDeleteReason("");
+        await reloadLive();
+        setLiveActionNotice({
+          text: "Weekly timetable removal request sent to Admin for approval.",
+          tone: "ok",
+        });
+      } catch (err) {
+        setLiveActionNotice({
+          text: err instanceof Error ? err.message : "Failed to submit removal request.",
+          tone: "err",
+        });
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveFinalizeWeeklyTimetable = async () => {
+      if (!activeBatchNo || !activeOpenSemester) return;
+      if (scopedWeeklySlots.length === 0) {
+        setLiveActionNotice({
+          text: "Add at least one Mon–Sat weekly timetable slot before finalizing this semester.",
+          tone: "err",
+        });
+        return;
+      }
+      if (activeBatchHolidays.length === 0 && !liveConfirmNoHolidays) {
+        setLiveActionNotice({
+          text: "Record planned holiday dates for this semester (or check 'Confirm 0 planned holidays') before finalizing.",
+          tone: "err",
+        });
+        return;
+      }
+      setLiveBusy(true);
+      setLiveActionNotice(null);
+      try {
+        await finalizeLiveWeeklyTimetableRpc({
+          batchNo: activeBatchNo,
+          semesterNo: activeOpenSemester.semesterNo,
+          confirmNoHolidays: liveConfirmNoHolidays,
+        });
+        await reloadLive();
+        setLiveActionNotice({
+          text: `Weekly timetable & holiday setup finalized for ${activeBatchNo} Sem ${activeOpenSemester.semesterNo}. Attendance marking is now unlocked.`,
+          tone: "ok",
+        });
+      } catch (err) {
+        setLiveActionNotice({
+          text: err instanceof Error ? err.message : "Failed to finalize weekly timetable.",
+          tone: "err",
+        });
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveSaveCalendarRule = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!activeBatchNo) {
+        setLiveActionNotice({ text: "Select an assigned batch first.", tone: "err" });
+        return;
+      }
+      if (liveCalReason.trim().length < 3) {
+        setLiveActionNotice({
+          text: "Enter a holiday name or day-order override reason.",
+          tone: "err",
+        });
+        return;
+      }
+      setLiveBusy(true);
+      setLiveActionNotice(null);
+      try {
+        await mentorOrAdminSaveCalendarRuleRpc({
+          ruleKind: liveCalRuleKind,
+          ruleDate: liveCalDate,
+          nameReason: liveCalReason.trim(),
+          holidayType: liveCalHolidayType,
+          templateDay: liveCalRuleKind === "SPECIAL_WORKING" ? liveCalTemplateDay : undefined,
+          batchNo: activeBatchNo,
+        });
+        setLiveCalReason("");
+        await reloadLive();
+        setLiveActionNotice({
+          text:
+            liveCalRuleKind === "HOLIDAY"
+              ? `Holiday saved for ${liveCalDate} (${activeBatchNo}). If declared working later, use Day-Order Override to generate classes from weekly timetable.`
+              : `Day-Order Override saved: ${liveCalDate} now follows ${liveCalTemplateDay}'s weekly timetable (${activeBatchNo}).`,
+          tone: "ok",
+        });
+      } catch (err) {
+        setLiveActionNotice({
+          text: err instanceof Error ? err.message : "Failed to save calendar rule.",
+          tone: "err",
+        });
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveDeleteCalendarRule = async (ruleId: string) => {
+      setLiveBusy(true);
+      setLiveActionNotice(null);
+      try {
+        await mentorOrAdminDeleteCalendarRuleRpc(ruleId);
+        await reloadLive();
+        setLiveActionNotice({ text: "Batch calendar rule removed.", tone: "ok" });
+      } catch (err) {
+        setLiveActionNotice({
+          text: err instanceof Error ? err.message : "Failed to delete calendar rule.",
           tone: "err",
         });
       } finally {
@@ -826,8 +1127,14 @@ export function MentorAttendancePage() {
           reason: liveAltReason,
           exchangeWithPeriodCode:
             liveAltType === "PERIOD_EXCHANGE" ? liveAltExchangePeriod : undefined,
-          revisedSubjectCode: liveAltSubCode.trim() || undefined,
-          revisedSubjectName: liveAltSubName.trim() || undefined,
+          revisedSubjectCode:
+            liveAltType === "COLLEGE_EVENT"
+              ? "COLLEGE_FUNCTION"
+              : liveAltSubCode.trim() || undefined,
+          revisedSubjectName:
+            liveAltType === "COLLEGE_EVENT"
+              ? "College Function"
+              : liveAltSubName.trim() || undefined,
           revisedFacultyName: liveAltFaculty.trim() || undefined,
           eventTitle: liveAltEventTitle.trim() || undefined,
         });
@@ -1058,6 +1365,13 @@ export function MentorAttendancePage() {
         });
         return;
       }
+      if (!isAttendanceSetupComplete) {
+        setLiveActionNotice({
+          text: "Attendance blocked: Create & finalize both the Weekly Timetable and Holiday Dates for this semester first in Timetable & Alterations.",
+          tone: "err",
+        });
+        return;
+      }
       if (matchingLiveLock?.effectiveLocked) {
         setLiveActionNotice({
           text: "Attendance session is locked and cannot be modified by Mentors. Contact Admin to unlock.",
@@ -1217,6 +1531,28 @@ export function MentorAttendancePage() {
                       <span className="font-mono font-semibold">{activeBatchNo}</span> yet. Attendance marking is blocked until a semester is created and marked <strong>OPEN</strong>.
                     </div>
                   )}
+                  {activeOpenSemester && !isAttendanceSetupComplete && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive"
+                    >
+                      <div>
+                        <strong>Weekly Timetable &amp; Holiday Setup Required:</strong> Attendance cannot be marked for any date in{" "}
+                        <span className="font-mono font-semibold">{activeBatchNo} · Sem {activeOpenSemester.semesterNo}</span>{" "}
+                        until you create the Mon–Sat Weekly Timetable, add Planned Holidays (or confirm 0 holidays), and click{" "}
+                        <strong>Finalize &amp; Lock Weekly Timetable</strong>.
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => setLiveTab("alterations")}
+                      >
+                        Go to Timetable &amp; Holidays Setup
+                      </Button>
+                    </div>
+                  )}
                   {matchingLiveSession && matchingLiveLock?.effectiveLocked && (
                     <div
                       role="alert"
@@ -1273,7 +1609,11 @@ export function MentorAttendancePage() {
                                 (s) => s.code.toUpperCase() === liveSubjectCode.toUpperCase()
                               ) &&
                                 liveSubjectCode && (
-                                  <option value={liveSubjectCode}>{liveSubjectCode}</option>
+                                  <option value={liveSubjectCode}>
+                                    {liveSubjectCode === "COLLEGE_FUNCTION"
+                                      ? "COLLEGE_FUNCTION · College Function"
+                                      : liveSubjectCode}
+                                  </option>
                                 )}
                               {batchSemesterSubjects.map((s) => (
                                 <option key={`${s.code}-${s.semesterNo}`} value={s.code}>
@@ -1380,6 +1720,36 @@ export function MentorAttendancePage() {
                           >
                             + Attendance-Only Subject
                           </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={!activeOpenSemester}
+                            className="h-7 text-[11px] text-amber-700 dark:text-amber-300"
+                            onClick={() => {
+                              setLiveAltType("PERIOD_CANCELLED");
+                              setLiveAltDate(effectiveLiveDate);
+                              setLiveAltPeriod(`H${livePeriodNo}`);
+                              setLiveTab("alterations");
+                            }}
+                          >
+                            Suspend Period / Date
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={!activeOpenSemester}
+                            className="h-7 text-[11px] text-primary"
+                            onClick={() => {
+                              setLiveAltType("COLLEGE_EVENT");
+                              setLiveAltDate(effectiveLiveDate);
+                              setLiveAltPeriod("ALL");
+                              setLiveTab("alterations");
+                            }}
+                          >
+                            Mark College Function
+                          </Button>
                         </div>
                       </div>
 
@@ -1439,7 +1809,11 @@ export function MentorAttendancePage() {
                                 <div className="mt-1 flex items-center justify-between">
                                   {p.isCancelled ? (
                                     <Badge variant="destructive" className="text-[10px]">
-                                      Cancelled
+                                      Suspended (Not Held)
+                                    </Badge>
+                                  ) : p.subjectCode === "COLLEGE_FUNCTION" ? (
+                                    <Badge variant="secondary" className="text-[10px]">
+                                      College Function
                                     </Badge>
                                   ) : existingSess ? (
                                     <Badge
@@ -1464,6 +1838,17 @@ export function MentorAttendancePage() {
                           })}
                         </div>
                       )}
+                      {liveResolvedSchedule &&
+                        (liveResolvedSchedule.periods.some((p) => p.periodCode === "H1" && p.isCancelled) ||
+                          liveResolvedSchedule.periods.some((p) => p.periodCode === "H5" && p.isCancelled)) && (
+                          <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-[11px] text-foreground">
+                            <strong>Suspended Anchor Fallback Active:</strong>{" "}
+                            {liveResolvedSchedule.periods.some((p) => p.periodCode === "H1" && p.isCancelled) &&
+                              "H1 is suspended (not held), so H2 will count for Morning half-day calculation. "}
+                            {liveResolvedSchedule.periods.some((p) => p.periodCode === "H5" && p.isCancelled) &&
+                              "H5 is suspended (not held), so H6 will count for Afternoon half-day calculation."}
+                          </div>
+                        )}
                     </div>
 
                     {scopedStudents.length === 0 ? (
@@ -1544,6 +1929,7 @@ export function MentorAttendancePage() {
                           liveBusy ||
                           scopedStudents.length === 0 ||
                           !activeOpenSemester ||
+                          !isAttendanceSetupComplete ||
                           Boolean(matchingLiveLock?.effectiveLocked)
                         }
                         className="text-xs"
@@ -1572,10 +1958,15 @@ export function MentorAttendancePage() {
                     totalCount={liveSessions.length}
                     itemLabel="sessions"
                   />
+                  {liveSessionsQueryLoading && (
+                    <p className="text-xs text-muted-foreground">
+                      Querying selected date(s) from Supabase...
+                    </p>
+                  )}
                   {filteredLiveSessions.length === 0 ? (
                     <EmptyState
                       title="No marked sessions match your date filter"
-                      description="Adjust or clear the date filter above to inspect logged sessions."
+                      description="Select a single date, multiple dates, or a date range above to inspect logged sessions."
                     />
                   ) : (
                     <Card>
@@ -1743,6 +2134,64 @@ export function MentorAttendancePage() {
             </TabsContent>
 
             <TabsContent value="alterations" className="mt-4 space-y-6">
+              <Card className="border-primary/25 bg-primary/5">
+                <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-foreground">
+                        Weekly Timetable One-Time Setup &amp; Lock ({activeBatchNo || "No Batch"}{" "}
+                        {activeOpenSemester ? `· Sem ${activeOpenSemester.semesterNo}` : ""})
+                      </span>
+                      {isWeeklyTimetableLocked ? (
+                        <Badge variant="warning" className="text-[10px]">
+                          Locked for Semester · Admin Approval Needed to Edit
+                        </Badge>
+                      ) : (
+                        <Badge variant="success" className="text-[10px]">
+                          Initial Setup Open (One-Time Configuration)
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-muted-foreground">
+                      {isWeeklyTimetableLocked
+                        ? `Finalized on ${
+                            activeTimetableLock?.lockedAt
+                              ? new Date(activeTimetableLock.lockedAt).toLocaleDateString()
+                              : "setup"
+                          } by ${activeTimetableLock?.lockedByIdentifier || "Mentor"}. Any Mon–Sat slot update or removal submits a request for Admin approval.`
+                        : "Build the Mon–Sat H1–H7 timetable once for this semester and record planned holidays below. Finalize & Lock once ready."}
+                    </p>
+                  </div>
+                  {!isWeeklyTimetableLocked && activeOpenSemester && (
+                    <div className="flex flex-wrap items-center gap-3">
+                      {activeBatchHolidays.length === 0 && (
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-foreground">
+                          <input
+                            type="checkbox"
+                            checked={liveConfirmNoHolidays}
+                            onChange={(e) => setLiveConfirmNoHolidays(e.target.checked)}
+                          />
+                          Confirm 0 planned holidays for this semester
+                        </label>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={
+                          liveBusy ||
+                          scopedWeeklySlots.length === 0 ||
+                          (activeBatchHolidays.length === 0 && !liveConfirmNoHolidays)
+                        }
+                        onClick={() => void handleLiveFinalizeWeeklyTimetable()}
+                        className="h-8 text-xs"
+                      >
+                        Finalize &amp; Lock Weekly Timetable
+                      </Button>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
               <Card>
                 <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-3 pb-3">
                   <div>
@@ -1951,11 +2400,25 @@ export function MentorAttendancePage() {
                 <Card className="xl:col-span-6">
                   <CardHeader className="pb-3">
                     <CardTitle className="text-base">
-                      Configure Weekly Timetable Slot ({activeBatchNo || "No Batch"})
+                      {isWeeklyTimetableLocked
+                        ? `Request Weekly Timetable Edit Approval (${activeBatchNo || "No Batch"})`
+                        : `Configure Weekly Timetable Slot (${activeBatchNo || "No Batch"})`}
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-4 text-xs">
                     <form onSubmit={handleLiveSaveTimetableSlot} className="space-y-3">
+                      {isWeeklyTimetableLocked && (
+                        <div>
+                          <Label className="text-xs">Reason for Admin Edit Approval *</Label>
+                          <Input
+                            value={liveTtEditReason}
+                            onChange={(e) => setLiveTtEditReason(e.target.value)}
+                            placeholder="Explain why this locked weekly period needs revision..."
+                            className="mt-1 h-9 text-xs"
+                            required
+                          />
+                        </div>
+                      )}
                       <div className="grid grid-cols-2 gap-3">
                         <div>
                           <Label className="text-xs">Day *</Label>
@@ -2063,9 +2526,53 @@ export function MentorAttendancePage() {
                         disabled={liveBusy || !activeOpenSemester}
                         className="w-full text-xs"
                       >
-                        {liveBusy ? "Saving..." : "Save Timetable Slot"}
+                        {liveBusy
+                          ? "Submitting..."
+                          : isWeeklyTimetableLocked
+                            ? "Request Admin Approval for Slot Edit"
+                            : "Save Timetable Slot"}
                       </Button>
                     </form>
+
+                    {scopedTimetableRequests.length > 0 && (
+                      <div className="space-y-1.5 border-t border-border pt-3">
+                        <div className="font-semibold text-foreground">
+                          Weekly Timetable Edit Requests ({scopedTimetableRequests.length})
+                        </div>
+                        <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                          {scopedTimetableRequests.map((req) => (
+                            <div
+                              key={req.id}
+                              className="rounded-lg border border-border/70 bg-muted/20 p-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono font-semibold text-primary">
+                                  {req.actionType} · {req.dayOfWeek} H{req.periodNo} ({req.subjectCode})
+                                </span>
+                                <Badge
+                                  variant={
+                                    req.status === "APPROVED"
+                                      ? "success"
+                                      : req.status === "REJECTED"
+                                        ? "destructive"
+                                        : "warning"
+                                  }
+                                  className="text-[10px]"
+                                >
+                                  {req.status}
+                                </Badge>
+                              </div>
+                              <div className="mt-0.5 text-muted-foreground">{req.reason}</div>
+                              {req.adminRemarks && (
+                                <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                  Admin ({req.reviewedByIdentifier}): {req.adminRemarks}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {liveWeeklyTimetable.filter((w) => !activeBatchNo || w.batchCode === activeBatchNo).length > 0 && (
                       <div className="space-y-1.5 border-t border-border pt-3">
@@ -2118,12 +2625,12 @@ export function MentorAttendancePage() {
                           >
                             <option value="FACULTY_SUBSTITUTION">Faculty Substitution</option>
                             <option value="SUBJECT_REPLACEMENT">Subject Replacement</option>
-                            <option value="PERIOD_CANCELLED">Period Cancellation</option>
+                            <option value="PERIOD_CANCELLED">Period Suspended (Class Not Held — Excluded)</option>
                             <option value="PERIOD_EXCHANGE">Period Exchange</option>
                             <option value="TIMING_ALTERATION">Timing Alteration</option>
                             <option value="EXTRA_CLASS">Extra Teaching Class</option>
-                            <option value="COLLEGE_EVENT">College Event (Non-Teaching)</option>
-                            <option value="FULL_DAY_CANCELLED">Full Day Cancellation</option>
+                            <option value="COLLEGE_EVENT">College Function (Included · Subject → College Function)</option>
+                            <option value="FULL_DAY_CANCELLED">Full Date Suspended (Classes Not Held — Excluded)</option>
                           </select>
                         </div>
                         <div>
@@ -2147,6 +2654,9 @@ export function MentorAttendancePage() {
                               onChange={(e) => setLiveAltPeriod(e.target.value)}
                               className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
                             >
+                              {liveAltType === "COLLEGE_EVENT" && (
+                                <option value="ALL">ALL (Full Date — All Periods → College Function)</option>
+                              )}
                               {DEFAULT_ATTENDANCE_TIME_SLOTS.map((t) => (
                                 <option key={t.periodCode} value={t.periodCode}>
                                   {t.periodCode} ({formatTimeRange12Hour(t.startTime, t.endTime)})
@@ -2274,6 +2784,190 @@ export function MentorAttendancePage() {
                   </CardContent>
                 </Card>
               </div>
+
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <CalendarPlus className="h-4 w-4 text-primary" />
+                    Semester Holidays &amp; Day-Order Override ({activeBatchNo || "No Batch"})
+                  </CardTitle>
+                  <p className="text-xs text-muted-foreground">
+                    Record planned holidays during weekly timetable creation. If any holiday or special date becomes a working day, or if a date needs to follow another day&apos;s timetable (e.g. Wednesday running Monday&apos;s order), set a Day-Order Override to generate classes directly from the semester weekly timetable.
+                  </p>
+                </CardHeader>
+                <CardContent className="grid grid-cols-1 gap-6 text-xs lg:grid-cols-12">
+                  <form onSubmit={handleLiveSaveCalendarRule} className="space-y-3 lg:col-span-5">
+                    <div>
+                      <Label className="text-xs">Calendar Action *</Label>
+                      <select
+                        value={liveCalRuleKind}
+                        onChange={(e) => setLiveCalRuleKind(e.target.value as "HOLIDAY" | "SPECIAL_WORKING")}
+                        className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                      >
+                        <option value="HOLIDAY">Planned / Special Holiday (Blocks regular classes)</option>
+                        <option value="SPECIAL_WORKING">Working Day / Day-Order Override (Use Mon–Sat timetable)</option>
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label className="text-xs">Date *</Label>
+                        <Input
+                          type="date"
+                          value={liveCalDate}
+                          onChange={(e) => setLiveCalDate(e.target.value)}
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                      {liveCalRuleKind === "HOLIDAY" ? (
+                        <div>
+                          <Label className="text-xs">Holiday Type</Label>
+                          <select
+                            value={liveCalHolidayType}
+                            onChange={(e) =>
+                              setLiveCalHolidayType(e.target.value as "PLANNED_HOLIDAY" | "SPECIAL_HOLIDAY")
+                            }
+                            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                          >
+                            <option value="PLANNED_HOLIDAY">Planned Holiday</option>
+                            <option value="SPECIAL_HOLIDAY">Special Holiday</option>
+                          </select>
+                        </div>
+                      ) : (
+                        <div>
+                          <Label className="text-xs">Follow Timetable Day Order *</Label>
+                          <select
+                            value={liveCalTemplateDay}
+                            onChange={(e) =>
+                              setLiveCalTemplateDay(
+                                e.target.value as "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat"
+                              )
+                            }
+                            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                          >
+                            {(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const).map((d) => (
+                              <option key={d} value={d}>
+                                {d} Timetable
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <Label className="text-xs">Holiday Name / Day-Order Reason *</Label>
+                      <Input
+                        value={liveCalReason}
+                        onChange={(e) => setLiveCalReason(e.target.value)}
+                        placeholder={
+                          liveCalRuleKind === "HOLIDAY"
+                            ? "e.g. Pongal Festival / Mid-Sem Holiday"
+                            : "e.g. Holiday declared working with Monday timetable"
+                        }
+                        className="mt-1 h-9 text-xs"
+                        required
+                      />
+                    </div>
+                    <Button type="submit" size="sm" disabled={liveBusy || !activeBatchNo} className="w-full text-xs">
+                      {liveBusy
+                        ? "Saving..."
+                        : liveCalRuleKind === "HOLIDAY"
+                          ? "Save Holiday Date"
+                          : `Apply ${liveCalTemplateDay} Day-Order to ${liveCalDate}`}
+                    </Button>
+                  </form>
+
+                  <div className="space-y-3 lg:col-span-7">
+                    <div>
+                      <div className="mb-1.5 font-semibold text-foreground">
+                        Configured Holidays ({liveCalendar.holidays.length})
+                      </div>
+                      {liveCalendar.holidays.length === 0 ? (
+                        <p className="text-muted-foreground">No planned holidays recorded yet.</p>
+                      ) : (
+                        <div className="max-h-40 space-y-1.5 overflow-y-auto">
+                          {liveCalendar.holidays.map((h) => (
+                            <div
+                              key={h.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 p-2"
+                            >
+                              <div>
+                                <span className="font-mono font-semibold text-primary">{h.date}</span>{" "}
+                                — {h.name}
+                                {h.batchCodes && h.batchCodes.length > 0 ? ` (${h.batchCodes.join(", ")})` : " (All Batches)"}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[10px]"
+                                  onClick={() => {
+                                    setLiveCalRuleKind("SPECIAL_WORKING");
+                                    setLiveCalDate(h.date);
+                                    setLiveCalReason(`Converted ${h.name} to working day`);
+                                  }}
+                                >
+                                  Convert to Working Day
+                                </Button>
+                                {h.batchCodes && h.batchCodes.length > 0 && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={liveBusy}
+                                    onClick={() => void handleLiveDeleteCalendarRule(h.id)}
+                                    className="h-6 px-2 text-[10px] text-destructive"
+                                  >
+                                    Remove
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="border-t border-border pt-2">
+                      <div className="mb-1.5 font-semibold text-foreground">
+                        Day-Order Overrides &amp; Special Working Days ({liveCalendar.specialWorkingDays.length})
+                      </div>
+                      {liveCalendar.specialWorkingDays.length === 0 ? (
+                        <p className="text-muted-foreground">No day-order overrides configured yet.</p>
+                      ) : (
+                        <div className="max-h-40 space-y-1.5 overflow-y-auto">
+                          {liveCalendar.specialWorkingDays.map((sw) => (
+                            <div
+                              key={sw.id}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2"
+                            >
+                              <div>
+                                <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                                  {sw.date} → Follows {sw.templateDayOfWeek}
+                                </span>{" "}
+                                — {sw.reason}
+                              </div>
+                              {sw.batchCodes && sw.batchCodes.length > 0 && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={liveBusy}
+                                  onClick={() => void handleLiveDeleteCalendarRule(sw.id)}
+                                  className="h-6 px-2 text-[10px] text-destructive"
+                                >
+                                  Remove
+                                </Button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
             </TabsContent>
 
             <TabsContent value="history" className="mt-4 space-y-6">
@@ -2358,7 +3052,7 @@ export function MentorAttendancePage() {
                       {filteredScopedSessions.length === 0 ? (
                         <EmptyState
                           title="No batch sessions match this date filter"
-                          description="Adjust or clear the date filter above to view session correction targets."
+                          description="Select a single date, multiple dates, or a date range above to view session correction targets."
                         />
                       ) : (
                         <Table>
@@ -2679,6 +3373,18 @@ export function MentorAttendancePage() {
                   />
                 </div>
               </div>
+              {isWeeklyTimetableLocked && (
+                <div>
+                  <Label className="text-xs">Reason for Admin Edit Approval *</Label>
+                  <Input
+                    value={liveTtEditReason}
+                    onChange={(e) => setLiveTtEditReason(e.target.value)}
+                    placeholder="Explain why this locked slot needs editing..."
+                    className="mt-1 h-9 text-xs"
+                    required
+                  />
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <Button
                   type="button"
@@ -2690,7 +3396,50 @@ export function MentorAttendancePage() {
                   Cancel
                 </Button>
                 <Button type="submit" size="sm" disabled={liveBusy || !activeOpenSemester}>
-                  {liveBusy ? "Saving..." : `Save ${liveTtDay} H${liveTtPeriodNo}`}
+                  {liveBusy
+                    ? "Submitting..."
+                    : isWeeklyTimetableLocked
+                      ? `Request Edit (${liveTtDay} H${liveTtPeriodNo})`
+                      : `Save ${liveTtDay} H${liveTtPeriodNo}`}
+                </Button>
+              </div>
+            </form>
+          </Dialog>
+
+          {/* Request Admin Approval to Remove Locked Weekly Slot */}
+          <Dialog
+            open={Boolean(liveTtDeleteTarget)}
+            onOpenChange={(o) => !o && setLiveTtDeleteTarget(null)}
+            title="Request Admin Approval to Remove Weekly Slot"
+            description={
+              liveTtDeleteTarget
+                ? `The weekly timetable for ${activeBatchNo} Sem ${activeOpenSemester?.semesterNo ?? ""} is locked. Submitting removes ${liveTtDeleteTarget.dayOfWeek} H${liveTtDeleteTarget.periodNo} (${liveTtDeleteTarget.subjectCode}) once Admin approves.`
+                : undefined
+            }
+          >
+            <form onSubmit={handleLiveSubmitDeleteRequest} className="space-y-3 text-xs">
+              <div>
+                <Label className="text-xs">Removal Reason (min 5 characters) *</Label>
+                <Input
+                  value={liveTtDeleteReason}
+                  onChange={(e) => setLiveTtDeleteReason(e.target.value)}
+                  placeholder="Why should this period be removed from the weekly timetable?"
+                  className="mt-1 h-9 text-xs"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={liveBusy}
+                  onClick={() => setLiveTtDeleteTarget(null)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" variant="destructive" disabled={liveBusy}>
+                  {liveBusy ? "Sending..." : "Send Removal Request to Admin"}
                 </Button>
               </div>
             </form>
@@ -4118,7 +4867,7 @@ export function MentorAttendancePage() {
                       {filteredMockHistory.length === 0 ? (
                         <EmptyState
                           title="No session logs match your date filter"
-                          description="Adjust or clear the date filter above to inspect batch sessions."
+                          description="Select a single date, multiple dates, or a date range above to inspect batch sessions."
                         />
                       ) : (
                         <div className="overflow-x-auto">

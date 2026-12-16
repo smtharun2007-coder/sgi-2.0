@@ -54,14 +54,11 @@ export function AttendanceDateFilterBar({
   );
 
   const setMode = (mode: AttendanceDateFilterMode) => {
-    if (mode === "all") {
-      onChange({ mode: "all" });
-      return;
-    }
+    const fallbackDate = availableDates[0] || new Date().toISOString().slice(0, 10);
     if (mode === "single") {
       onChange({
         mode: "single",
-        singleDate: value.singleDate || availableDates[0] || new Date().toISOString().slice(0, 10),
+        singleDate: value.singleDate || fallbackDate,
       });
       return;
     }
@@ -69,7 +66,12 @@ export function AttendanceDateFilterBar({
       const existing = value.multipleDates?.filter(Boolean) ?? [];
       onChange({
         mode: "multiple",
-        multipleDates: existing.length > 0 ? existing : availableDates.slice(0, 2),
+        multipleDates:
+          existing.length > 0
+            ? existing
+            : availableDates.length > 0
+            ? availableDates.slice(0, 2)
+            : [fallbackDate],
       });
       return;
     }
@@ -78,9 +80,8 @@ export function AttendanceDateFilterBar({
       rangeStart:
         value.rangeStart ||
         availableDates[availableDates.length - 1] ||
-        availableDates[0] ||
-        new Date().toISOString().slice(0, 10),
-      rangeEnd: value.rangeEnd || availableDates[0] || new Date().toISOString().slice(0, 10),
+        fallbackDate,
+      rangeEnd: value.rangeEnd || fallbackDate,
     });
   };
 
@@ -117,7 +118,6 @@ export function AttendanceDateFilterBar({
           </span>
           {(
             [
-              { id: "all", label: "All Dates" },
               { id: "single", label: "Single Date" },
               { id: "multiple", label: "Multiple Dates" },
               { id: "range", label: "Date Range" },
@@ -142,17 +142,20 @@ export function AttendanceDateFilterBar({
           <Badge variant="outline" className="font-mono text-[10px]">
             Showing {matchedCount} / {totalCount} {itemLabel}
           </Badge>
-          {value.mode !== "all" && (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => onChange({ mode: "all" })}
-              className="h-7 px-2 text-[11px]"
-            >
-              Clear
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() =>
+              onChange({
+                mode: "single",
+                singleDate: availableDates[0] || new Date().toISOString().slice(0, 10),
+              })
+            }
+            className="h-7 px-2 text-[11px]"
+          >
+            Reset to 1 Date
+          </Button>
         </div>
       </div>
 
@@ -249,7 +252,7 @@ export function AttendanceDateFilterBar({
             </div>
           ) : (
             <p className="text-[11px] text-muted-foreground">
-              Add one or more dates above (showing all dates until at least one date is picked).
+              Select or add one or more dates above to load logs without loading the entire semester at once.
             </p>
           )}
         </div>

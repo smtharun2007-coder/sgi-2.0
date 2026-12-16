@@ -47,6 +47,7 @@ import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import { updateSemesterStatusInDb } from "@/services/adminSupabaseService";
 import {
+  adminDecideWeeklyTimetableChangeRpc,
   adminDeleteLiveCalendarRuleRpc,
   adminSetLiveAttendanceSessionLockRpc,
   adminUpsertLiveCalendarRuleRpc,
@@ -179,6 +180,11 @@ export function AdminAttendancePage() {
     decision: "APPROVED" | "REJECTED";
   } | null>(null);
   const [corrRemarks, setCorrRemarks] = React.useState("");
+  const [liveTtDecisionTarget, setLiveTtDecisionTarget] = React.useState<{
+    id: string;
+    decision: "APPROVED" | "REJECTED";
+  } | null>(null);
+  const [liveTtRemarks, setLiveTtRemarks] = React.useState("");
 
   // Calendar holiday / special day form
   const [calKind, setCalKind] = React.useState<"HOLIDAY" | "SPECIAL_WORKING">("HOLIDAY");
@@ -508,9 +514,12 @@ export function AdminAttendancePage() {
       specialWorkingDays: [],
     };
     const liveCorrections = liveBundle?.corrections ?? [];
+    const liveTimetableRequests = liveBundle?.timetableChangeRequests ?? [];
+    const liveTimetableLocks = liveBundle?.timetableLocks ?? [];
     const liveAuditLogs = liveBundle?.auditLogs ?? [];
     const pendingOds = liveOds.filter((o) => o.status === "PENDING");
     const pendingCorrections = liveCorrections.filter((c) => c.status === "PENDING");
+    const pendingTimetableRequests = liveTimetableRequests.filter((r) => r.status === "PENDING");
 
     const liveDepts = Array.from(new Set(liveBatches.map((b) => b.department).filter(Boolean)));
     const liveSubjectCodes = Array.from(new Set(liveSessions.map((s) => s.subjectCode).filter(Boolean)));
@@ -663,6 +672,31 @@ export function AdminAttendancePage() {
         showToast(`Correction request ${decision.toLowerCase()} and audited in Supabase.`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to decide correction.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveTimetableRequestConfirm = async () => {
+      if (!liveTtDecisionTarget) return;
+      if (liveTtRemarks.trim().length < 3) {
+        showToast("Provide Admin review remarks (min 3 characters).", "err");
+        return;
+      }
+      setLiveBusy(true);
+      try {
+        await adminDecideWeeklyTimetableChangeRpc({
+          requestId: liveTtDecisionTarget.id,
+          decision: liveTtDecisionTarget.decision,
+          remarks: liveTtRemarks.trim(),
+        });
+        const decision = liveTtDecisionTarget.decision;
+        setLiveTtDecisionTarget(null);
+        setLiveTtRemarks("");
+        await reloadLive();
+        showToast(`Weekly timetable edit request ${decision.toLowerCase()} and applied.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to decide timetable request.", "err");
       } finally {
         setLiveBusy(false);
       }
@@ -892,7 +926,9 @@ export function AdminAttendancePage() {
               <TabsTrigger value="sessions">Marked Sessions ({filteredLiveSessions.length})</TabsTrigger>
               <TabsTrigger value="od">OD Queue ({pendingOds.length} pending)</TabsTrigger>
               <TabsTrigger value="semesters">Semesters &amp; Manual Close ({liveSemesters.length})</TabsTrigger>
-              <TabsTrigger value="corrections">Corrections &amp; Audit ({pendingCorrections.length} pending)</TabsTrigger>
+              <TabsTrigger value="corrections">
+                Approvals &amp; Audit ({pendingCorrections.length + pendingTimetableRequests.length} pending)
+              </TabsTrigger>
               <TabsTrigger value="calendar">Holidays &amp; Calendar</TabsTrigger>
               <TabsTrigger value="batches">Configured Batches ({liveBatches.length})</TabsTrigger>
             </TabsList>
@@ -1257,6 +1293,94 @@ export function AdminAttendancePage() {
               <Card>
                 <CardHeader className="pb-2">
                   <CardTitle className="text-base">
+                    Weekly Timetable Edit Requests ({liveTimetableRequests.length} total · {pendingTimetableRequests.length} pending)
+                  </CardTitle>
+                  <p className="text-xs text-muted-foreground">
+                    Weekly timetables are finalized once per semester ({liveTimetableLocks.filter((l) => l.isLocked).length} locked). Subsequent Mentor slot changes require Admin approval here.
+                  </p>
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs">
+                  {liveTimetableRequests.length === 0 ? (
+                    <p className="text-muted-foreground">No weekly timetable change requests submitted yet.</p>
+                  ) : (
+                    liveTimetableRequests.map((req) => (
+                      <div
+                        key={req.id}
+                        className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-muted/20 p-3.5 sm:flex-row sm:items-center"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-primary">
+                              {req.batchNo} · Sem {req.semesterNo} · {req.dayOfWeek} H{req.periodNo}
+                            </span>
+                            <Badge variant="outline" className="text-[10px]">
+                              {req.actionType}
+                            </Badge>
+                            <Badge
+                              variant={
+                                req.status === "APPROVED"
+                                  ? "success"
+                                  : req.status === "PENDING"
+                                    ? "warning"
+                                    : "destructive"
+                              }
+                              className="text-[10px]"
+                            >
+                              {req.status}
+                            </Badge>
+                          </div>
+                          <div className="text-muted-foreground">
+                            {req.subjectCode} ({req.subjectName || "Slot Removal"})
+                            {req.facultyName ? ` · Faculty: ${req.facultyName}` : ""}
+                            {req.room ? ` · Room: ${req.room}` : ""}
+                          </div>
+                          <div>
+                            <strong>Mentor Reason ({req.requestedByIdentifier}):</strong> {req.reason}
+                          </div>
+                          {req.adminRemarks && (
+                            <div className="text-muted-foreground">
+                              <strong>Admin Decision ({req.reviewedByIdentifier}):</strong> {req.adminRemarks}
+                            </div>
+                          )}
+                        </div>
+                        {req.status === "PENDING" && (
+                          <div className="flex shrink-0 gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              className="h-8 text-xs"
+                              disabled={liveBusy}
+                              onClick={() => {
+                                setLiveTtRemarks("");
+                                setLiveTtDecisionTarget({ id: req.id, decision: "REJECTED" });
+                              }}
+                            >
+                              Reject
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-8 text-xs"
+                              disabled={liveBusy}
+                              onClick={() => {
+                                setLiveTtRemarks("Verified and approved weekly timetable update.");
+                                setLiveTtDecisionTarget({ id: req.id, decision: "APPROVED" });
+                              }}
+                            >
+                              Approve &amp; Apply
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-base">
                     Attendance Correction Requests ({liveCorrections.length})
                   </CardTitle>
                 </CardHeader>
@@ -1389,7 +1513,7 @@ export function AdminAttendancePage() {
                         className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
                       >
                         <option value="HOLIDAY">Planned / Special Holiday (Blocks marking)</option>
-                        <option value="SPECIAL_WORKING">Special Working Day (Follow day order)</option>
+                        <option value="SPECIAL_WORKING">Working Day / Day-Order Override (Follow Mon–Sat timetable)</option>
                       </select>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
@@ -1488,23 +1612,40 @@ export function AdminAttendancePage() {
                       <p className="text-muted-foreground">No holidays configured yet.</p>
                     ) : (
                       liveCalendar.holidays.map((h) => (
-                        <div key={h.id} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
+                        <div key={h.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
                           <div>
                             <span className="font-mono font-semibold text-primary">{h.date}</span> — {h.name}{" "}
                             <span className="text-[11px] text-muted-foreground">
                               ({h.batchCodes?.[0] ?? "All Batches"})
                             </span>
                           </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            disabled={liveBusy}
-                            onClick={() => void handleLiveDeleteCalendarRule(h.id)}
-                            className="h-6 px-2 text-[10px] text-destructive"
-                          >
-                            Remove
-                          </Button>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={liveBusy}
+                              onClick={() => {
+                                setCalKind("SPECIAL_WORKING");
+                                setCalDate(h.date);
+                                setLiveCalBatch(h.batchCodes?.[0] ?? "ALL");
+                                setCalTitle(`Converted ${h.name} to working day`);
+                              }}
+                              className="h-6 px-2 text-[10px]"
+                            >
+                              Convert to Working Day
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={liveBusy}
+                              onClick={() => void handleLiveDeleteCalendarRule(h.id)}
+                              className="h-6 px-2 text-[10px] text-destructive"
+                            >
+                              Remove
+                            </Button>
+                          </div>
                         </div>
                       ))
                     )}
@@ -1657,6 +1798,49 @@ export function AdminAttendancePage() {
                   value={liveLockReason}
                   onChange={(e) => setLiveLockReason(e.target.value)}
                   placeholder="e.g. Mentor requested correction for late OD verification..."
+                />
+              </div>
+            </div>
+          </Dialog>
+          <Dialog
+            open={Boolean(liveTtDecisionTarget)}
+            onOpenChange={(open) => !open && setLiveTtDecisionTarget(null)}
+            title={
+              liveTtDecisionTarget
+                ? `Confirm Weekly Timetable Request (${liveTtDecisionTarget.decision})`
+                : "Review Weekly Timetable Edit Request"
+            }
+            footer={
+              <>
+                <Button type="button" variant="outline" size="sm" disabled={liveBusy} onClick={() => setLiveTtDecisionTarget(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={liveTtDecisionTarget?.decision === "REJECTED" ? "destructive" : "default"}
+                  disabled={liveBusy}
+                  onClick={() => void handleLiveTimetableRequestConfirm()}
+                >
+                  {liveBusy ? "Applying..." : "Confirm Decision"}
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-3 text-xs">
+              <p className="text-muted-foreground">
+                Approving updates the locked semester weekly timetable in Supabase atomically and records an immutable audit trail entry.
+              </p>
+              <div className="space-y-1">
+                <Label htmlFor="live-tt-remarks" className="text-xs">
+                  Admin Remarks *
+                </Label>
+                <Input
+                  id="live-tt-remarks"
+                  value={liveTtRemarks}
+                  onChange={(e) => setLiveTtRemarks(e.target.value)}
+                  placeholder="Verified and approved weekly timetable update..."
+                  className="h-9 text-xs"
                 />
               </div>
             </div>

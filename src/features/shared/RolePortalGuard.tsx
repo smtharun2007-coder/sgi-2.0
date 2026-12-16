@@ -1,7 +1,7 @@
 import { Navigate, useLocation } from "react-router-dom";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
-import type { UserRole } from "@/types/sgi";
+import type { MockUserSession, UserRole } from "@/types/sgi";
 
 export function getHomeRouteForRole(role: UserRole): string {
   switch (role) {
@@ -12,6 +12,52 @@ export function getHomeRouteForRole(role: UserRole): string {
     default:
       return "/dashboard";
   }
+}
+
+export function getLoginRouteForRole(role: UserRole): string {
+  return role === "admin" ? "/admin/login" : "/login";
+}
+
+export function resolveRolePortalDecision(params: {
+  allowedRole: UserRole;
+  session: Pick<MockUserSession, "role" | "authMode" | "accountStatus"> | null | undefined;
+  authLoading: boolean;
+  previewAuthEnabled?: boolean;
+}):
+  | { action: "loading" }
+  | { action: "allow" }
+  | { action: "redirect"; to: string; includeStateFrom: boolean } {
+  if (params.authLoading) {
+    return { action: "loading" };
+  }
+
+  const loginPath = getLoginRouteForRole(params.allowedRole);
+  if (!params.session) {
+    return { action: "redirect", to: loginPath, includeStateFrom: true };
+  }
+
+  const allowPreview = params.previewAuthEnabled ?? isPreviewAuthEnabled();
+  if (!allowPreview && params.session.authMode !== "supabase") {
+    return { action: "redirect", to: loginPath, includeStateFrom: true };
+  }
+
+  if (
+    params.session.authMode === "supabase" &&
+    params.session.accountStatus &&
+    params.session.accountStatus !== "Active"
+  ) {
+    return { action: "redirect", to: loginPath, includeStateFrom: true };
+  }
+
+  if (params.session.role !== params.allowedRole) {
+    return {
+      action: "redirect",
+      to: getHomeRouteForRole(params.session.role),
+      includeStateFrom: false,
+    };
+  }
+
+  return { action: "allow" };
 }
 
 interface RolePortalGuardProps {
@@ -27,8 +73,9 @@ interface RolePortalGuardProps {
 export function RolePortalGuard({ allowedRole, children }: RolePortalGuardProps) {
   const { session, authLoading } = useMockAuth();
   const location = useLocation();
+  const decision = resolveRolePortalDecision({ allowedRole, session, authLoading });
 
-  if (authLoading) {
+  if (decision.action === "loading") {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
         Verifying institutional session...
@@ -36,17 +83,14 @@ export function RolePortalGuard({ allowedRole, children }: RolePortalGuardProps)
     );
   }
 
-  if (!session) {
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
-  }
-
-  // Never allow local_preview sessions to grant access in production builds
-  if (!isPreviewAuthEnabled() && session.authMode !== "supabase") {
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
-  }
-
-  if (session.role !== allowedRole) {
-    return <Navigate to={getHomeRouteForRole(session.role)} replace />;
+  if (decision.action === "redirect") {
+    return (
+      <Navigate
+        to={decision.to}
+        replace
+        state={decision.includeStateFrom ? { from: location.pathname } : undefined}
+      />
+    );
   }
 
   return <>{children}</>;

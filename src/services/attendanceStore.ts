@@ -965,8 +965,14 @@ export const attendanceStore = {
       type: params.type,
       periodCode: params.periodCode,
       exchangeWithPeriodCode: params.exchangeWithPeriodCode,
-      revisedSubjectCode: params.revisedSubjectCode?.trim(),
-      revisedSubjectName: params.revisedSubjectName?.trim(),
+      revisedSubjectCode:
+        params.type === "COLLEGE_EVENT"
+          ? "COLLEGE_FUNCTION"
+          : params.revisedSubjectCode?.trim(),
+      revisedSubjectName:
+        params.type === "COLLEGE_EVENT"
+          ? "College Function"
+          : params.revisedSubjectName?.trim(),
       revisedFacultyName: params.revisedFacultyName?.trim(),
       revisedStartTime: params.revisedStartTime?.trim(),
       revisedEndTime: params.revisedEndTime?.trim(),

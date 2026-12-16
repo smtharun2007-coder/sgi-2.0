@@ -46,6 +46,7 @@ import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   fetchLiveStudentAttendanceBundle,
+  fetchLiveStudentDateLogsByFilter,
   resolveLiveAttachmentSignedUrl,
   submitLiveOdRequest,
 } from "@/services/liveStudentPortalService";
@@ -61,6 +62,7 @@ import {
   buildAttendanceSessionId,
   computeStudentSubjectAttendance,
   formatTimeRange12Hour,
+  getDefaultSingleDateFilter,
   getOdDeadlineDateIso,
   matchesAttendanceDateFilter,
   resolveDailyTimetable,
@@ -91,6 +93,7 @@ import {
   subscribeAttendanceStore,
 } from "@/services/attendanceStore";
 import { MOCK_PROFILE } from "@/services/mockStudentDatabase";
+import type { DailyAttendanceRecord } from "@/types/sgi";
 import type {
   AttendanceOdApplication,
   OdActivityCategory,
@@ -153,9 +156,12 @@ export function AttendancePage() {
   const [tab, setTab] = React.useState("overview");
   const [thresholdPct, setThresholdPct] = React.useState<number>(80);
   const [selectedDate, setSelectedDate] = React.useState<string>(attState.referenceDateIso);
-  const [dateLogFilter, setDateLogFilter] = React.useState<AttendanceDateFilterConfig>({
-    mode: "all",
-  });
+  const [dateLogFilter, setDateLogFilter] = React.useState<AttendanceDateFilterConfig>(() =>
+    getDefaultSingleDateFilter(attState.referenceDateIso)
+  );
+  const [liveDateLogRows, setLiveDateLogRows] = React.useState<DailyAttendanceRecord[] | null>(null);
+  const [liveDateLogLoading, setLiveDateLogLoading] = React.useState(false);
+  const hasAutoSelectedLiveLogDate = React.useRef(false);
   const [timetableSelectedDate, setTimetableSelectedDate] = React.useState<string>(() =>
     new Date().toISOString().slice(0, 10)
   );
@@ -217,6 +223,40 @@ export function AttendancePage() {
   const [modError, setModError] = React.useState("");
 
   const [previewDoc, setPreviewDoc] = React.useState<ViewableDocument | null>(null);
+
+  React.useEffect(() => {
+    if (!isLiveSupabase || !liveBundle?.hasOpenSemester || !liveBundle.batchNo) return;
+    if (!hasAutoSelectedLiveLogDate.current && liveBundle.dailyRecords.length > 0) {
+      hasAutoSelectedLiveLogDate.current = true;
+      setDateLogFilter(getDefaultSingleDateFilter(liveBundle.dailyRecords[0].date));
+    }
+  }, [isLiveSupabase, liveBundle]);
+
+  React.useEffect(() => {
+    if (!isLiveSupabase || tab !== "datewise" || !liveBundle?.hasOpenSemester || !liveBundle.batchNo) {
+      return;
+    }
+    let cancelled = false;
+    setLiveDateLogLoading(true);
+    fetchLiveStudentDateLogsByFilter({
+      session,
+      batchNo: liveBundle.batchNo,
+      semesterNo: Number(liveBundle.activeSemesterNo ?? 1),
+      filter: dateLogFilter,
+    })
+      .then((rows) => {
+        if (!cancelled) setLiveDateLogRows(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setLiveDateLogRows(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLiveDateLogLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLiveSupabase, tab, session, liveBundle?.hasOpenSemester, liveBundle?.batchNo, liveBundle?.activeSemesterNo, dateLogFilter]);
 
   const batchInfo = attState.batches.find((b) => b.batchCode === studentBatch);
   const batchSessions = React.useMemo(
@@ -595,9 +635,10 @@ export function AttendancePage() {
           calendar: liveCalendar,
         })
       : null;
-    const filteredLiveDailyRecords = dailyRecords.filter((d) =>
-      matchesAttendanceDateFilter(d.date, dateLogFilter)
-    );
+    const filteredLiveDailyRecords =
+      liveDateLogRows !== null
+        ? liveDateLogRows
+        : dailyRecords.filter((d) => matchesAttendanceDateFilter(d.date, dateLogFilter));
     const liveBadgeByDate = new Map<
       string,
       { label: string; tone?: "positive" | "warning" | "destructive" | "neutral" }
@@ -924,6 +965,11 @@ export function AttendancePage() {
                     totalCount={dailyRecords.length}
                     itemLabel="days"
                   />
+                  {liveDateLogLoading && (
+                    <p className="text-xs text-muted-foreground">
+                      Querying selected date(s) from Supabase...
+                    </p>
+                  )}
                   {filteredLiveDailyRecords.length === 0 ? (
                     <EmptyState
                       title="No daily attendance logs match the selected date filter"
@@ -1672,7 +1718,7 @@ export function AttendancePage() {
                     {filteredMockDates.length === 0 ? (
                       <EmptyState
                         title="No logged dates match your filter"
-                        description="Clear or adjust the date filter above to inspect batch dates."
+                        description="Select a single date, multiple dates, or a date range above to inspect batch dates."
                       />
                     ) : (
                       <div className="flex flex-wrap gap-1.5">

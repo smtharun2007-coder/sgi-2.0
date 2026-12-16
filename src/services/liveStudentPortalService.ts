@@ -8,8 +8,10 @@ import {
 import {
   buildLiveWorkingCalendarConfig,
   computeLiveHalfDayStudentAttendance,
+  getBoundedDateQueryPlan,
   mapLiveAlterationRow,
   mapLiveWeeklyTimetableRow,
+  type AttendanceDateFilterConfig,
 } from "@/domain/attendanceRules";
 import {
   getSgiGradeLabel,
@@ -646,6 +648,65 @@ export interface LiveStudentAttendanceBundle {
   calendar: WorkingCalendarConfig;
 }
 
+function mapDailyAttendanceRecords(
+  halfDayRows: ReturnType<typeof computeLiveHalfDayStudentAttendance>["dailyRecords"],
+  holidayDates: Set<string>
+): DailyAttendanceRecord[] {
+  const dailyByDate = new Map<
+    string,
+    { am: DailyPeriodStatus; pm: DailyPeriodStatus; holiday: boolean; subjects: string[] }
+  >();
+  for (const row of halfDayRows) {
+    dailyByDate.set(row.date, {
+      am: row.am === "UNMARKED" ? "NOT_MARKED" : row.am,
+      pm: row.pm === "UNMARKED" ? "NOT_MARKED" : row.pm,
+      holiday: holidayDates.has(row.date),
+      subjects: row.subjects,
+    });
+  }
+  for (const hDate of holidayDates) {
+    if (!dailyByDate.has(hDate)) {
+      dailyByDate.set(hDate, { am: "HOLIDAY", pm: "HOLIDAY", holiday: true, subjects: [] });
+    }
+  }
+
+  return Array.from(dailyByDate.entries())
+    .sort(([a], [b]) => b.localeCompare(a))
+    .map(([dateIso, d]) => {
+      const dt = new Date(`${dateIso}T00:00:00Z`);
+      const dayLabel = Number.isNaN(dt.getTime())
+        ? ""
+        : dt.toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
+      let summaryStatus: DailyAttendanceRecord["summaryStatus"] = "Not Marked";
+      let unitCredit = "0.0 / 1.0";
+      if (d.holiday || (d.am === "HOLIDAY" && d.pm === "HOLIDAY")) {
+        summaryStatus = "Holiday";
+        unitCredit = "Excluded";
+      } else {
+        const amCredit = d.am === "PRESENT" || d.am === "OD" ? 0.5 : 0;
+        const pmCredit = d.pm === "PRESENT" || d.pm === "OD" ? 0.5 : 0;
+        const total = amCredit + pmCredit;
+        unitCredit = `${total.toFixed(1)} / 1.0`;
+        if (d.am === "NOT_MARKED" && d.pm === "NOT_MARKED") summaryStatus = "Not Marked";
+        else if (d.am === "OD" && d.pm === "OD") summaryStatus = "OD";
+        else if (total === 1) summaryStatus = "Present";
+        else if (total === 0.5) summaryStatus = "Half Day";
+        else summaryStatus = "Absent";
+      }
+      return {
+        id: dateIso,
+        date: dateIso,
+        dateLabel: dateIso,
+        dayLabel,
+        morningH1: d.am,
+        afternoonH5: d.pm,
+        summaryStatus,
+        unitCredit,
+        subjectBreakdown: d.subjects.join(", ") || "No conducted sessions marked",
+      };
+    });
+}
+
 export async function fetchLiveStudentAttendanceBundle(
   session: MockUserSession | null | undefined
 ): Promise<LiveStudentAttendanceBundle> {
@@ -780,59 +841,7 @@ export async function fetchLiveStudentAttendanceBundle(
     publishState: row.conducted > 0 ? "Published" : "Pending Sync",
   }));
 
-  const dailyByDate = new Map<
-    string,
-    { am: DailyPeriodStatus; pm: DailyPeriodStatus; holiday: boolean; subjects: string[] }
-  >();
-  for (const row of halfDay.dailyRecords) {
-    dailyByDate.set(row.date, {
-      am: row.am === "UNMARKED" ? "NOT_MARKED" : row.am,
-      pm: row.pm === "UNMARKED" ? "NOT_MARKED" : row.pm,
-      holiday: holidayDates.has(row.date),
-      subjects: row.subjects,
-    });
-  }
-  for (const hDate of holidayDates) {
-    if (!dailyByDate.has(hDate)) {
-      dailyByDate.set(hDate, { am: "HOLIDAY", pm: "HOLIDAY", holiday: true, subjects: [] });
-    }
-  }
-
-  const dailyRecords: DailyAttendanceRecord[] = Array.from(dailyByDate.entries())
-    .sort(([a], [b]) => b.localeCompare(a))
-    .map(([dateIso, d]) => {
-      const dt = new Date(`${dateIso}T00:00:00Z`);
-      const dayLabel = Number.isNaN(dt.getTime())
-        ? ""
-        : dt.toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
-      let summaryStatus: DailyAttendanceRecord["summaryStatus"] = "Not Marked";
-      let unitCredit = "0.0 / 1.0";
-      if (d.holiday || (d.am === "HOLIDAY" && d.pm === "HOLIDAY")) {
-        summaryStatus = "Holiday";
-        unitCredit = "Excluded";
-      } else {
-        const amCredit = d.am === "PRESENT" || d.am === "OD" ? 0.5 : 0;
-        const pmCredit = d.pm === "PRESENT" || d.pm === "OD" ? 0.5 : 0;
-        const total = amCredit + pmCredit;
-        unitCredit = `${total.toFixed(1)} / 1.0`;
-        if (d.am === "NOT_MARKED" && d.pm === "NOT_MARKED") summaryStatus = "Not Marked";
-        else if (d.am === "OD" && d.pm === "OD") summaryStatus = "OD";
-        else if (total === 1) summaryStatus = "Present";
-        else if (total === 0.5) summaryStatus = "Half Day";
-        else summaryStatus = "Absent";
-      }
-      return {
-        id: dateIso,
-        date: dateIso,
-        dateLabel: dateIso,
-        dayLabel,
-        morningH1: d.am,
-        afternoonH5: d.pm,
-        summaryStatus,
-        unitCredit,
-        subjectBreakdown: d.subjects.join(", ") || "No conducted sessions marked",
-      };
-    });
+  const dailyRecords = mapDailyAttendanceRecords(halfDay.dailyRecords, holidayDates);
 
   const odRequests = ((odRes.data ?? []) as Array<Record<string, any>>).map((row) => ({
     id: String(row.id),
@@ -914,6 +923,81 @@ export async function fetchLiveStudentAttendanceBundle(
     alterations,
     calendar,
   };
+}
+
+export async function fetchLiveStudentDateLogsByFilter(params: {
+  session: MockUserSession | null | undefined;
+  batchNo: string;
+  semesterNo: number;
+  filter: AttendanceDateFilterConfig;
+}): Promise<DailyAttendanceRecord[]> {
+  const plan = getBoundedDateQueryPlan(params.filter);
+  if (plan.kind === "empty" || !params.session?.userId || !params.batchNo) return [];
+  const client = requireLiveClient();
+
+  let sessQuery = client
+    .from("attendance_sessions")
+    .select("id, session_date, period_no, half_day_slot, subject_code, status")
+    .eq("batch_no", params.batchNo)
+    .eq("semester_no", params.semesterNo)
+    .order("session_date", { ascending: false })
+    .limit(200);
+
+  if (plan.kind === "eq") sessQuery = sessQuery.eq("session_date", plan.date);
+  else if (plan.kind === "in") sessQuery = sessQuery.in("session_date", plan.dates);
+  else sessQuery = sessQuery.gte("session_date", plan.startDate).lte("session_date", plan.endDate);
+
+  const [sessRes, subjRes] = await Promise.all([
+    sessQuery,
+    client
+      .from("subjects")
+      .select("code, full_name")
+      .eq("batch_no", params.batchNo)
+      .eq("semester_no", params.semesterNo),
+  ]);
+  if (sessRes.error) throw new Error(sessRes.error.message);
+
+  const sessions = (sessRes.data ?? []) as Array<Record<string, any>>;
+  if (sessions.length === 0) return [];
+
+  const sessionIds = sessions.map((s) => String(s.id ?? "")).filter(Boolean);
+  const { data: recData, error: recErr } = await client
+    .from("attendance_records")
+    .select("id, session_id, mark_status")
+    .eq("student_id", params.session.userId)
+    .in("session_id", sessionIds);
+  if (recErr) throw new Error(recErr.message);
+
+  const subjectNameMap = new Map<string, string>();
+  for (const s of (subjRes.data ?? []) as Array<Record<string, any>>) {
+    subjectNameMap.set(String(s.code), String(s.full_name));
+  }
+
+  const holidayDates = new Set<string>();
+  for (const sess of sessions) {
+    if (String(sess.status ?? "").toUpperCase() === "HOLIDAY") {
+      const dateIso = String(sess.session_date ?? "").trim();
+      if (dateIso) holidayDates.add(dateIso);
+    }
+  }
+
+  const halfDay = computeLiveHalfDayStudentAttendance({
+    sessions: sessions.map((s) => ({
+      id: String(s.id ?? ""),
+      session_date: String(s.session_date ?? ""),
+      period_no: s.period_no != null ? Number(s.period_no) : null,
+      half_day_slot: s.half_day_slot ? String(s.half_day_slot) : null,
+      subject_code: s.subject_code ? String(s.subject_code) : null,
+      status: s.status ? String(s.status) : null,
+    })),
+    records: ((recData ?? []) as Array<Record<string, any>>).map((r) => ({
+      session_id: String(r.session_id ?? ""),
+      mark_status: r.mark_status ? String(r.mark_status) : null,
+    })),
+    subjectNamesByCode: subjectNameMap,
+  });
+
+  return mapDailyAttendanceRecords(halfDay.dailyRecords, holidayDates);
 }
 
 export async function submitLiveOdRequest(params: {

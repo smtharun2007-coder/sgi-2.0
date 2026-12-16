@@ -159,8 +159,9 @@ export function AppShell({
   }, [collapsed]);
 
   const handleSignOut = () => {
+    const loginPath = session?.role === "admin" ? "/admin/login" : "/login";
     signOutMock();
-    navigate("/login");
+    navigate(loginPath);
   };
 
   const displayName = session?.name ?? "SGI User";

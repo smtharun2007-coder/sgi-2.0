@@ -1114,12 +1114,11 @@ describe("SGI 2.0 Attendance Management Module — Rules & Workflows", () => {
     expect(formatTimeRange12Hour("15:25", "16:15")).toBe("03:25 PM – 04:15 PM");
   });
 
-  it("supports single-date, multi-date, and date-range filters plus Mon-Sun monthly calendar grid generation", () => {
+  it("supports single-date, multi-date, and date-range filters without unbounded all-dates loading plus Mon-Sun grid", () => {
     const sampleDates = ["2026-12-08", "2026-12-10", "2026-12-12", "2026-12-16"];
 
-    expect(sampleDates.filter((d) => matchesAttendanceDateFilter(d, { mode: "all" }))).toEqual(
-      sampleDates
-    );
+    expect(sampleDates.filter((d) => matchesAttendanceDateFilter(d, { mode: "single", singleDate: "" }))).toEqual([]);
+    expect(sampleDates.filter((d) => matchesAttendanceDateFilter(d, { mode: "multiple", multipleDates: [] }))).toEqual([]);
     expect(
       sampleDates.filter((d) =>
         matchesAttendanceDateFilter(d, { mode: "single", singleDate: "2026-12-10" })

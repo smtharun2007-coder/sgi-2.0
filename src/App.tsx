@@ -9,6 +9,11 @@ import { RolePortalGuard } from "@/features/shared/RolePortalGuard";
 import { AppLaunchVideoIntro } from "@/components/common/AppLaunchVideoIntro";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { SignupPage } from "@/features/auth/SignupPage";
+const AdminLoginPage = React.lazy(() =>
+  import("@/features/auth/AdminLoginPage").then((m) => ({
+    default: m.AdminLoginPage,
+  }))
+);
 const ResetPasswordPage = React.lazy(() =>
   import("@/features/auth/ResetPasswordPage").then((m) => ({
     default: m.ResetPasswordPage,
@@ -390,7 +395,7 @@ export function App() {
               <Route path="/signup" element={<SignupPage />} />
               <Route path="/mentor/login" element={<LoginPage defaultRole="mentor" />} />
               <Route path="/mentor/signup" element={<SignupPage defaultRole="mentor" />} />
-              <Route path="/admin/login" element={<LoginPage defaultRole="admin" />} />
+              <Route path="/admin/login" element={<AdminLoginPage />} />
               <Route path="/reset-password" element={<ResetPasswordPage />} />
 
               {/* Student Portal Routes */}

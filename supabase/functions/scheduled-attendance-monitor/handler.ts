@@ -319,13 +319,25 @@ export async function handleScheduledAttendanceMonitor(
         const subjectTotals = new Map<string, { attended: number; conducted: number }>();
 
         for (const grp of halfDayGroups.values()) {
+          const orderedRecs = grp.records
+            .slice()
+            .sort(
+              (a: any, b: any) =>
+                Number(a.attendance_sessions.period_no ?? 99) -
+                Number(b.attendance_sessions.period_no ?? 99)
+            );
           const expectedAnchor = grp.slot === "MORNING" ? "AM_H1" : "PM_H5";
           const fallbackPeriod = grp.slot === "MORNING" ? 1 : 5;
-          const anchorRec = grp.records.find(
+          const primaryAnchor = orderedRecs.find(
             (r: any) =>
               r.attendance_sessions.half_day_slot === expectedAnchor ||
               Number(r.attendance_sessions.period_no) === fallbackPeriod
           );
+          const fallbackRec = orderedRecs.find((r: any) => {
+            const st = String(r.mark_status || "").toUpperCase();
+            return st === "PRESENT" || st === "OD" || st === "ABSENT";
+          });
+          const anchorRec = primaryAnchor ?? fallbackRec;
           if (!anchorRec) continue;
 
           const anchorStatus = String(anchorRec.mark_status || "").toUpperCase();

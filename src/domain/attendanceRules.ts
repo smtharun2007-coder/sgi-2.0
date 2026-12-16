@@ -196,6 +196,15 @@ export function checkDayWorkingStatus(
         h.batchCodes.includes(batchCode))
   );
 
+  if (special) {
+    return {
+      isWorking: true,
+      isHoliday: false,
+      isSpecialWorkingDay: true,
+      effectiveDayOfWeek: special.templateDayOfWeek,
+    };
+  }
+
   if (holiday) {
     return {
       isWorking: false,
@@ -203,15 +212,6 @@ export function checkDayWorkingStatus(
       holidayReason: `${holiday.name} (${holiday.type === "SPECIAL_HOLIDAY" ? "Special Holiday" : "Planned Holiday"})`,
       isSpecialWorkingDay: false,
       effectiveDayOfWeek: getDayOfWeekFromIsoDate(dateStr),
-    };
-  }
-
-  if (special) {
-    return {
-      isWorking: true,
-      isHoliday: false,
-      isSpecialWorkingDay: true,
-      effectiveDayOfWeek: special.templateDayOfWeek,
     };
   }
 
@@ -388,7 +388,7 @@ export function resolveDailyTimetable(params: {
     if (alt.type === "PERIOD_CANCELLED" && target) {
       target.isCancelled = true;
       target.cancelReason = alt.reason;
-      target.alterationNotes = `Cancelled: ${alt.reason}`;
+      target.alterationNotes = `Suspended (Class Not Held): ${alt.reason}`;
     } else if (alt.type === "SUBJECT_REPLACEMENT" && target) {
       target.subjectCode = alt.revisedSubjectCode || target.subjectCode;
       target.subjectName = alt.revisedSubjectName || target.subjectName;
@@ -404,30 +404,61 @@ export function resolveDailyTimetable(params: {
       if (alt.revisedEndTime) target.endTime = alt.revisedEndTime;
       target.alterationNotes = `Timing altered (${formatTimeRange12Hour(target.startTime, target.endTime)}): ${alt.reason}`;
     } else if (alt.type === "COLLEGE_EVENT") {
-      const slot = slotByCode.get(alt.periodCode);
-      const baseExisting = target ?? {
-        periodCode: alt.periodCode,
-        periodNumber:
-          slot?.periodNumber ??
-          (Number.parseInt(alt.periodCode.replace(/\D/g, ""), 10) || 1),
-        startTime: alt.revisedStartTime || slot?.startTime || "10:45",
-        endTime: alt.revisedEndTime || slot?.endTime || "12:25",
-        subjectCode: "EVENT",
-        subjectName: alt.eventTitle || "College Function / Event",
-        assignedFacultyName: alt.publishedByName,
-        room: "Main Auditorium",
-        isCancelled: false,
-        isExtraClass: false,
-        isNonTeachingEvent: true,
-      };
-      periodsMap.set(alt.periodCode, {
-        ...baseExisting,
-        isNonTeachingEvent: true,
-        eventTitle: alt.eventTitle || "Institutional College Event",
-        subjectCode: "EVENT",
-        subjectName: alt.eventTitle || "Institutional College Event",
-        alterationNotes: `Non-teaching event: ${alt.reason}`,
-      });
+      if (alt.periodCode.trim().toUpperCase() === "ALL") {
+        const applySlots =
+          periodsMap.size > 0
+            ? Array.from(periodsMap.values())
+            : WEEKLY_ATTENDANCE_TIME_SLOTS.map((slot) => ({
+                periodCode: slot.periodCode,
+                periodNumber: slot.periodNumber,
+                startTime: slot.startTime,
+                endTime: slot.endTime,
+                subjectCode: "COLLEGE_FUNCTION",
+                subjectName: "College Function",
+                assignedFacultyName: alt.publishedByName,
+                room: "Main Auditorium",
+                isCancelled: false,
+                isExtraClass: false,
+                isNonTeachingEvent: true,
+              }));
+        for (const p of applySlots) {
+          periodsMap.set(p.periodCode, {
+            ...p,
+            isCancelled: false,
+            isNonTeachingEvent: true,
+            eventTitle: alt.eventTitle || "College Function",
+            subjectCode: "COLLEGE_FUNCTION",
+            subjectName: "College Function",
+            alterationNotes: `College Function (${alt.eventTitle || alt.reason}): Included in day-wise attendance`,
+          });
+        }
+      } else {
+        const slot = slotByCode.get(alt.periodCode);
+        const baseExisting = target ?? {
+          periodCode: alt.periodCode,
+          periodNumber:
+            slot?.periodNumber ??
+            (Number.parseInt(alt.periodCode.replace(/\D/g, ""), 10) || 1),
+          startTime: alt.revisedStartTime || slot?.startTime || "10:45",
+          endTime: alt.revisedEndTime || slot?.endTime || "12:25",
+          subjectCode: "COLLEGE_FUNCTION",
+          subjectName: "College Function",
+          assignedFacultyName: alt.publishedByName,
+          room: "Main Auditorium",
+          isCancelled: false,
+          isExtraClass: false,
+          isNonTeachingEvent: true,
+        };
+        periodsMap.set(alt.periodCode, {
+          ...baseExisting,
+          isCancelled: false,
+          isNonTeachingEvent: true,
+          eventTitle: alt.eventTitle || "College Function",
+          subjectCode: "COLLEGE_FUNCTION",
+          subjectName: "College Function",
+          alterationNotes: `College Function (${alt.eventTitle || alt.reason}): Included in day-wise attendance`,
+        });
+      }
     }
   }
 
@@ -853,9 +884,11 @@ export function computeStudentSubjectAttendance(
       sessions: AttendanceSessionRecord[];
     }
   >();
+  const pendingNonSuspendedAnchors = new Set<string>();
 
   for (const sess of sessions) {
-    if (sess.isNonTeachingEvent || sess.status === "Cancelled") continue;
+    // Suspended / Cancelled classes were not held and are excluded; College Function periods ARE counted.
+    if (sess.status === "Cancelled") continue;
 
     // Rule 7: Holidays must not contribute to attendance calculations
     if (options?.calendar) {
@@ -865,6 +898,11 @@ export function computeStudentSubjectAttendance(
       }
     }
 
+    const slot = classifyPeriodHalfDay(sess, options?.timeSlots);
+    const key = `${sess.date}__${slot}`;
+    const expectedAnchorCode =
+      slot === "MORNING" ? morningAnchorCode : afternoonAnchorCode;
+
     // Rule 8: Apply calculation only after relevant attendance marking is completed
     const isCompleted = sess.status === "Submitted" || sess.status === "Closed";
     const mark = sess.records[studentRoll];
@@ -873,6 +911,9 @@ export function computeStudentSubjectAttendance(
       !mark ||
       mark.status === "UNMARKED"
     ) {
+      if (sess.periodCode.toUpperCase() === expectedAnchorCode.toUpperCase()) {
+        pendingNonSuspendedAnchors.add(key);
+      }
       if (mark?.status !== "EVENT_PARTICIPATED") {
         pendingSessionsExcluded += 1;
       }
@@ -904,8 +945,6 @@ export function computeStudentSubjectAttendance(
     else if (mark.status === "ABSENT") rawRow.rawAbsent += 1;
     byCode.set(sess.subjectCode, rawRow);
 
-    const slot = classifyPeriodHalfDay(sess, options?.timeSlots);
-    const key = `${sess.date}__${slot}`;
     const grp = halfDayGroups.get(key) ?? {
       date: sess.date,
       slot,
@@ -929,11 +968,28 @@ export function computeStudentSubjectAttendance(
   const sortedGroupKeys = Array.from(halfDayGroups.keys()).sort();
   for (const key of sortedGroupKeys) {
     const grp = halfDayGroups.get(key)!;
+    const orderedSessions = grp.sessions
+      .slice()
+      .sort((a, b) => a.periodNumber - b.periodNumber);
     const expectedAnchorCode =
       grp.slot === "MORNING" ? morningAnchorCode : afternoonAnchorCode;
-    const anchorSess = grp.sessions.find(
+    // Prefer H1 (Morning) / H5 (Afternoon).
+    // If H1/H5 is held normally but still awaiting attendance, wait for H1/H5 rather than jumping to H2/H6.
+    // Only when H1/H5 is Suspended (Cancelled / not held), fall back to H2 (Morning) / H6 (Afternoon).
+    const primaryAnchor = orderedSessions.find(
       (s) => s.periodCode.toUpperCase() === expectedAnchorCode.toUpperCase()
     );
+    if (!primaryAnchor && pendingNonSuspendedAnchors.has(key)) {
+      continue;
+    }
+    const fallbackAnchor = orderedSessions.find((s) => {
+      const m = s.records[studentRoll];
+      return (
+        m &&
+        (m.status === "PRESENT" || m.status === "OD" || m.status === "ABSENT")
+      );
+    });
+    const anchorSess = primaryAnchor ?? fallbackAnchor;
 
     // Anchor session must exist, be completed, and have Present/OD/Absent mark
     if (!anchorSess) continue;
@@ -1384,6 +1440,9 @@ export function computeLiveHalfDayStudentAttendance(params: {
   const { sessions, records, subjectNamesByCode } = params;
 
   const getSubjectName = (code: string): string => {
+    if (code.trim().toUpperCase() === "COLLEGE_FUNCTION") {
+      return "College Function";
+    }
     if (!subjectNamesByCode) return code;
     if (subjectNamesByCode instanceof Map) {
       return subjectNamesByCode.get(code) ?? code;
@@ -1464,13 +1523,22 @@ export function computeLiveHalfDayStudentAttendance(params: {
     slotSessions: LiveHalfDayAttendanceSessionRow[],
     isMorning: boolean
   ): LiveHalfDayMark | "UNMARKED" => {
-    const anchor = slotSessions.find((s) => {
+    const ordered = slotSessions
+      .slice()
+      .sort((a, b) => Number(a.period_no ?? 99) - Number(b.period_no ?? 99));
+    // Primary anchor: AM_H1 (Morning P1) / PM_H5 (Afternoon P5).
+    // If H1 or H5 is suspended (not CONDUCTED), fall back cleanly to the earliest held period (H2 for Morning, H6 for Afternoon).
+    const primaryAnchor = ordered.find((s) => {
       const slotStr = String(s.half_day_slot ?? "").trim().toUpperCase();
       const pNo = Number(s.period_no ?? 0);
       return isMorning
         ? slotStr === "AM_H1" || (slotStr === "" && pNo === 1)
         : slotStr === "PM_H5" || (slotStr === "" && pNo === 5);
     });
+    const fallbackAnchor = ordered.find((s) =>
+      Boolean(markBySession.get(String(s.id ?? "")))
+    );
+    const anchor = primaryAnchor ?? fallbackAnchor;
     if (!anchor) return "UNMARKED";
 
     const anchorMark = markBySession.get(String(anchor.id ?? ""));
@@ -1551,7 +1619,7 @@ export function computeLiveHalfDayStudentAttendance(params: {
   };
 }
 
-export type AttendanceDateFilterMode = "all" | "single" | "multiple" | "range";
+export type AttendanceDateFilterMode = "single" | "multiple" | "range";
 
 export interface AttendanceDateFilterConfig {
   mode: AttendanceDateFilterMode;
@@ -1561,24 +1629,57 @@ export interface AttendanceDateFilterConfig {
   rangeEnd?: string;
 }
 
+export function getDefaultSingleDateFilter(fallbackDate?: string): AttendanceDateFilterConfig {
+  return {
+    mode: "single",
+    singleDate: (fallbackDate || new Date().toISOString().slice(0, 10)).trim(),
+  };
+}
+
+export type BoundedDateQueryPlan =
+  | { kind: "empty" }
+  | { kind: "eq"; date: string }
+  | { kind: "in"; dates: string[] }
+  | { kind: "range"; startDate: string; endDate: string };
+
+export function getBoundedDateQueryPlan(
+  filter: AttendanceDateFilterConfig
+): BoundedDateQueryPlan {
+  if (filter.mode === "single") {
+    const clean = String(filter.singleDate ?? "").trim();
+    return clean ? { kind: "eq", date: clean } : { kind: "empty" };
+  }
+  if (filter.mode === "multiple") {
+    const unique = Array.from(
+      new Set((filter.multipleDates ?? []).map((d) => d.trim()).filter(Boolean))
+    );
+    return unique.length > 0 ? { kind: "in", dates: unique } : { kind: "empty" };
+  }
+  const rawStart = String(filter.rangeStart ?? "").trim();
+  const rawEnd = String(filter.rangeEnd ?? "").trim();
+  if (!rawStart && !rawEnd) return { kind: "empty" };
+  const low = rawStart && rawEnd ? (rawStart <= rawEnd ? rawStart : rawEnd) : rawStart || rawEnd;
+  const high = rawStart && rawEnd ? (rawStart <= rawEnd ? rawEnd : rawStart) : rawEnd || rawStart;
+  return { kind: "range", startDate: low, endDate: high };
+}
+
 export function matchesAttendanceDateFilter(
   dateIso: string | null | undefined,
   filter: AttendanceDateFilterConfig
 ): boolean {
   const clean = String(dateIso ?? "").trim();
   if (!clean) return false;
-  if (filter.mode === "all") return true;
   if (filter.mode === "single") {
     const target = String(filter.singleDate ?? "").trim();
-    return target ? clean === target : true;
+    return target ? clean === target : false;
   }
   if (filter.mode === "multiple") {
     const list = (filter.multipleDates ?? []).map((d) => d.trim()).filter(Boolean);
-    return list.length > 0 ? list.includes(clean) : true;
+    return list.length > 0 ? list.includes(clean) : false;
   }
   const rawStart = String(filter.rangeStart ?? "").trim();
   const rawEnd = String(filter.rangeEnd ?? "").trim();
-  if (!rawStart && !rawEnd) return true;
+  if (!rawStart && !rawEnd) return false;
   if (rawStart && rawEnd) {
     const low = rawStart <= rawEnd ? rawStart : rawEnd;
     const high = rawStart <= rawEnd ? rawEnd : rawStart;

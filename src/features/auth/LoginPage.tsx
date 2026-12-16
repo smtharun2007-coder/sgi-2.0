@@ -10,7 +10,6 @@ import {
   EyeOff,
   GraduationCap,
   Mail,
-  ShieldCheck,
   TrendingUp,
   UserCheck,
 } from "lucide-react";
@@ -32,8 +31,14 @@ import {
 } from "@/components/auth/TurnstileChallengeWidget";
 import type { UserRole } from "@/types/sgi";
 
+type StudentMentorRole = "student" | "mentor";
+
+function normalizeStudentMentorRole(role?: UserRole): StudentMentorRole {
+  return role === "mentor" ? "mentor" : "student";
+}
+
 const ROLE_CONFIG: Record<
-  UserRole,
+  StudentMentorRole,
   {
     label: string;
     subtitle: string;
@@ -56,13 +61,6 @@ const ROLE_CONFIG: Record<
     placeholder: "Enter your mentor ID",
     highlightColors: ["text-[#62B99A]", "text-[#EAF5EF]", "text-emerald-300"],
   },
-  admin: {
-    label: "Admin",
-    subtitle: "Access institutional administration & governance.",
-    idLabel: "Email Address",
-    placeholder: "Enter your admin email",
-    highlightColors: ["text-[#D2A64B]", "text-[#F0F3F9]", "text-sky-300"],
-  },
 };
 
 const FEATURE_HIGHLIGHTS = [
@@ -71,11 +69,13 @@ const FEATURE_HIGHLIGHTS = [
   { label: "Student Growth", icon: TrendingUp },
 ] as const;
 
-export function LoginPage({ defaultRole = "student" }: { defaultRole?: UserRole }) {
+export function LoginPage({ defaultRole = "student" }: { defaultRole?: StudentMentorRole }) {
   const navigate = useNavigate();
   const { signInWithCredentials } = useMockAuth();
 
-  const [role, setRole] = React.useState<UserRole>(defaultRole);
+  const [role, setRole] = React.useState<StudentMentorRole>(() =>
+    normalizeStudentMentorRole(defaultRole)
+  );
   const [identifier, setIdentifier] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [showPassword, setShowPassword] = React.useState(false);
@@ -123,7 +123,7 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: UserRole 
   const roleConfig = ROLE_CONFIG[role];
 
   React.useEffect(() => {
-    setRole(defaultRole);
+    setRole(normalizeStudentMentorRole(defaultRole));
   }, [defaultRole]);
 
   React.useEffect(() => {
@@ -131,7 +131,7 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: UserRole 
   }, [role]);
 
   const handleRoleChange = (nextRole: string) => {
-    setRole(nextRole as UserRole);
+    setRole(normalizeStudentMentorRole(nextRole as UserRole));
     setError("");
     dispatchChallenge({ type: "ROLE_CHANGED" });
   };
@@ -274,7 +274,7 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: UserRole 
 
           <CardContent className="space-y-6 px-6 pb-8 sm:px-9 sm:pb-9">
             <Tabs value={role} onValueChange={handleRoleChange}>
-              <TabsList className="grid h-11 w-full grid-cols-3 bg-[var(--card-surface-tint)] p-1 text-muted-foreground transition-colors duration-300">
+              <TabsList className="grid h-11 w-full grid-cols-2 bg-[var(--card-surface-tint)] p-1 text-muted-foreground transition-colors duration-300">
                 <TabsTrigger
                   value="student"
                   className="text-xs transition-all duration-200 sm:text-sm data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-xs data-[state=active]:ring-1 data-[state=active]:ring-primary/25 dark:data-[state=active]:bg-secondary"
@@ -289,13 +289,6 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: UserRole 
                   <UserCheck className="h-3.5 w-3.5 text-primary transition-colors duration-300" />
                   Mentor
                 </TabsTrigger>
-                <TabsTrigger
-                  value="admin"
-                  className="text-xs transition-all duration-200 sm:text-sm data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-xs data-[state=active]:ring-1 data-[state=active]:ring-primary/25 dark:data-[state=active]:bg-secondary"
-                >
-                  <ShieldCheck className="h-3.5 w-3.5 text-primary transition-colors duration-300" />
-                  Admin
-                </TabsTrigger>
               </TabsList>
             </Tabs>
 
@@ -309,7 +302,7 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: UserRole 
                 </Label>
                 <Input
                   id="login-identifier"
-                  type={role === "admin" ? "email" : "text"}
+                  type="text"
                   value={identifier}
                   onChange={(e) => handleIdentifierChange(e.target.value)}
                   placeholder={roleConfig.placeholder}
