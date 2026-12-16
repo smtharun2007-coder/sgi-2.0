@@ -21,6 +21,7 @@
 --     POST ${SUPABASE_URL}/functions/v1/od-proof-retention-cleanup
 --     POST ${SUPABASE_URL}/functions/v1/scheduled-leap-deadline-close
 --     POST ${SUPABASE_URL}/functions/v1/scheduled-web-push-dispatch
+--     POST ${SUPABASE_URL}/functions/v1/scheduled-leetcode-streak-guardian
 --   Headers:
 --     Content-Type: application/json
 --     apikey: ${SUPABASE_SECRET_KEY}
@@ -67,7 +68,9 @@ BEGIN
     'sgi-daily-od-retention-cleanup',
     'sgi-hourly-leap-deadline-close',
     'sgi-daily-auth-rate-limit-cleanup',
-    'sgi-web-push-dispatch'
+    'sgi-web-push-dispatch',
+    'sgi-leetcode-streak-morning',
+    'sgi-leetcode-streak-evening'
   ]
   LOOP
     FOR v_job_id IN
@@ -183,6 +186,46 @@ BEGIN
       );
       $job$,
       rtrim(v_url, '/') || '/functions/v1/scheduled-web-push-dispatch'
+    )
+  );
+
+  -- 7. LeetCode Streak Guardian Morning Reminder (08:00 IST = 02:30 UTC daily)
+  PERFORM cron.schedule(
+    'sgi-leetcode-streak-morning',
+    '30 2 * * *',
+    format(
+      $job$
+      SELECT net.http_post(
+        url := %L,
+        headers := jsonb_build_object(
+          'Content-Type', 'application/json',
+          'apikey', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'sgi_secret_key' LIMIT 1),
+          'x-sgi-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'sgi_cron_secret' LIMIT 1)
+        ),
+        body := '{"slot":"MORNING"}'::jsonb
+      );
+      $job$,
+      rtrim(v_url, '/') || '/functions/v1/scheduled-leetcode-streak-guardian'
+    )
+  );
+
+  -- 8. LeetCode Streak Guardian Evening Reminder (07:00 PM IST = 13:30 UTC daily)
+  PERFORM cron.schedule(
+    'sgi-leetcode-streak-evening',
+    '30 13 * * *',
+    format(
+      $job$
+      SELECT net.http_post(
+        url := %L,
+        headers := jsonb_build_object(
+          'Content-Type', 'application/json',
+          'apikey', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'sgi_secret_key' LIMIT 1),
+          'x-sgi-cron-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'sgi_cron_secret' LIMIT 1)
+        ),
+        body := '{"slot":"EVENING"}'::jsonb
+      );
+      $job$,
+      rtrim(v_url, '/') || '/functions/v1/scheduled-leetcode-streak-guardian'
     )
   );
 

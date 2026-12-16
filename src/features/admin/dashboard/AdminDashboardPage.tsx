@@ -29,6 +29,7 @@ import {
   YAxis,
 } from "recharts";
 import { AppShell } from "@/components/layout/AppShell";
+import { formatDateTimeCompact12h } from "@/lib/dateTimeFormat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -1068,12 +1069,7 @@ export function AdminDashboardPage() {
                       {log.updatedValue || log.reason || "—"}
                     </TableCell>
                     <TableCell className="font-mono text-[11px] text-muted-foreground">
-                      {new Date(log.createdAt).toLocaleString("en-IN", {
-                        day: "2-digit",
-                        month: "short",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
+                      {formatDateTimeCompact12h(log.createdAt)}
                     </TableCell>
                   </TableRow>
                 ))}

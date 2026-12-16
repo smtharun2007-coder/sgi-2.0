@@ -98,7 +98,14 @@ export function assertRegistrationPermitted(
   const status = computeRegistrationWindowStatus(win, nowMs);
   if (status === "UPCOMING") {
     throw new Error(
-      `Registration has not opened yet. Opens on ${new Date(win.openingAt).toLocaleString()}.`
+      `Registration has not opened yet. Opens on ${new Date(win.openingAt).toLocaleString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      })}.`
     );
   }
   if (status === "CLOSED") {

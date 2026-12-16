@@ -6,6 +6,7 @@ import {
   formatCountdownRemaining,
   formatLifecycleStateLabel,
 } from "@/domain/leapRules";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import type {
   LeapApplicationHistoryEntry,
   LeapApplicationLifecycleState,
@@ -16,15 +17,7 @@ import type {
 
 export function formatIsoDateTime(iso: string | undefined): string {
   if (!iso) return "—";
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return iso;
-  return new Date(ms).toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTime12h(iso, "—");
 }
 
 export function LeapWindowStatusBadge({

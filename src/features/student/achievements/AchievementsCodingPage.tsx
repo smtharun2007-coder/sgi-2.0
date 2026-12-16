@@ -26,11 +26,20 @@ import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   connectLiveCodingProfile,
   disconnectLiveCodingProfile,
+  fetchLiveLeetCodeStreakGuardianBundle,
   fetchLiveStudentCodingBundle,
   resolveLiveAttachmentSignedUrl,
+  saveLiveLeetCodeStreakSettings,
   submitLiveCodingManualClaim,
   triggerLiveCodingProfileSync,
 } from "@/services/liveStudentPortalService";
+import {
+  buildFallbackDailyActivityFromSnapshot,
+  createDefaultLeetCodeStreakSettings,
+  DEFAULT_LEETCODE_GUARDIAN_TIMEZONE,
+  validateGuardianReminderTime,
+} from "@/domain/leetcodeStreakGuardian";
+import { LeetCodeStreakGuardianCard } from "@/features/shared/LeetCodeStreakGuardianCard";
 import { validateAnnouncementImageFile } from "@/domain/announcementSanitizer";
 import {
   ClaimStatusBadge,
@@ -89,8 +98,29 @@ export function AchievementsCodingPage() {
     [isLiveStudent, session?.userId, session?.authMode]
   );
 
+  const liveLcForDeps = liveCodingBundle?.records?.find((r) => r.platform === "LeetCode");
+  const {
+    data: liveGuardianBundle,
+    reload: reloadLiveGuardian,
+  } = usePortalQuery(
+    () =>
+      isLiveStudent && session
+        ? fetchLiveLeetCodeStreakGuardianBundle(session, liveLcForDeps)
+        : Promise.resolve(null),
+    [
+      isLiveStudent,
+      session?.userId,
+      session?.authMode,
+      liveLcForDeps?.username,
+      liveLcForDeps?.lastSuccessfulSyncAt,
+      liveLcForDeps?.lastAttemptedSyncAt,
+    ]
+  );
+
   const [liveEvidenceFile, setLiveEvidenceFile] = React.useState<File | null>(null);
   const [liveSubmittingClaim, setLiveSubmittingClaim] = React.useState(false);
+  const [liveSavingGuardian, setLiveSavingGuardian] = React.useState(false);
+  const [liveVerifyingLeetCode, setLiveVerifyingLeetCode] = React.useState(false);
   const [liveDraftUrls, setLiveDraftUrls] = React.useState<Record<CodingPlatform, string>>({
     LeetCode: "",
     HackerRank: "",
@@ -153,6 +183,20 @@ export function AchievementsCodingPage() {
       GitHub: ghRec.profileUrl ?? "",
     });
   }, [lcRec.profileUrl, hrRec.profileUrl, ghRec.profileUrl]);
+
+  const [previewGuardianSettings, setPreviewGuardianSettings] = React.useState(() =>
+    createDefaultLeetCodeStreakSettings(studentRollNo || "PREVIEW")
+  );
+  const [previewVerifyingLeetCode, setPreviewVerifyingLeetCode] = React.useState(false);
+  const previewGuardianDaily = React.useMemo(
+    () =>
+      buildFallbackDailyActivityFromSnapshot({
+        record: lcRec,
+        timezone: previewGuardianSettings.timezone,
+        nowMs,
+      }),
+    [lcRec, previewGuardianSettings.timezone, nowMs]
+  );
 
   const [platformErrors, setPlatformErrors] = React.useState<
     Partial<Record<CodingPlatform, string>>
@@ -416,9 +460,11 @@ export function AchievementsCodingPage() {
       setGlobalError("");
       setGlobalFeedback("");
       setRefreshingAll(true);
+      if (platform === "LeetCode") setLiveVerifyingLeetCode(true);
       try {
         await triggerLiveCodingProfileSync(platform);
         await reloadLiveCoding();
+        await reloadLiveGuardian();
         setGlobalFeedback(
           platform ? `${platform} snapshot refreshed.` : "Coding profile sync completed."
         );
@@ -426,6 +472,26 @@ export function AchievementsCodingPage() {
         setGlobalError(err instanceof Error ? err.message : "Coding sync request failed.");
       } finally {
         setRefreshingAll(false);
+        if (platform === "LeetCode") setLiveVerifyingLeetCode(false);
+      }
+    };
+
+    const handleLiveSaveGuardianSettings = async (next: {
+      remindersEnabled: boolean;
+      morningReminderTime: string;
+      eveningReminderTime: string;
+      timezone: string;
+    }) => {
+      if (!session) return;
+      setLiveSavingGuardian(true);
+      try {
+        await saveLiveLeetCodeStreakSettings({
+          session,
+          ...next,
+        });
+        await reloadLiveGuardian();
+      } finally {
+        setLiveSavingGuardian(false);
       }
     };
 
@@ -476,6 +542,7 @@ export function AchievementsCodingPage() {
       try {
         const res = await connectLiveCodingProfile(platform, liveDraftUrls[platform] ?? "");
         await reloadLiveCoding();
+        if (platform === "LeetCode") await reloadLiveGuardian();
         setGlobalFeedback(
           res.synced
             ? `${platform} (@${res.username}) connected and synchronized.`
@@ -639,6 +706,27 @@ export function AchievementsCodingPage() {
               icon={FolderGit2}
             />
           </section>
+
+          <LeetCodeStreakGuardianCard
+            leetcodeRecord={liveLc}
+            settings={
+              liveGuardianBundle?.settings ??
+              createDefaultLeetCodeStreakSettings(session?.userId ?? "")
+            }
+            dailyActivity={
+              liveGuardianBundle?.dailyActivity ??
+              buildFallbackDailyActivityFromSnapshot({
+                record: liveLc,
+                timezone: DEFAULT_LEETCODE_GUARDIAN_TIMEZONE,
+                nowMs,
+              })
+            }
+            editable={true}
+            verifying={liveVerifyingLeetCode || refreshingAll}
+            saving={liveSavingGuardian}
+            onVerifyActivity={() => handleLiveRefresh("LeetCode")}
+            onSaveSettings={handleLiveSaveGuardianSettings}
+          />
 
           <section className="space-y-5">
             {liveRecords.map((rec) => (
@@ -934,6 +1022,44 @@ export function AchievementsCodingPage() {
             icon={FolderGit2}
           />
         </section>
+
+        <LeetCodeStreakGuardianCard
+          leetcodeRecord={lcRec}
+          settings={previewGuardianSettings}
+          dailyActivity={previewGuardianDaily}
+          editable={canMutate}
+          verifying={previewVerifyingLeetCode}
+          onVerifyActivity={async () => {
+            setPreviewVerifyingLeetCode(true);
+            try {
+              await handleRefreshSingle("LeetCode");
+            } finally {
+              setPreviewVerifyingLeetCode(false);
+            }
+          }}
+          onSaveSettings={(next) => {
+            if (!canMutate) {
+              throw new Error("Reminder settings updates are disabled in Read-only Preview.");
+            }
+            const morning = validateGuardianReminderTime(
+              next.morningReminderTime,
+              "Morning reminder time"
+            );
+            const evening = validateGuardianReminderTime(
+              next.eveningReminderTime,
+              "Evening reminder time"
+            );
+            setPreviewGuardianSettings((prev) => ({
+              ...prev,
+              remindersEnabled: next.remindersEnabled,
+              morningReminderTime: morning,
+              eveningReminderTime: evening,
+              timezone: next.timezone,
+              updatedAt: new Date().toISOString(),
+              hasPersistedRow: true,
+            }));
+          }}
+        />
 
         {/* Individual Detailed Platform Sections */}
         <section className="space-y-5">

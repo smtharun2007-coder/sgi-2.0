@@ -301,13 +301,157 @@ export async function resolveGoogleOAuthSession(params: {
       }
     }
     if (!resolved) {
-      await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+      // Fail-closed RLS resolution fallback when `google-auth-resolve` Edge Function is unreachable or not yet deployed.
+      // Still enforces verified email, Admin Google block, student registration gates, and allowStudentSignup governance.
+      const userObj = activeSession.user as {
+        id: string;
+        email?: string;
+        email_confirmed_at?: string | null;
+        user_metadata?: Record<string, unknown>;
+        identities?: Array<{ provider?: string; identity_data?: Record<string, unknown> }>;
+      };
+      const verifiedEmail = (userObj.email ?? "").trim().toLowerCase();
+      const googleIdentity = Array.isArray(userObj.identities)
+        ? userObj.identities.find((i) => String(i?.provider ?? "").toLowerCase() === "google")
+        : undefined;
+      const emailNotVerified =
+        !verifiedEmail ||
+        googleIdentity?.identity_data?.email_verified === false ||
+        (!userObj.email_confirmed_at && googleIdentity?.identity_data?.email_verified !== true);
+
+      if (emailNotVerified) {
+        await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+        return {
+          outcome: "ERROR",
+          message: "Your Google email address must be verified before signing in to SGI.",
+        };
+      }
+
+      const { data: rlsProfile, error: rlsProfErr } = await client
+        .from("profiles")
+        .select(PROFILE_SELECT_COLUMNS)
+        .eq("id", userObj.id)
+        .maybeSingle();
+
+      if (rlsProfErr) {
+        await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+        return {
+          outcome: "ERROR",
+          message:
+            invokeErr instanceof Error
+              ? `${invokeErr.message} (${buildProfileLookupErrorMessage(rlsProfErr, false)})`
+              : buildProfileLookupErrorMessage(rlsProfErr, false),
+        };
+      }
+
+      if (rlsProfile) {
+        if (rlsProfile.role === "admin") {
+          await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+          return {
+            outcome: "ADMIN_GOOGLE_BLOCKED",
+            message:
+              "Administrator accounts cannot sign in with Google. Please use the dedicated Admin Login portal.",
+          };
+        }
+
+        if (rlsProfile.role === "student") {
+          const { data: regRow } = await client
+            .from("student_registration_applications")
+            .select("id, roll_no, status, rejection_reason, attempt_number, created_at, auth_activation_state")
+            .eq("profile_id", rlsProfile.id)
+            .order("attempt_number", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          const reg = regRow
+            ? {
+                id: typeof regRow.id === "string" ? regRow.id : undefined,
+                rollNo: typeof regRow.roll_no === "string" ? regRow.roll_no : undefined,
+                status: typeof regRow.status === "string" ? regRow.status : undefined,
+                rejectionReason:
+                  typeof regRow.rejection_reason === "string" ? regRow.rejection_reason : null,
+                attemptNumber:
+                  typeof regRow.attempt_number === "number" ? regRow.attempt_number : 1,
+                createdAt: typeof regRow.created_at === "string" ? regRow.created_at : null,
+              }
+            : null;
+
+          if (regRow?.status === "REJECTED") {
+            await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+            return {
+              outcome: "REJECTED_REGISTRATION",
+              message: "Your student registration application was rejected.",
+              registration: reg,
+            };
+          }
+
+          if (
+            rlsProfile.account_status === "Pending" ||
+            regRow?.status === "PENDING" ||
+            (regRow?.status === "APPROVED" && regRow?.auth_activation_state !== "UNBANNED")
+          ) {
+            await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+            return {
+              outcome: "PENDING_REGISTRATION",
+              message:
+                "Your student registration application is pending Mentor/Admin verification and activation.",
+              registration: reg,
+            };
+          }
+        }
+
+        if (
+          rlsProfile.account_status !== "Active" ||
+          (rlsProfile.role !== "student" && rlsProfile.role !== "mentor")
+        ) {
+          await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+          return {
+            outcome: "ACCOUNT_UNAVAILABLE",
+            message: `Account is currently ${rlsProfile.account_status}. Sign-in blocked.`,
+          };
+        }
+
+        params.onAuthenticatedAccessToken?.(accessToken);
+        return {
+          outcome: "APPROVED",
+          session: mapProfileRowToSession(rlsProfile as Record<string, any>, activeSession.user.email),
+        };
+      }
+
+      // No profile exists yet: enforce institutional_governance.allowStudentSignup via authenticated read RLS
+      const { data: govData, error: govErr } = await client
+        .from("system_settings")
+        .select("setting_value")
+        .eq("setting_key", "institutional_governance")
+        .maybeSingle();
+
+      const allowSignup = Boolean(
+        !govErr &&
+          (govData as { setting_value?: { allowStudentSignup?: boolean } } | null)?.setting_value
+            ?.allowStudentSignup === true
+      );
+
+      if (!allowSignup) {
+        await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+        return {
+          outcome: "SIGNUP_DISABLED",
+          message:
+            "Student self-registration is currently disabled by institution governance. Contact your Mentor or Institutional Admin.",
+        };
+      }
+
+      const rawName =
+        (typeof userObj.user_metadata?.full_name === "string" && userObj.user_metadata.full_name) ||
+        (typeof userObj.user_metadata?.name === "string" && userObj.user_metadata.name) ||
+        "";
+
       return {
-        outcome: "ERROR",
+        outcome: "NEEDS_REGISTRATION",
+        email: verifiedEmail,
+        suggestedName: rawName.trim().slice(0, 120),
+        ownershipProofJwt: accessToken,
         message:
-          invokeErr instanceof Error
-            ? invokeErr.message
-            : "Unable to verify Google account with SGI authentication server.",
+          "Google email verified. Complete your Student Self-Registration application for Mentor/Admin approval.",
       };
     }
   }

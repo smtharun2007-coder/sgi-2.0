@@ -5,6 +5,14 @@ import {
   requireActiveUser,
   type SupabaseAdminLike,
 } from "../_shared/security.ts";
+import {
+  DEFAULT_LEETCODE_TIMEZONE,
+  evaluateDailyLeetCodeSubmissions,
+  formatDateInTimeZone,
+  isAcceptedLeetCodeSubmission,
+  normalizeIanaTimeZone,
+  parseLeetCodeTimestampMs,
+} from "../_shared/leetcodeActivity.ts";
 
 export const AUTO_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MANUAL_COOLDOWN_MS = 15 * 60 * 1000;
@@ -41,6 +49,13 @@ export interface PlatformFetchResult {
   leetcode?: Record<string, unknown>;
   hackerrank?: Record<string, unknown>;
   github?: Record<string, unknown>;
+  recentAcSubmissions?: Array<{
+    title: string;
+    titleSlug?: string;
+    timestamp: string;
+    acceptanceStatus: string;
+  }>;
+  hasSubmissionFeed?: boolean;
   error?: string;
 }
 
@@ -78,8 +93,10 @@ export async function fetchLeetCodePublic(
       userContestRanking(username: $username) {
         rating
       }
-      recentAcSubmissionList(username: $username, limit: 5) {
+      recentAcSubmissionList(username: $username, limit: 20) {
         title
+        titleSlug
+        timestamp
         statusDisplay
       }
     }
@@ -91,6 +108,7 @@ export async function fetchLeetCodePublic(
       headers: {
         "Content-Type": "application/json",
         Referer: "https://leetcode.com",
+        "User-Agent": "SGI-2.0-CodingSync/1.0",
       },
       body: JSON.stringify({ query, variables: { username } }),
     });
@@ -101,12 +119,19 @@ export async function fetchLeetCodePublic(
     if (!res.ok) {
       return {
         platform: "LeetCode",
-        status: "Data Unavailable",
+        status: res.status >= 500 ? "Sync Failed" : "Data Unavailable",
         error: `LeetCode public GraphQL returned HTTP ${res.status}.`,
       };
     }
 
     const json = await res.json();
+    if (Array.isArray(json?.errors) && json.errors.length > 0 && !json?.data?.matchedUser) {
+      return {
+        platform: "LeetCode",
+        status: "Data Unavailable",
+        error: `LeetCode public GraphQL rejected query for "${username}".`,
+      };
+    }
     const user = json?.data?.matchedUser;
     if (!user) {
       return {
@@ -121,9 +146,48 @@ export async function fetchLeetCodePublic(
     const findCount = (diff: string) =>
       nums.find((n) => n.difficulty.toLowerCase() === diff)?.count ?? null;
 
+    const rawSubmissions = json?.data?.recentAcSubmissionList;
+    const hasSubmissionFeed = Array.isArray(rawSubmissions);
+    const recentSubmissionsList = hasSubmissionFeed ? rawSubmissions : [];
+
+    const acceptedSubmissions: Array<{
+      title: string;
+      titleSlug?: string;
+      timestamp: string;
+      acceptanceStatus: string;
+    }> = [];
+
+    const recentHighlights = recentSubmissionsList
+      .filter((item: any) => item && typeof item === "object" && isAcceptedLeetCodeSubmission(item, true))
+      .map((item: any) => {
+        const tsMs = parseLeetCodeTimestampMs(item.timestamp);
+        const isoTs = tsMs !== null ? new Date(tsMs).toISOString() : undefined;
+        const slug = typeof item.titleSlug === "string" && item.titleSlug.trim() ? item.titleSlug.trim() : undefined;
+        const statusDisplay =
+          typeof item.statusDisplay === "string" && item.statusDisplay.trim()
+            ? item.statusDisplay.trim()
+            : "Accepted";
+        if (isoTs) {
+          acceptedSubmissions.push({
+            title: String(item.title ?? ""),
+            ...(slug ? { titleSlug: slug } : {}),
+            timestamp: isoTs,
+            acceptanceStatus: statusDisplay,
+          });
+        }
+        return {
+          title: item.title,
+          acceptanceStatus: statusDisplay,
+          ...(slug ? { titleSlug: slug } : {}),
+          ...(isoTs ? { timestamp: isoTs } : {}),
+        };
+      });
+
     return {
       platform: "LeetCode",
       status: "Synced",
+      hasSubmissionFeed,
+      recentAcSubmissions: acceptedSubmissions,
       leetcode: {
         username: user.username || username,
         profileUrl,
@@ -137,10 +201,7 @@ export async function fetchLeetCodePublic(
             : null,
         activeStreakDays:
           typeof user.userCalendar?.streak === "number" ? user.userCalendar.streak : null,
-        recentHighlights: (json?.data?.recentAcSubmissionList ?? []).map((item: any) => ({
-          title: item.title,
-          acceptanceStatus: item.statusDisplay ?? "Accepted",
-        })),
+        recentHighlights,
       },
     };
   } catch (err) {
@@ -456,6 +517,97 @@ function extractSnapshot(res: PlatformFetchResult): Record<string, unknown> | nu
   return null;
 }
 
+async function recordLeetCodeDailyVerificationBestEffort(
+  adminClient: SupabaseAdminLike,
+  studentId: string | undefined,
+  username: string,
+  fetched: PlatformFetchResult,
+  nowMs: number
+): Promise<void> {
+  if (!studentId || fetched.status !== "Synced" || !fetched.hasSubmissionFeed) return;
+  try {
+    let timeZone = DEFAULT_LEETCODE_TIMEZONE;
+    const settingsQuery = adminClient
+      .from("leetcode_streak_settings")
+      .select("timezone")
+      .eq("student_id", studentId);
+    const settingsRes =
+      typeof settingsQuery?.maybeSingle === "function"
+        ? await settingsQuery.maybeSingle()
+        : await settingsQuery;
+    const settingsRow = Array.isArray(settingsRes?.data)
+      ? settingsRes.data[0]
+      : settingsRes?.data;
+    if (settingsRow && typeof settingsRow.timezone === "string") {
+      timeZone = normalizeIanaTimeZone(settingsRow.timezone);
+    }
+
+    const activeStreakDays =
+      typeof fetched.leetcode?.activeStreakDays === "number"
+        ? fetched.leetcode.activeStreakDays
+        : null;
+    const evalRes = evaluateDailyLeetCodeSubmissions({
+      recentAcSubmissions: fetched.recentAcSubmissions ?? [],
+      activeStreakDays,
+      timeZone,
+      nowMs,
+      assumeRecentAcList: true,
+    });
+    const localDate = formatDateInTimeZone(nowMs, timeZone);
+    const nowIso = new Date(nowMs).toISOString();
+
+    const existingQuery = adminClient
+      .from("leetcode_daily_activity_logs")
+      .select("*")
+      .eq("student_id", studentId)
+      .eq("local_date", localDate);
+    const existingRes =
+      typeof existingQuery?.maybeSingle === "function"
+        ? await existingQuery.maybeSingle()
+        : await existingQuery;
+    const existing = Array.isArray(existingRes?.data)
+      ? existingRes.data[0]
+      : existingRes?.data;
+
+    // Never downgrade a day already marked completed
+    const isCompleted = Boolean(existing?.is_completed) || evalRes.completedToday;
+    const acceptedCount = Math.max(
+      Number(existing?.accepted_problem_count ?? 0),
+      evalRes.acceptedProblemCount
+    );
+    const nextPayload = {
+      student_id: studentId,
+      local_date: localDate,
+      timezone: timeZone,
+      leetcode_username: username,
+      is_completed: isCompleted,
+      accepted_problem_count: acceptedCount,
+      current_streak: evalRes.activeStreakDays,
+      last_accepted_submission_at:
+        evalRes.lastAcceptedSubmissionAt ?? existing?.last_accepted_submission_at ?? null,
+      last_verified_at: nowIso,
+      verification_status: isCompleted ? "VERIFIED_COMPLETED" : "VERIFIED_INCOMPLETE",
+      verification_error: null,
+      updated_at: nowIso,
+    };
+
+    if (existing?.id) {
+      await adminClient
+        .from("leetcode_daily_activity_logs")
+        .update(nextPayload)
+        .eq("id", existing.id);
+    } else {
+      await adminClient.from("leetcode_daily_activity_logs").insert({
+        ...nextPayload,
+        morning_reminder_status: isCompleted ? "SUPPRESSED_COMPLETED" : "NONE",
+        evening_reminder_status: isCompleted ? "SUPPRESSED_COMPLETED" : "NONE",
+      });
+    }
+  } catch {
+    // Preserve partial test mocks and prevent secondary guardian log errors from failing primary sync
+  }
+}
+
 export async function syncProfileRow(
   adminClient: SupabaseAdminLike,
   row: any,
@@ -516,6 +668,17 @@ export async function syncProfileRow(
         dbError: (updErr as { message?: string }).message ?? "Unable to save coding snapshot.",
       };
     }
+
+    if (row.platform === "LeetCode") {
+      await recordLeetCodeDailyVerificationBestEffort(
+        adminClient,
+        row.student_id,
+        validHandle,
+        fetched,
+        nowMs
+      );
+    }
+
     return { row: updated ?? { ...row, ...patch }, succeeded: true };
   }
 

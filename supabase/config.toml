@@ -54,3 +54,6 @@ verify_jwt = true
 
 [functions.google-auth-resolve]
 verify_jwt = true
+
+[functions.scheduled-leetcode-streak-guardian]
+verify_jwt = false

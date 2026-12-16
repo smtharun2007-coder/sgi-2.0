@@ -8,6 +8,7 @@ import {
   getWorkflowDisplayState,
   type LiveManageableWorkflowItem,
 } from "@/services/semesterWorkflowService";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 
 interface StudentWorkflowControlListProps {
   workflows: LiveManageableWorkflowItem[];
@@ -205,7 +206,7 @@ export function StudentWorkflowControlList({
                       <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200">
                         <strong>Last Reopened ({wf.reopenedCount}×):</strong> {wf.lastReopenedReason}
                         {wf.lastReopenedAt
-                          ? ` · ${new Date(wf.lastReopenedAt).toLocaleString()}`
+                          ? ` · ${formatDateTime12h(wf.lastReopenedAt)}`
                           : ""}
                       </div>
                     )}

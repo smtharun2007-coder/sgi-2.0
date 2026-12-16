@@ -16,6 +16,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -1429,7 +1430,7 @@ export function MentorAttendancePage() {
           text: saved.locked
             ? `Saved and locked attendance for ${activeBatchNo} · ${subCode} (${effectiveLiveDate}). Only Admin can unlock it.`
             : `Saved attendance for ${activeBatchNo} · ${subCode} (${effectiveLiveDate}). Session will automatically lock in 14 hours${
-                saved.autoLockAt ? ` (${new Date(saved.autoLockAt).toLocaleString()})` : ""
+                saved.autoLockAt ? ` (${formatDateTime12h(saved.autoLockAt)})` : ""
               }.`,
           tone: "ok",
         });
@@ -1587,7 +1588,7 @@ export function MentorAttendancePage() {
                       className="mb-4 rounded-xl border border-primary/30 bg-primary/10 px-4 py-2.5 text-xs text-foreground"
                     >
                       <strong>Existing Editable Session:</strong> Saving updates this session. {matchingLiveLock.lockLabel}
-                      {matchingLiveSession.autoLockAt ? ` (${new Date(matchingLiveSession.autoLockAt).toLocaleString()})` : ""} unless you check{" "}
+                      {matchingLiveSession.autoLockAt ? ` (${formatDateTime12h(matchingLiveSession.autoLockAt)})` : ""} unless you check{" "}
                       <em>Lock session immediately after saving</em>.
                     </div>
                   )}

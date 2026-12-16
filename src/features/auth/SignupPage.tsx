@@ -17,6 +17,7 @@ import {
   reduceLoginChallengeState,
 } from "@/components/auth/TurnstileChallengeWidget";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -360,7 +361,7 @@ export function SignupPage({ defaultRole = "student" }: { defaultRole?: "student
                         <p className="text-muted-foreground">
                           Attempt #{statusResult.attemptNumber ?? 1} · Submitted{" "}
                           {statusResult.submittedAt
-                            ? new Date(statusResult.submittedAt).toLocaleString()
+                            ? formatDateTime12h(statusResult.submittedAt)
                             : "—"}
                         </p>
                         {statusResult.rejectionReason && (

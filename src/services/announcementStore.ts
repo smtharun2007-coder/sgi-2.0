@@ -3,6 +3,7 @@ import {
   normalizeAnnouncementContentToHtml,
   sanitizeAnnouncementHtml,
 } from "@/domain/announcementSanitizer";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { recordAdminAuditLog } from "@/services/adminGovernanceStore";
 import { MOCK_MENTOR_ANNOUNCEMENTS, MOCK_MENTOR_PROFILE } from "@/services/mockRoleDatabase";
 import { notificationStore } from "@/services/notificationStore";
@@ -49,13 +50,7 @@ let memoryList: MentorAnnouncementItem[] | null = null;
 function formatTimestampLabel(iso?: string): string {
   const date = iso ? new Date(iso) : new Date();
   if (Number.isNaN(date.getTime())) return "Just now";
-  return date.toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTime12h(date, "Just now");
 }
 
 function buildInitialAnnouncements(): MentorAnnouncementItem[] {

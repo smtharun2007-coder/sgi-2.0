@@ -24,6 +24,7 @@ import { EmptyState, ErrorState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import {
   Table,
   TableBody,
@@ -586,7 +587,7 @@ export function AdminSettingsPage() {
                           </TableCell>
                           <TableCell>{ann.targetRole}</TableCell>
                           <TableCell className="font-mono text-[11px] text-muted-foreground">
-                            {new Date(ann.createdAt).toLocaleString("en-IN")}
+                            {formatDateTime12h(ann.createdAt)}
                           </TableCell>
                           <TableCell className="text-right">
                             <Button
@@ -674,7 +675,7 @@ export function AdminSettingsPage() {
                             {run.summary ?? "—"}
                           </TableCell>
                           <TableCell className="font-mono text-[11px] text-muted-foreground">
-                            {new Date(run.executedAt).toLocaleString("en-IN")}
+                            {formatDateTime12h(run.executedAt)}
                           </TableCell>
                         </TableRow>
                       ))}
@@ -776,7 +777,7 @@ export function AdminSettingsPage() {
                           </TableCell>
                           <TableCell className="text-xs">{h.reason ?? "—"}</TableCell>
                           <TableCell className="font-mono text-[11px] text-muted-foreground">
-                            {new Date(h.createdAt).toLocaleString("en-IN")}
+                            {formatDateTime12h(h.createdAt)}
                           </TableCell>
                         </TableRow>
                       ))}

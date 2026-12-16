@@ -20,6 +20,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -1073,7 +1074,7 @@ export function NotificationsPage({
                         ) : (
                           <p className="text-muted-foreground">
                             Generated at{" "}
-                            {rep.generatedAt ? new Date(rep.generatedAt).toLocaleString() : "—"}.
+                            {rep.generatedAt ? formatDateTime12h(rep.generatedAt) : "—"}.
                           </p>
                         )}
                       </CardContent>

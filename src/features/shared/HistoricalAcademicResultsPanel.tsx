@@ -17,6 +17,7 @@ import { EmptyState, ErrorState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ViewableDocument } from "@/features/shared/DocumentViewer";
 import { SignedAcademicDocumentCard } from "@/features/shared/SignedAcademicDocumentCard";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import type { StudentSemesterDocumentRecord } from "@/services/academicDocumentService";
 import type { Student360Snapshot } from "@/services/adminSupabaseService";
 import {
@@ -73,15 +74,7 @@ const STEP_LABELS: Record<AcademicApprovalStepType | string, string> = {
 
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTime12h(iso, "—");
 }
 
 function formatNum(val: number | null | undefined, digits = 2): string {

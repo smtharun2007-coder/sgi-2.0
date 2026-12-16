@@ -1,4 +1,5 @@
 import { getSupabaseClient } from "@/lib/supabase";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { validateAndParseCodingProfileUrl } from "@/domain/codingProfileRules";
 import { doesLeapSessionMatchProgramme } from "@/domain/leapRules";
 import {
@@ -32,7 +33,20 @@ import {
   supabaseSemesterWorkflowApi,
 } from "@/services/semesterWorkflowService";
 import { uploadPrivateStorageFile } from "@/services/supabaseStorage";
-import type { ConnectedCodingPlatformRecord, CodingManualClaim } from "@/types/coding";
+import {
+  buildFallbackDailyActivityFromSnapshot,
+  createDefaultLeetCodeStreakSettings,
+  formatGuardianLocalDate,
+  normalizeGuardianTimeZone,
+  validateGuardianReminderTime,
+} from "@/domain/leetcodeStreakGuardian";
+import type {
+  ConnectedCodingPlatformRecord,
+  CodingManualClaim,
+  LeetCodeDailyActivitySummary,
+  LeetCodeDailyVerificationStatus,
+  LeetCodeStreakSettings,
+} from "@/types/coding";
 import type { SapSemesterConfig, SapSubmission } from "@/types/sap";
 import type {
   AnnouncementAttachment,
@@ -381,7 +395,7 @@ export async function fetchLiveStudentAcademicsOverview(
       workflowId: r.workflow_id ? String(r.workflow_id) : undefined,
       type: String(r.approval_type ?? "WORKFLOW").replace(/_/g, " "),
       semester: Number(r.semester_no ?? 1),
-      submittedAt: r.created_at ? new Date(String(r.created_at)).toLocaleDateString() : "",
+      submittedAt: r.created_at ? formatDateTime12h(String(r.created_at)) : "",
       status: mappedStatus,
       reviewer: mentorLabel,
       remarks: r.reviewer_remarks
@@ -576,7 +590,7 @@ export async function fetchLiveStudentDashboardExtras(
           title: String(w.title ?? "LEAP Registration Window"),
           category: "LEAP",
           dateLabel: w.closing_at
-            ? `Closes ${new Date(String(w.closing_at)).toLocaleDateString()}`
+            ? `Closes ${formatDateTime12h(String(w.closing_at))}`
             : "Open",
           detail: `Batch ${String(w.batch_no ?? "Cohort")} · ${String(w.target_type ?? "ENROLLMENT")}`,
           targetPath: "/leap",
@@ -590,7 +604,7 @@ export async function fetchLiveStudentDashboardExtras(
         id: `ann-${ann.id}`,
         title: String(ann.title ?? "Institutional Notice"),
         category: "Announcement",
-        dateLabel: new Date(String(ann.publish_at ?? ann.created_at)).toLocaleDateString(),
+        dateLabel: formatDateTime12h(String(ann.publish_at ?? ann.created_at)),
         detail: String(ann.category_type ?? "Notice"),
         targetPath: "/announcements",
       });
@@ -866,7 +880,7 @@ export async function fetchLiveStudentAttendanceBundle(
           ? ("rejected" as const)
           : ("pending" as const),
     mentorRemarks: row.mentor_remarks ? String(row.mentor_remarks) : undefined,
-    submittedAt: row.created_at ? new Date(String(row.created_at)).toLocaleDateString() : "",
+    submittedAt: row.created_at ? formatDateTime12h(String(row.created_at)) : "",
   }));
 
   const monthlyReports: LiveMonthlyAttendanceReport[] = (
@@ -1279,6 +1293,207 @@ export async function submitLiveCodingManualClaim(params: {
     status: "Student Submitted",
   });
   if (error) throw new Error(error.message);
+}
+
+const STREAK_SETTINGS_COLUMNS =
+  "student_id, reminders_enabled, morning_reminder_time, evening_reminder_time, timezone, updated_at";
+const STREAK_DAILY_LOG_COLUMNS =
+  "local_date, timezone, leetcode_username, is_completed, accepted_problem_count, current_streak, last_accepted_submission_at, last_verified_at, verification_status, verification_error, morning_reminder_status, evening_reminder_status";
+
+function isMissingGuardianTableError(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!error) return false;
+  const code = String(error.code ?? "").trim().toUpperCase();
+  const msg = String(error.message ?? "").toLowerCase();
+  return (
+    code === "42P01" ||
+    code === "PGRST205" ||
+    msg.includes("does not exist") ||
+    msg.includes("could not find the table")
+  );
+}
+
+export async function fetchLiveLeetCodeStreakGuardianBundle(
+  session: MockUserSession,
+  leetcodeRecord?: ConnectedCodingPlatformRecord
+): Promise<{
+  settings: LeetCodeStreakSettings;
+  dailyActivity: LeetCodeDailyActivitySummary;
+}> {
+  const client = requireLiveClient();
+  const studentId = session.userId;
+  if (!studentId) throw new Error("Authenticated student session required.");
+
+  const settingsRes = await client
+    .from("leetcode_streak_settings")
+    .select(STREAK_SETTINGS_COLUMNS)
+    .eq("student_id", studentId)
+    .maybeSingle();
+
+  if (settingsRes.error && !isMissingGuardianTableError(settingsRes.error)) {
+    throw new Error(settingsRes.error.message || "Unable to load LeetCode streak reminder settings.");
+  }
+
+  const rawSettings = settingsRes.data as Record<string, unknown> | null;
+  const settings: LeetCodeStreakSettings = rawSettings
+    ? {
+        studentId,
+        remindersEnabled: rawSettings.reminders_enabled !== false,
+        morningReminderTime: String(rawSettings.morning_reminder_time ?? "08:00"),
+        eveningReminderTime: String(rawSettings.evening_reminder_time ?? "19:00"),
+        timezone: normalizeGuardianTimeZone(rawSettings.timezone),
+        updatedAt: rawSettings.updated_at ? String(rawSettings.updated_at) : null,
+        hasPersistedRow: true,
+      }
+    : createDefaultLeetCodeStreakSettings(studentId);
+
+  const todayLocalDate = formatGuardianLocalDate(Date.now(), settings.timezone);
+  const dailyRes = await client
+    .from("leetcode_daily_activity_logs")
+    .select(STREAK_DAILY_LOG_COLUMNS)
+    .eq("student_id", studentId)
+    .eq("local_date", todayLocalDate)
+    .maybeSingle();
+
+  if (dailyRes.error && !isMissingGuardianTableError(dailyRes.error)) {
+    throw new Error(dailyRes.error.message || "Unable to load daily LeetCode verification status.");
+  }
+
+  const rawDaily = dailyRes.data as Record<string, unknown> | null;
+  const snapshotStreak =
+    leetcodeRecord?.leetcode &&
+    typeof leetcodeRecord.leetcode.activeStreakDays === "number" &&
+    Number.isFinite(leetcodeRecord.leetcode.activeStreakDays)
+      ? leetcodeRecord.leetcode.activeStreakDays
+      : null;
+
+  const dailyActivity: LeetCodeDailyActivitySummary = rawDaily
+    ? {
+        localDate: String(rawDaily.local_date ?? todayLocalDate),
+        timezone: normalizeGuardianTimeZone(rawDaily.timezone ?? settings.timezone),
+        isCompleted: Boolean(rawDaily.is_completed),
+        acceptedProblemCount: Math.max(0, Number(rawDaily.accepted_problem_count ?? 0) || 0),
+        currentStreak:
+          rawDaily.current_streak !== null && rawDaily.current_streak !== undefined
+            ? Number(rawDaily.current_streak)
+            : snapshotStreak,
+        lastAcceptedSubmissionAt: rawDaily.last_accepted_submission_at
+          ? String(rawDaily.last_accepted_submission_at)
+          : null,
+        lastVerifiedAt: rawDaily.last_verified_at
+          ? String(rawDaily.last_verified_at)
+          : leetcodeRecord?.lastSuccessfulSyncAt ?? null,
+        verificationStatus: String(
+          rawDaily.verification_status ?? "PENDING"
+        ) as LeetCodeDailyVerificationStatus,
+        verificationError: rawDaily.verification_error
+          ? String(rawDaily.verification_error)
+          : null,
+        morningReminderStatus: String(rawDaily.morning_reminder_status ?? "NONE"),
+        eveningReminderStatus: String(rawDaily.evening_reminder_status ?? "NONE"),
+      }
+    : buildFallbackDailyActivityFromSnapshot({
+        record: leetcodeRecord,
+        timezone: settings.timezone,
+      });
+
+  return { settings, dailyActivity };
+}
+
+export async function saveLiveLeetCodeStreakSettings(params: {
+  session: MockUserSession;
+  remindersEnabled: boolean;
+  morningReminderTime: string;
+  eveningReminderTime: string;
+  timezone: string;
+}): Promise<LeetCodeStreakSettings> {
+  const client = requireLiveClient();
+  const studentId = params.session.userId;
+  if (!studentId || params.session.role !== "student") {
+    throw new Error("Only the authenticated student can update their LeetCode reminder settings.");
+  }
+
+  const morning = validateGuardianReminderTime(params.morningReminderTime, "Morning reminder time");
+  const evening = validateGuardianReminderTime(params.eveningReminderTime, "Evening reminder time");
+  const tz = normalizeGuardianTimeZone(params.timezone);
+  const updatedAt = new Date().toISOString();
+
+  const updatePayload = {
+    reminders_enabled: Boolean(params.remindersEnabled),
+    morning_reminder_time: morning,
+    evening_reminder_time: evening,
+    timezone: tz,
+    updated_at: updatedAt,
+  };
+
+  const runUpdate = () =>
+    client
+      .from("leetcode_streak_settings")
+      .update(updatePayload)
+      .eq("student_id", studentId)
+      .select(STREAK_SETTINGS_COLUMNS)
+      .maybeSingle();
+
+  const updRes = await runUpdate();
+  if (updRes.error) {
+    throw new Error(updRes.error.message || "Unable to save LeetCode streak reminder settings.");
+  }
+  if (updRes.data) {
+    const r = updRes.data as Record<string, unknown>;
+    return {
+      studentId,
+      remindersEnabled: r.reminders_enabled !== false,
+      morningReminderTime: String(r.morning_reminder_time ?? morning),
+      eveningReminderTime: String(r.evening_reminder_time ?? evening),
+      timezone: normalizeGuardianTimeZone(r.timezone),
+      updatedAt: r.updated_at ? String(r.updated_at) : updatedAt,
+      hasPersistedRow: true,
+    };
+  }
+
+  const insRes = await client
+    .from("leetcode_streak_settings")
+    .insert({
+      student_id: studentId,
+      ...updatePayload,
+    })
+    .select(STREAK_SETTINGS_COLUMNS)
+    .single();
+
+  if (!insRes.error && insRes.data) {
+    const r = insRes.data as Record<string, unknown>;
+    return {
+      studentId,
+      remindersEnabled: r.reminders_enabled !== false,
+      morningReminderTime: String(r.morning_reminder_time ?? morning),
+      eveningReminderTime: String(r.evening_reminder_time ?? evening),
+      timezone: normalizeGuardianTimeZone(r.timezone),
+      updatedAt: r.updated_at ? String(r.updated_at) : updatedAt,
+      hasPersistedRow: true,
+    };
+  }
+
+  const errCode = String((insRes.error as { code?: string | null } | null)?.code ?? "");
+  const errMsg = String(insRes.error?.message ?? "").toLowerCase();
+  if (errCode === "23505" || errMsg.includes("duplicate key value")) {
+    const retryRes = await runUpdate();
+    if (retryRes.error || !retryRes.data) {
+      throw new Error(
+        retryRes.error?.message || "Unable to save LeetCode streak reminder settings."
+      );
+    }
+    const r = retryRes.data as Record<string, unknown>;
+    return {
+      studentId,
+      remindersEnabled: r.reminders_enabled !== false,
+      morningReminderTime: String(r.morning_reminder_time ?? morning),
+      eveningReminderTime: String(r.evening_reminder_time ?? evening),
+      timezone: normalizeGuardianTimeZone(r.timezone),
+      updatedAt: r.updated_at ? String(r.updated_at) : updatedAt,
+      hasPersistedRow: true,
+    };
+  }
+
+  throw new Error(insRes.error?.message || "Unable to save LeetCode streak reminder settings.");
 }
 
 export async function fetchLiveStudentSapBundle(
@@ -1918,7 +2133,7 @@ export async function fetchLiveAnnouncementsForViewer(): Promise<MentorAnnouncem
             : "Institutional",
       attachmentsCount: attachments.length,
       createdAtLabel: row.created_at
-        ? new Date(String(row.created_at)).toLocaleString()
+        ? formatDateTime12h(String(row.created_at))
         : "",
       status: row.status === "DRAFT" ? "DRAFT" : "PUBLISHED",
       priority: row.priority ?? "Normal",

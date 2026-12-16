@@ -614,5 +614,98 @@ describe("SGI 2.0 — Google Sign-In, Registration Governance & Security", () =>
     });
     expect(blockedRes.outcome).toBe("ADMIN_GOOGLE_BLOCKED");
     expect(signOut).toHaveBeenCalledWith({ scope: "local" });
+
+    // Edge Function unreachable ("Failed to send a request to the Edge Function"): fails closed for disabled signup & Admin, approves Active Student via RLS
+    const signOutFallback = vi.fn(async () => ({ error: null }));
+    const mkRlsFallbackClient = (cfg: {
+      profileRow?: Record<string, unknown> | null;
+      allowSignup?: boolean;
+    }) =>
+      ({
+        auth: {
+          getSession: vi.fn(async () => ({
+            data: {
+              session: {
+                access_token: "tok-fallback",
+                user: {
+                  id: "fb-user-1",
+                  email: "student@kongu.edu",
+                  email_confirmed_at: "2026-12-16T00:00:00Z",
+                  identities: [{ provider: "google", identity_data: { email_verified: true } }],
+                },
+              },
+            },
+            error: null,
+          })),
+          signOut: signOutFallback,
+        },
+        functions: {
+          invoke: vi.fn(async () => ({
+            data: null,
+            error: new Error("Failed to send a request to the Edge Function"),
+          })),
+        },
+        from: (table: string) => {
+          const ch: any = {
+            select: () => ch,
+            eq: () => ch,
+            order: () => ch,
+            limit: () => ch,
+            maybeSingle: async () => {
+              if (table === "profiles") return { data: cfg.profileRow ?? null, error: null };
+              if (table === "student_registration_applications") {
+                return { data: null, error: null };
+              }
+              if (table === "system_settings") {
+                return {
+                  data: { setting_value: { allowStudentSignup: Boolean(cfg.allowSignup) } },
+                  error: null,
+                };
+              }
+              return { data: null, error: null };
+            },
+          };
+          return ch;
+        },
+      }) as unknown as SupabaseClient;
+
+    const fbDisabled = await resolveGoogleOAuthSession({
+      client: mkRlsFallbackClient({ profileRow: null, allowSignup: false }),
+      callbackUrl: "https://tgsgi.vercel.app/auth/callback",
+    });
+    expect(fbDisabled.outcome).toBe("SIGNUP_DISABLED");
+    expect(signOutFallback).toHaveBeenCalledWith({ scope: "local" });
+
+    const fbAdmin = await resolveGoogleOAuthSession({
+      client: mkRlsFallbackClient({
+        profileRow: {
+          id: "fb-user-1",
+          role: "admin",
+          identifier: "ADM01",
+          name: "Admin",
+          department: "Gov",
+          account_status: "Active",
+        },
+      }),
+      callbackUrl: "https://tgsgi.vercel.app/auth/callback",
+    });
+    expect(fbAdmin.outcome).toBe("ADMIN_GOOGLE_BLOCKED");
+
+    const fbStudent = await resolveGoogleOAuthSession({
+      client: mkRlsFallbackClient({
+        profileRow: {
+          id: "fb-user-1",
+          role: "student",
+          identifier: "25CSR001",
+          name: "Approved Student",
+          department: "CSE",
+          batch_no: "B25CS",
+          account_status: "Active",
+        },
+      }),
+      callbackUrl: "https://tgsgi.vercel.app/auth/callback",
+    });
+    expect(fbStudent.outcome).toBe("APPROVED");
+    expect(fbStudent.session?.role).toBe("student");
   });
 });

@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { isGoogleDriveUrl } from "@/domain/announcementSanitizer";
 import { DocumentInlineDownloadTrigger, type ViewableDocument } from "@/features/shared/DocumentViewer";
 import { RichTextContent } from "@/features/shared/RichTextEditor";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import {
   isAnnouncementExpired,
   isAnnouncementScheduledForFuture,
@@ -31,15 +32,8 @@ interface AnnouncementCardProps {
 
 function formatDateTimeDisplay(value?: string): string | null {
   if (!value) return null;
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const formatted = formatDateTime12h(value);
+  return formatted || null;
 }
 
 function PriorityBadge({ priority }: { priority?: MentorAnnouncementItem["priority"] }) {
@@ -155,11 +149,19 @@ export function AnnouncementCard({
               </span>
             )}
             <span>{announcement.createdAtLabel}</span>
-            {publishLabel && (
+            {publishLabel ? (
               <span className="inline-flex items-center gap-1">
                 <CalendarClock className="h-3 w-3" />
-                Publish: {publishLabel}
+                {scheduled ? "Scheduled" : "Published"}: {publishLabel}
               </span>
+            ) : (
+              status === "PUBLISHED" &&
+              announcement.createdAtLabel && (
+                <span className="inline-flex items-center gap-1">
+                  <CalendarClock className="h-3 w-3" />
+                  Published: {announcement.createdAtLabel}
+                </span>
+              )
             )}
             {expiryLabel && (
               <span className="inline-flex items-center gap-1">

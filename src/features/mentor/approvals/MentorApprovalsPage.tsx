@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useMockAuth } from "@/context/MockAuthContext";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import {
   DocumentInlineDownloadTrigger,
   DocumentPreviewModal,
@@ -157,7 +158,7 @@ export function MentorApprovalsPage() {
         semester: row.semesterNo,
         type: row.typeLabel,
         status: row.status,
-        submittedAt: new Date(row.submittedAt).toLocaleString(),
+        submittedAt: formatDateTime12h(row.submittedAt),
         remarks:
           row.studentRemarks ||
           row.reviewerRemarks ||

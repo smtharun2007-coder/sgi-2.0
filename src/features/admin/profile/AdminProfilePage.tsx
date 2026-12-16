@@ -15,6 +15,7 @@ import {
   ReadOnlyPreviewBanner,
 } from "@/features/shared/PreviewReadOnlyGuard";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import { recordAdminAuditLog } from "@/services/adminGovernanceStore";
 import {
@@ -289,7 +290,7 @@ export function AdminProfilePage() {
                   </strong>{" "}
                   · Last sign-in:{" "}
                   {session?.lastLoginAt
-                    ? new Date(session.lastLoginAt).toLocaleString("en-IN")
+                    ? formatDateTime12h(session.lastLoginAt)
                     : "Active session"}
                 </div>
 

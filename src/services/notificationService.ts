@@ -90,6 +90,11 @@ export const NOTIFICATION_CATEGORY_OPTIONS: NotificationCategoryOption[] = [
     label: "Mentor & SAP Feedback",
     description: "SAP review outcomes and direct mentor feedback notifications.",
   },
+  {
+    key: "CODING_STREAK_REMINDER",
+    label: "LeetCode Streak Guardian",
+    description: "Morning (8:00 AM) and Evening (7:00 PM) daily LeetCode streak reminders.",
+  },
 ];
 
 export const NOTIFICATION_SELECT_COLUMNS =

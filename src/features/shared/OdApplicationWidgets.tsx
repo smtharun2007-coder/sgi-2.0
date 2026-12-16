@@ -18,6 +18,7 @@ import {
   DocumentInlineDownloadTrigger,
   type ViewableDocument,
 } from "@/features/shared/DocumentViewer";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import type {
   AttendanceOdApplication,
   OdApplicationSnapshot,
@@ -66,15 +67,7 @@ export function OdStatusBadge({
 
 function formatDateTimeShort(iso?: string): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTime12h(iso, "—");
 }
 
 function formatDateOnly(iso?: string): string {

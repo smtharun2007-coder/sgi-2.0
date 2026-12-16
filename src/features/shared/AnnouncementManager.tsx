@@ -23,6 +23,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { getSupabaseClient, isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   deleteLiveAnnouncementRpc,
@@ -637,7 +638,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     color: badgeColor,
     recipientScope,
     attachmentsCount: attachments.length,
-    createdAtLabel: publishAt ? `Scheduled · ${publishAt}` : "Preview · Just now",
+    createdAtLabel: publishAt ? `Scheduled · ${formatDateTime12h(publishAt)}` : "Preview · Just now",
     status: editingId ? "PUBLISHED" : "DRAFT",
     priority,
     targetRole: portalRole === "mentor" ? "Students" : targetRole,

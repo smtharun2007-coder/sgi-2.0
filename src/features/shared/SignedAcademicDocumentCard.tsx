@@ -11,6 +11,7 @@ import {
   getAcademicFormatLabel,
   isAcademicImageMimeOrName,
 } from "@/services/academicDocumentService";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 
 export interface SignedAcademicDocumentCardProps {
   fileName: string;
@@ -189,7 +190,7 @@ export function SignedAcademicDocumentCard({
 
       {createdAt && (
         <div className="font-mono text-[10px] text-muted-foreground">
-          Saved {new Date(createdAt).toLocaleString()}
+          Saved {formatDateTime12h(createdAt)}
         </div>
       )}
     </div>

@@ -23,6 +23,7 @@ import {
   YAxis,
 } from "recharts";
 import { AppShell } from "@/components/layout/AppShell";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -1493,7 +1494,7 @@ export function AdminAttendancePage() {
                               {a.action} · {a.actorIdentifier} ({a.actorRole})
                             </span>
                             <span className="text-[11px] text-muted-foreground">
-                              {new Date(a.createdAt).toLocaleString()}
+                              {formatDateTime12h(a.createdAt)}
                             </span>
                           </div>
                           <div className="mt-0.5 text-muted-foreground">
@@ -2833,7 +2834,7 @@ export function AdminAttendancePage() {
                       </div>
                       <span className="font-mono text-[10px] text-muted-foreground">
                         {entry.actorRole.toUpperCase()} ({entry.actorId}) ·{" "}
-                        {new Date(entry.timestamp).toLocaleString()}
+                        {formatDateTime12h(entry.timestamp)}
                       </span>
                     </div>
                     <p className="mt-1 text-muted-foreground">{entry.reason}</p>

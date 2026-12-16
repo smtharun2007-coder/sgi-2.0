@@ -17,6 +17,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import {
   fetchAuditLogsForExport,
   listAuditLogsPage,
@@ -274,7 +275,7 @@ export function AdminAuditLogsPage() {
                         {log.reason ?? "—"}
                       </TableCell>
                       <TableCell className="font-mono text-[11px] text-muted-foreground">
-                        {new Date(log.createdAt).toLocaleString("en-IN")}
+                        {formatDateTime12h(log.createdAt)}
                       </TableCell>
                     </TableRow>
                   ))}

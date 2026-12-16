@@ -15,8 +15,40 @@ export type CodingClaimStatus =
 
 export interface LeetCodeHighlight {
   title: string;
+  titleSlug?: string;
+  timestamp?: string;
   difficulty?: string;
   acceptanceStatus?: string;
+}
+
+export interface LeetCodeStreakSettings {
+  studentId: string;
+  remindersEnabled: boolean;
+  morningReminderTime: string;
+  eveningReminderTime: string;
+  timezone: string;
+  updatedAt: string | null;
+  hasPersistedRow: boolean;
+}
+
+export type LeetCodeDailyVerificationStatus =
+  | "PENDING"
+  | "VERIFIED_COMPLETED"
+  | "VERIFIED_INCOMPLETE"
+  | "VERIFICATION_FAILED";
+
+export interface LeetCodeDailyActivitySummary {
+  localDate: string;
+  timezone: string;
+  isCompleted: boolean;
+  acceptedProblemCount: number;
+  currentStreak: number | null;
+  lastAcceptedSubmissionAt: string | null;
+  lastVerifiedAt: string | null;
+  verificationStatus: LeetCodeDailyVerificationStatus;
+  verificationError: string | null;
+  morningReminderStatus: string;
+  eveningReminderStatus: string;
 }
 
 export interface LeetCodeProfileSnapshot {

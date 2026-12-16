@@ -163,7 +163,7 @@ export const MOCK_MENTOR_ANNOUNCEMENTS: MentorAnnouncementItem[] = [
     color: "#197b5e",
     recipientScope: "All Assigned Students",
     attachmentsCount: 1,
-    createdAtLabel: "04 Dec 2026",
+    createdAtLabel: "04 Dec 2026, 10:30 AM",
   },
   {
     id: "ANN-102",
@@ -173,7 +173,7 @@ export const MOCK_MENTOR_ANNOUNCEMENTS: MentorAnnouncementItem[] = [
     color: "#d12f4e",
     recipientScope: "All Assigned Students",
     attachmentsCount: 0,
-    createdAtLabel: "01 Dec 2026",
+    createdAtLabel: "01 Dec 2026, 02:15 PM",
   },
 ];
 
