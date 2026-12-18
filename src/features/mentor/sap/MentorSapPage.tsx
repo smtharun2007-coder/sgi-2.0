@@ -32,6 +32,7 @@ import {
   ReadOnlyPreviewBanner,
 } from "@/features/shared/PreviewReadOnlyGuard";
 import {
+  DEFAULT_SAP_SCORING_RULES,
   SAP_CATEGORIES,
   computeStudentSapSemesterSummary,
 } from "@/domain/sapRules";
@@ -72,11 +73,17 @@ export function MentorSapPage() {
     [isLiveSupabase, session?.userId, session?.authMode]
   );
 
-  const [sapState, setSapState] = React.useState(() => loadSapState());
+  const [sapState, setSapState] = React.useState<ReturnType<typeof loadSapState> | null>(() =>
+    isLiveSupabase ? null : loadSapState()
+  );
   React.useEffect(() => {
     if (isLiveSupabase) return;
+    setSapState(loadSapState());
     return subscribeSapStore(() => setSapState(loadSapState()));
   }, [isLiveSupabase]);
+  const effectiveScoringRules = isLiveSupabase
+    ? [...DEFAULT_SAP_SCORING_RULES]
+    : sapState?.scoringRules ?? [...DEFAULT_SAP_SCORING_RULES];
 
   const mentorId =
     session?.role === "mentor" ? session.identifier : isLiveSupabase ? "" : MOCK_MENTOR_PROFILE.mentorId;
@@ -85,13 +92,13 @@ export function MentorSapPage() {
 
   const effectiveSemesters = isLiveSupabase
     ? liveSapBundle?.semesters ?? []
-    : sapState.semesters;
+    : sapState?.semesters ?? [];
   const effectiveAcademicYears = React.useMemo(
     () =>
       isLiveSupabase
         ? Array.from(new Set(effectiveSemesters.map((s) => s.academicYear)))
-        : sapState.academicYears,
-    [isLiveSupabase, effectiveSemesters, sapState.academicYears]
+        : sapState?.academicYears ?? [],
+    [isLiveSupabase, effectiveSemesters, sapState]
   );
 
   // Strictly scope submissions to students assigned to this Mentor
@@ -99,10 +106,10 @@ export function MentorSapPage() {
     () =>
       isLiveSupabase
         ? liveSapBundle?.submissions ?? []
-        : sapState.submissions.filter(
+        : (sapState?.submissions ?? []).filter(
             (s) => s.assignedMentorId.toUpperCase() === mentorId.trim().toUpperCase()
           ),
-    [isLiveSupabase, liveSapBundle?.submissions, sapState.submissions, mentorId]
+    [isLiveSupabase, liveSapBundle?.submissions, sapState, mentorId]
   );
 
   const [queueFilter, setQueueFilter] = React.useState<
@@ -795,7 +802,7 @@ export function MentorSapPage() {
                 }}
                 summary={reportSummary}
                 submissions={assignedSubmissions}
-                scoringRules={sapState.scoringRules}
+                scoringRules={effectiveScoringRules}
               />
             )}
           </TabsContent>

@@ -158,7 +158,9 @@ export function MentorLeapPage() {
   const mentorName =
     session?.role === "mentor" ? session.name : isLiveMode ? "" : MOCK_MENTOR_PROFILE.name;
 
-  const [govSnap, setGovSnap] = React.useState(() => loadLeapSnapshot());
+  const [govSnap, setGovSnap] = React.useState<ReturnType<typeof loadLeapSnapshot> | null>(() =>
+    isLiveMode ? null : loadLeapSnapshot()
+  );
   const [nowMs, setNowMs] = React.useState(() => getAuthoritativeNowMs());
   const [liveBusy, setLiveBusy] = React.useState(false);
 
@@ -183,8 +185,9 @@ export function MentorLeapPage() {
   const [programmes, setProgrammes] = React.useState<LeapProgramme[]>([]);
   const [sessions, setSessions] = React.useState<LeapTrainingSessionItem[]>([]);
   const [tests, setTests] = React.useState<LeapMockTestItem[]>([]);
-  const [leapNotices, setLeapNotices] =
-    React.useState<MentorLeapNoticeItem[]>(INITIAL_LEAP_NOTICES);
+  const [leapNotices, setLeapNotices] = React.useState<MentorLeapNoticeItem[]>(() =>
+    isLiveMode ? [] : INITIAL_LEAP_NOTICES
+  );
 
   const [notice, setNotice] = React.useState<{ text: string; tone: "ok" | "err" } | null>(null);
   const [activeTab, setActiveTab] = React.useState("apps");
@@ -326,7 +329,7 @@ export function MentorLeapPage() {
     (s) => s.status !== "CONDUCTED" && s.status !== "SUSPENDED" && s.status !== "CANCELLED"
   );
 
-  const allModRequests = govSnap.applications.flatMap((a) => a.modificationRequests);
+  const allModRequests = (govSnap?.applications ?? []).flatMap((a) => a.modificationRequests);
   const pendingModRequestsCount = allModRequests.filter(
     (r) => r.decision === "PENDING"
   ).length;
@@ -722,6 +725,9 @@ export function MentorLeapPage() {
         </AppShell>
       );
     }
+  }
+
+  if (isLiveMentor) {
 
     const liveWindows = liveLeapBundle?.windows ?? [];
     const liveApps = liveLeapBundle?.applications ?? [];
@@ -2973,7 +2979,7 @@ export function MentorLeapPage() {
           />
           <KpiCard
             label="Pending Apps / Mod Reqs"
-            value={`${govSnap.applications.filter((a) => a.enrollmentDecision === "PENDING").length} / ${pendingModRequestsCount}`}
+            value={`${(govSnap?.applications ?? []).filter((a) => a.enrollmentDecision === "PENDING").length} / ${pendingModRequestsCount}`}
             subtext="Initial review / Modification queue"
             badgeTone="warning"
             icon={Users}
@@ -2993,7 +2999,7 @@ export function MentorLeapPage() {
           />
           <KpiCard
             label="Mock Tests & Activities"
-            value={`${tests.length} / ${govSnap.activities.length}`}
+            value={`${tests.length} / ${govSnap?.activities.length ?? 0}`}
             subtext="Assessments / Open Events"
             icon={FileSpreadsheet}
           />
@@ -3081,7 +3087,7 @@ export function MentorLeapPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                {govSnap.applications.map((app) => (
+                {(govSnap?.applications ?? []).map((app) => (
                   <div
                     key={app.id}
                     className="flex flex-col justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 p-4 sm:flex-row sm:items-center"
@@ -3238,11 +3244,11 @@ export function MentorLeapPage() {
             <Card className="lg:col-span-7">
               <CardHeader className="pb-3">
                 <CardTitle className="text-base">
-                  Registration Windows &amp; Closure History ({govSnap.windows.length})
+                  Registration Windows &amp; Closure History ({govSnap?.windows.length ?? 0})
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                {govSnap.windows.map((win) => {
+                {(govSnap?.windows ?? []).map((win) => {
                   const status = leapGovernanceService.getWindowStatus(win.id);
                   return (
                     <div
@@ -3355,7 +3361,7 @@ export function MentorLeapPage() {
                         return st.leapTier === paccFilter;
                       })
                       .map((st) => {
-                        const matchedApp = govSnap.applications.find(
+                        const matchedApp = (govSnap?.applications ?? []).find(
                           (a) => a.studentRoll === st.rollNo
                         );
                         return (
@@ -3778,8 +3784,8 @@ export function MentorLeapPage() {
                 <CardTitle className="text-base">Scheduled LEAP Activities</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                {govSnap.activities.map((a) => {
-                  const win = govSnap.windows.find((w) => w.id === a.windowId);
+                {(govSnap?.activities ?? []).map((a) => {
+                  const win = (govSnap?.windows ?? []).find((w) => w.id === a.windowId);
                   return (
                     <div
                       key={a.id}

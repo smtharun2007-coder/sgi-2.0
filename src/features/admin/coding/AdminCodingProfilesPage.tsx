@@ -45,6 +45,7 @@ import {
   triggerLiveAdminCodingSync,
 } from "@/services/liveRolePortalService";
 import {
+  createEmptyCodingProfilesState,
   getStudentPlatformRecords,
   loadCodingProfilesState,
   runScheduled24hSyncSweep,
@@ -125,7 +126,9 @@ export function AdminCodingProfilesPage() {
   );
 
   const [inspectRollNo, setInspectRollNo] = React.useState<string | null>(null);
-  const [storeState, setStoreState] = React.useState(() => loadCodingProfilesState());
+  const [storeState, setStoreState] = React.useState(() =>
+    isLiveSupabase ? createEmptyCodingProfilesState() : loadCodingProfilesState()
+  );
   React.useEffect(() => {
     if (isLiveSupabase) return;
     setStoreState(loadCodingProfilesState());

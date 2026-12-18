@@ -55,6 +55,7 @@ import {
 } from "@/features/shared/DocumentViewer";
 import { KpiCard } from "@/features/student/dashboard/components/KpiCard";
 import {
+  createEmptyCodingProfilesState,
   getStudentPlatformRecords,
   loadCodingProfilesState,
   reviewManualCodingClaim,
@@ -90,7 +91,9 @@ export function MentorCodingProfilesPage() {
   const mentorId =
     session?.role === "mentor" ? session.identifier : isLiveSupabase ? "" : MOCK_MENTOR_PROFILE.mentorId;
 
-  const [storeState, setStoreState] = React.useState(() => loadCodingProfilesState());
+  const [storeState, setStoreState] = React.useState(() =>
+    isLiveSupabase ? createEmptyCodingProfilesState() : loadCodingProfilesState()
+  );
   React.useEffect(() => {
     if (isLiveSupabase) return;
     setStoreState(loadCodingProfilesState());

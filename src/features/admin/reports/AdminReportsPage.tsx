@@ -39,8 +39,9 @@ import { isPreviewAuthEnabled } from "@/lib/supabase";
 import { fetchLiveAdminInstitutionalBundle } from "@/services/liveRolePortalService";
 import { resolveAcademicResultState } from "@/services/semesterWorkflowService";
 import { loadAdminGovernanceState, subscribeAdminGovernance } from "@/services/adminGovernanceStore";
-import { loadAttendanceState, subscribeAttendanceStore } from "@/services/attendanceStore";
+import { createEmptyAttendanceState, loadAttendanceState, subscribeAttendanceStore } from "@/services/attendanceStore";
 import {
+  createEmptyCodingProfilesState,
   getStudentPlatformRecords,
   loadCodingProfilesState,
   subscribeCodingProfiles,
@@ -63,10 +64,18 @@ export function AdminReportsPage() {
     [isLiveSupabase, session?.userId, session?.authMode]
   );
 
-  const [govState, setGovState] = React.useState(() => loadAdminGovernanceState());
-  const [attState, setAttState] = React.useState(() => loadAttendanceState());
-  const [sapState, setSapState] = React.useState(() => loadSapState());
-  const [codingState, setCodingState] = React.useState(() => loadCodingProfilesState());
+  const [govState, setGovState] = React.useState<ReturnType<typeof loadAdminGovernanceState> | null>(
+    () => (isLiveSupabase ? null : loadAdminGovernanceState())
+  );
+  const [attState, setAttState] = React.useState(() =>
+    isLiveSupabase ? createEmptyAttendanceState() : loadAttendanceState()
+  );
+  const [sapState, setSapState] = React.useState<ReturnType<typeof loadSapState> | null>(
+    () => (isLiveSupabase ? null : loadSapState())
+  );
+  const [codingState, setCodingState] = React.useState(() =>
+    isLiveSupabase ? createEmptyCodingProfilesState() : loadCodingProfilesState()
+  );
 
   React.useEffect(() => {
     if (isLiveSupabase) return;
@@ -99,11 +108,11 @@ export function AdminReportsPage() {
   }, [tab, query, deptFilter, batchFilter, sortBy]);
 
   const activeRule =
-    govState.sgiRuleVersions.find((r) => r.isActive) ?? govState.sgiRuleVersions[0];
+    govState?.sgiRuleVersions.find((r) => r.isActive) ?? govState?.sgiRuleVersions[0];
 
   const students = React.useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = govState.users.filter((u) => {
+    const list = (govState?.users ?? []).filter((u) => {
       if (u.role !== "student") return false;
       if (deptFilter !== "All" && u.department !== deptFilter) return false;
       if (batchFilter !== "All" && u.batchNo !== batchFilter) return false;
@@ -127,7 +136,7 @@ export function AdminReportsPage() {
               : -1;
       return sortBy === "metric_desc" ? getVal(b) - getVal(a) : getVal(a) - getVal(b);
     });
-  }, [batchFilter, deptFilter, govState.users, query, sortBy, tab]);
+  }, [batchFilter, deptFilter, govState, query, sortBy, tab]);
 
   const pagedStudents = React.useMemo(() => {
     const start = (page - 1) * pageSize;
@@ -138,14 +147,14 @@ export function AdminReportsPage() {
     () => [
       "All",
       ...Array.from(
-        new Set(govState.users.filter((u) => u.role === "student").map((u) => u.department))
+        new Set((govState?.users ?? []).filter((u) => u.role === "student").map((u) => u.department))
       ),
     ],
-    [govState.users]
+    [govState]
   );
   const batches = React.useMemo(
-    () => ["All", ...Array.from(new Set(govState.batches.map((b) => b.batchNo)))],
-    [govState.batches]
+    () => ["All", ...Array.from(new Set((govState?.batches ?? []).map((b) => b.batchNo)))],
+    [govState]
   );
 
   const handleExportCsv = () => {
@@ -203,10 +212,11 @@ export function AdminReportsPage() {
           s.batchNo,
           s.attendancePct?.toFixed(1) ?? "—",
           typeof s.attendancePct === "number" &&
+          activeRule &&
           s.attendancePct < activeRule.attendanceWarningPct
             ? `Below ${activeRule.attendanceWarningPct}%`
             : "Compliant",
-          attState.odRequests.filter(
+          (attState?.odRequests ?? []).filter(
             (o) => o.studentRoll.toUpperCase() === s.identifier.toUpperCase() && o.status === "PENDING"
           ).length,
         ])
@@ -224,9 +234,9 @@ export function AdminReportsPage() {
             semesterNumber: s.currentSemester,
             semesterStatus: "OPEN",
             degreeProgram: "BE/BTech",
-            submissions: sapState.submissions,
+            submissions: sapState?.submissions ?? [],
           });
-          const subs = sapState.submissions.filter(
+          const subs = (sapState?.submissions ?? []).filter(
             (sub) => sub.studentRoll.toUpperCase() === s.identifier.toUpperCase()
           );
           return [
@@ -247,21 +257,21 @@ export function AdminReportsPage() {
       "sgi_coding_profiles_report",
       ["Roll No", "Student", "LeetCode", "HackerRank", "GitHub", "Last Sync"],
       students.map((s) => {
-        const recs = getStudentPlatformRecords(codingState, s.identifier);
-        const lc = recs.find((r) => r.platform === "LeetCode")!;
-        const hr = recs.find((r) => r.platform === "HackerRank")!;
-        const gh = recs.find((r) => r.platform === "GitHub")!;
+        const recs = codingState ? getStudentPlatformRecords(codingState, s.identifier) : [];
+        const lc = recs.find((r) => r.platform === "LeetCode");
+        const hr = recs.find((r) => r.platform === "HackerRank");
+        const gh = recs.find((r) => r.platform === "GitHub");
         const latest =
-          [lc.lastSuccessfulSyncAt, hr.lastSuccessfulSyncAt, gh.lastSuccessfulSyncAt]
+          [lc?.lastSuccessfulSyncAt, hr?.lastSuccessfulSyncAt, gh?.lastSuccessfulSyncAt]
             .filter(Boolean)
             .sort()
             .pop() ?? null;
         return [
           s.identifier,
           s.name,
-          lc.syncStatus,
-          hr.syncStatus,
-          gh.syncStatus,
+          lc?.syncStatus ?? "Not Connected",
+          hr?.syncStatus ?? "Not Connected",
+          gh?.syncStatus ?? "Not Connected",
           formatSyncTimestamp(latest),
         ];
       })
@@ -676,7 +686,7 @@ export function AdminReportsPage() {
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle className="text-base">
-                  Institutional SGI Ranking &amp; Grade Report (Rule v{activeRule.versionNumber})
+                  Institutional SGI Ranking &amp; Grade Report (Rule v{activeRule?.versionNumber ?? 1})
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -747,7 +757,7 @@ export function AdminReportsPage() {
                     {pagedStudents.map((s) => {
                       const hasAttendance = typeof s.attendancePct === "number";
                       const pct = hasAttendance ? (s.attendancePct as number) : null;
-                      const low = pct !== null && pct < activeRule.attendanceWarningPct;
+                      const low = pct !== null && pct < (activeRule?.attendanceWarningPct ?? 80);
                       const odCount = attState.odRequests.filter(
                         (o) => o.studentRoll.toUpperCase() === s.identifier.toUpperCase()
                       ).length;
@@ -768,7 +778,7 @@ export function AdminReportsPage() {
                               </Badge>
                             ) : (
                               <Badge variant={low ? "destructive" : "success"} className="text-[10px]">
-                                {low ? `Below ${activeRule.attendanceWarningPct}%` : "Compliant"}
+                                {low ? `Below ${activeRule?.attendanceWarningPct ?? 80}%` : "Compliant"}
                               </Badge>
                             )}
                           </TableCell>
@@ -805,7 +815,7 @@ export function AdminReportsPage() {
                   </TableHeader>
                   <TableBody>
                     {pagedStudents.map((s) => {
-                      const subs = sapState.submissions.filter(
+                      const subs = (sapState?.submissions ?? []).filter(
                         (sub) => sub.studentRoll.toUpperCase() === s.identifier.toUpperCase()
                       );
                       const sum = computeStudentSapSemesterSummary({
@@ -814,7 +824,7 @@ export function AdminReportsPage() {
                         semesterNumber: s.currentSemester,
                         semesterStatus: "OPEN",
                         degreeProgram: "BE/BTech",
-                        submissions: sapState.submissions,
+                        submissions: sapState?.submissions ?? [],
                       });
                       return (
                         <TableRow key={s.id}>

@@ -88,7 +88,9 @@ export function AdminDashboardPage() {
   const [filter, setFilter] = React.useState<AdminDashboardFilter>(
     DEFAULT_ADMIN_DASHBOARD_FILTER
   );
-  const [govState, setGovState] = React.useState(() => loadAdminGovernanceState());
+  const [govState, setGovState] = React.useState<ReturnType<typeof loadAdminGovernanceState> | null>(
+    () => (isLiveSupabase ? null : loadAdminGovernanceState())
+  );
   const [tick, setTick] = React.useState(0);
   const [dbReport, setDbReport] = React.useState<SupabaseConnectivityReport | null>(null);
   const [liveSummary, setLiveSummary] = React.useState<{
@@ -166,14 +168,14 @@ export function AdminDashboardPage() {
         batches: ["All"],
       };
     }
-    const students = govState.users.filter((u) => u.role === "student");
+    const students = (govState?.users ?? []).filter((u) => u.role === "student");
     return {
-      academicYears: ["All", ...govState.academicYears.map((y) => y.label)],
+      academicYears: ["All", ...(govState?.academicYears ?? []).map((y) => y.label)],
       departments: ["All", ...Array.from(new Set(students.map((s) => s.department)))],
       years: ["All", "I Year", "II Year", "III Year", "IV Year"],
       sections: ["All", ...Array.from(new Set(students.map((s) => s.section)))],
       semesters: ["All", "1", "2", "3", "4", "5", "6", "7", "8"],
-      batches: ["All", ...Array.from(new Set(govState.batches.map((b) => b.batchNo)))],
+      batches: ["All", ...Array.from(new Set((govState?.batches ?? []).map((b) => b.batchNo)))],
     };
   }, [govState, isLiveSupabase]);
 
@@ -522,7 +524,7 @@ export function AdminDashboardPage() {
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="font-display text-lg font-bold text-foreground">
-                  {govState.settings.institutionName}
+                  {govState?.settings.institutionName ?? "SGI Institutional Portal"}
                 </h2>
                 <Badge variant="warning" className="font-mono text-[10px]">
                   PREVIEW RULE v{analytics.growth.activeRuleVersion.versionNumber}

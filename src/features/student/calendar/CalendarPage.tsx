@@ -186,7 +186,7 @@ export function CalendarPage() {
         {isLiveSupabase && events.length === 0 && (
           <EmptyState
             title="No Scheduled Calendar Events"
-            description="No dated announcements or open LEAP deadlines exist yet, and a dedicated institutional calendar_events table is not provisioned in migrations 0001–0019."
+            description="No published announcements or upcoming LEAP deadlines are scheduled yet."
           />
         )}
         <div className="flex flex-wrap gap-1.5">

@@ -440,7 +440,7 @@ export function ReportsPage() {
         <div className="flex items-start gap-2.5 rounded-xl border border-primary/25 bg-primary/8 px-4 py-3 text-xs text-foreground print:hidden">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
           <span>
-            Print layout uses the classic SGI print specification (<strong>TH Logo 2</strong>, high-contrast navy &amp; crimson print tables, anti-page-break sections, default uploaded student signature, and an empty CAO signature box in soft copy) with clearly labelled mock sample data.
+            Print layout follows the official SGI specification (<strong>TH Logo 2</strong>, high-contrast academic &amp; attendance tables, anti-page-break sections, student profile signature, and an empty CAO verification signature box).
           </span>
         </div>
 
@@ -1315,7 +1315,7 @@ export function ReportsPage() {
                   {resolvedProfile.leapTests.length === 0 ? (
                     <tr>
                       <td colSpan={4} className="border-b border-[#eee] px-3 py-4 text-center text-[#666]">
-                        No LEAP mock test records stored (LEAP assessment scores table not provisioned in current database schema).
+                        No LEAP mock test records recorded yet.
                       </td>
                     </tr>
                   ) : (

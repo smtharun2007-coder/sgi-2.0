@@ -148,7 +148,9 @@ export function AchievementsCodingPage() {
     session?.role === "student" ? session.name : profile?.name ?? "";
   const assignedMentorId = profile?.mentorId ?? session?.mentorCode ?? "Assigned Mentor";
 
-  const [storeState, setStoreState] = React.useState(() => loadCodingProfilesState());
+  const [storeState, setStoreState] = React.useState<ReturnType<typeof loadCodingProfilesState> | null>(
+    () => (isLiveMode ? null : loadCodingProfilesState())
+  );
   React.useEffect(() => {
     if (isLiveMode) return;
     setStoreState(loadCodingProfilesState());
@@ -163,8 +165,25 @@ export function AchievementsCodingPage() {
   }, []);
 
   const records = React.useMemo(
-    () => getStudentPlatformRecords(storeState, studentRollNo),
-    [storeState, studentRollNo]
+    () =>
+      isLiveMode || !storeState
+        ? (["LeetCode", "HackerRank", "GitHub"] as const).map((platform) => ({
+            studentRollNo,
+            platform,
+            profileUrl: null,
+            username: null,
+            syncStatus: "Not Connected" as const,
+            lastAttemptedSyncAt: null,
+            lastSuccessfulSyncAt: null,
+            nextScheduledSyncAt: null,
+            lastError: null,
+            snapshotSource: "none" as const,
+            leetcode: null,
+            hackerrank: null,
+            github: null,
+          }))
+        : getStudentPlatformRecords(storeState, studentRollNo),
+    [isLiveMode, storeState, studentRollNo]
   );
   const lcRec = records.find((r) => r.platform === "LeetCode")!;
   const hrRec = records.find((r) => r.platform === "HackerRank")!;
@@ -227,10 +246,10 @@ export function AchievementsCodingPage() {
 
   const studentClaims = React.useMemo(
     () =>
-      storeState.claims.filter(
+      (storeState?.claims ?? []).filter(
         (c) => c.studentRollNo.trim().toUpperCase() === studentRollNo.trim().toUpperCase()
       ),
-    [storeState.claims, studentRollNo]
+    [storeState, studentRollNo]
   );
 
   const handleConnect = async (
@@ -1289,13 +1308,13 @@ export function AchievementsCodingPage() {
         </section>
 
         {/* Latest Scheduled & Manual Sync Audit Summary */}
-        {storeState.syncLogs.length > 0 && (
+        {(storeState?.syncLogs.length ?? 0) > 0 && (
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm">Recent Synchronization Log</CardTitle>
             </CardHeader>
             <CardContent className="space-y-1.5 text-xs">
-              {storeState.syncLogs.slice(0, 5).map((log) => (
+              {(storeState?.syncLogs ?? []).slice(0, 5).map((log) => (
                 <div
                   key={log.id}
                   className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-1.5 last:border-b-0 last:pb-0"

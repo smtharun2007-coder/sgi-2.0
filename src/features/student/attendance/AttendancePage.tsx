@@ -89,6 +89,7 @@ import {
 import { KpiCard } from "@/features/student/dashboard/components/KpiCard";
 import {
   attendanceStore,
+  createEmptyAttendanceState,
   loadAttendanceState,
   subscribeAttendanceStore,
 } from "@/services/attendanceStore";
@@ -140,17 +141,25 @@ export function AttendancePage() {
   const [liveProofFile, setLiveProofFile] = React.useState<File | null>(null);
   const [liveSubmittingOd, setLiveSubmittingOd] = React.useState(false);
 
-  const [attState, setAttState] = React.useState(() => loadAttendanceState());
+  const [attState, setAttState] = React.useState(() =>
+    isLiveSupabase ? createEmptyAttendanceState() : loadAttendanceState()
+  );
 
   React.useEffect(() => {
     if (isLiveSupabase) return;
+    setAttState(loadAttendanceState());
     return subscribeAttendanceStore(() => setAttState(loadAttendanceState()));
   }, [isLiveSupabase]);
 
   const studentRoll =
-    session?.role === "student" ? session.identifier : MOCK_PROFILE.rollNo;
+    session?.role === "student" ? session.identifier : isLiveSupabase ? "" : MOCK_PROFILE.rollNo;
   const studentObj =
-    attState.students.find((s) => s.rollNo === studentRoll) ?? attState.students[0];
+    attState.students.find((s) => s.rollNo === studentRoll) ??
+    attState.students[0] ?? {
+      rollNo: studentRoll,
+      name: session?.name ?? "Student",
+      batchCode: "",
+    };
   const studentBatch = studentObj.batchCode;
 
   const [tab, setTab] = React.useState("overview");

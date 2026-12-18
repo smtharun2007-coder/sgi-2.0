@@ -99,6 +99,7 @@ import {
 import { KpiCard } from "@/features/student/dashboard/components/KpiCard";
 import {
   attendanceStore,
+  createEmptyAttendanceState,
   loadAttendanceState,
   subscribeAttendanceStore,
 } from "@/services/attendanceStore";
@@ -228,17 +229,20 @@ export function MentorAttendancePage() {
   const [liveDateEndTime, setLiveDateEndTime] = React.useState("17:05");
   const [liveDateReason, setLiveDateReason] = React.useState("");
 
-  const [attState, setAttState] = React.useState(() => loadAttendanceState());
+  const [attState, setAttState] = React.useState(() =>
+    isLiveSupabase ? createEmptyAttendanceState() : loadAttendanceState()
+  );
 
   React.useEffect(() => {
     if (isLiveSupabase) return;
+    setAttState(loadAttendanceState());
     return subscribeAttendanceStore(() => setAttState(loadAttendanceState()));
   }, [isLiveSupabase]);
 
   const mentorId =
-    session?.role === "mentor" ? session.identifier : MOCK_MENTOR_PROFILE.mentorId;
+    session?.role === "mentor" ? session.identifier : isLiveSupabase ? "" : MOCK_MENTOR_PROFILE.mentorId;
   const mentorName =
-    session?.role === "mentor" ? session.name : MOCK_MENTOR_PROFILE.name;
+    session?.role === "mentor" ? session.name : isLiveSupabase ? "" : MOCK_MENTOR_PROFILE.name;
 
   // Strictly retrieve ONLY batches assigned to the authenticated Mentor
   const authorizedBatches = React.useMemo(

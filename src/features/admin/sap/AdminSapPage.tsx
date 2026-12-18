@@ -49,6 +49,7 @@ import {
   ReadOnlyPreviewBanner,
 } from "@/features/shared/PreviewReadOnlyGuard";
 import {
+  DEFAULT_SAP_SCORING_RULES,
   SAP_CATEGORIES,
   computeStudentSapSemesterSummary,
 } from "@/domain/sapRules";
@@ -98,11 +99,17 @@ export function AdminSapPage() {
   const liveSapBundle = liveData?.sapBundle ?? null;
   const liveAdminConfig = liveData?.adminConfig ?? null;
 
-  const [sapState, setSapState] = React.useState(() => loadSapState());
+  const [sapState, setSapState] = React.useState<ReturnType<typeof loadSapState> | null>(() =>
+    isLiveSupabase ? null : loadSapState()
+  );
   React.useEffect(() => {
     if (isLiveSupabase) return;
+    setSapState(loadSapState());
     return subscribeSapStore(() => setSapState(loadSapState()));
   }, [isLiveSupabase]);
+  const effectiveScoringRules = isLiveSupabase
+    ? [...DEFAULT_SAP_SCORING_RULES]
+    : sapState?.scoringRules ?? [...DEFAULT_SAP_SCORING_RULES];
 
   const effectiveSemesters = React.useMemo<SapSemesterConfig[]>(() => {
     if (isLiveSupabase) {
@@ -120,15 +127,15 @@ export function AdminSapPage() {
         department: s.department,
       })) as Array<SapSemesterConfig & { batchNo?: string; department?: string }>;
     }
-    return sapState.semesters;
-  }, [isLiveSupabase, liveAdminConfig?.semesters, sapState.semesters]);
+    return sapState?.semesters ?? [];
+  }, [isLiveSupabase, liveAdminConfig?.semesters, sapState]);
 
   const effectiveSubmissions = isLiveSupabase
     ? liveSapBundle?.submissions ?? []
-    : sapState.submissions;
+    : sapState?.submissions ?? [];
 
   const [selectedSemId, setSelectedSemId] = React.useState(
-    sapState.semesters[0]?.id ?? "2026-2027-SEM5"
+    () => (isLiveSupabase ? "" : sapState?.semesters[0]?.id ?? "")
   );
   React.useEffect(() => {
     if (
@@ -246,7 +253,7 @@ export function AdminSapPage() {
         academicYears: s.academicYears,
       });
     }
-    for (const sub of sapState.submissions) {
+    for (const sub of sapState?.submissions ?? []) {
       if (!map.has(sub.studentRoll)) {
         map.set(sub.studentRoll, {
           rollNo: sub.studentRoll,
@@ -260,7 +267,7 @@ export function AdminSapPage() {
       }
     }
     return Array.from(map.values());
-  }, [isLiveSupabase, liveSapBundle?.students, sapState.submissions]);
+  }, [isLiveSupabase, liveSapBundle?.students, sapState]);
 
   const studentSummaryRows = React.useMemo(() => {
     if (!activeSemester) return [];
@@ -591,7 +598,7 @@ export function AdminSapPage() {
             </TabsTrigger>
             <TabsTrigger value="rules">Scoring Rules Config (Cat 1–8)</TabsTrigger>
             {!isLiveSupabase && (
-              <TabsTrigger value="audit">Audit History ({sapState.auditLogs.length})</TabsTrigger>
+              <TabsTrigger value="audit">Audit History ({sapState?.auditLogs.length ?? 0})</TabsTrigger>
             )}
           </TabsList>
 
@@ -1087,11 +1094,11 @@ export function AdminSapPage() {
                       <TableHead>Group</TableHead>
                       <TableHead>Criterion / Level</TableHead>
                       <TableHead className="text-center">Points</TableHead>
-                      <TableHead className="text-right">Action</TableHead>
+                      {!isLiveSupabase && <TableHead className="text-right">Action</TableHead>}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {sapState.scoringRules.map((rule) => (
+                    {effectiveScoringRules.map((rule) => (
                       <TableRow key={rule.id}>
                         <TableCell className="text-center font-mono text-xs font-semibold">
                           {rule.categoryNumber}
@@ -1101,26 +1108,28 @@ export function AdminSapPage() {
                         <TableCell className="text-center font-mono text-xs font-bold text-primary">
                           {rule.points}
                         </TableCell>
-                        <TableCell className="text-right">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={!canMutate}
-                            onClick={() => {
-                              setRuleTarget({
-                                id: rule.id,
-                                label: `${rule.groupLabel} — ${rule.optionLabel}`,
-                                points: rule.points,
-                              });
-                              setRulePtsInput(String(rule.points));
-                              setRuleAuditReason("");
-                            }}
-                            className="h-7 text-[11px]"
-                          >
-                            Edit Points
-                          </Button>
-                        </TableCell>
+                        {!isLiveSupabase && (
+                          <TableCell className="text-right">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={!canMutate}
+                              onClick={() => {
+                                setRuleTarget({
+                                  id: rule.id,
+                                  label: `${rule.groupLabel} — ${rule.optionLabel}`,
+                                  points: rule.points,
+                                });
+                                setRulePtsInput(String(rule.points));
+                                setRuleAuditReason("");
+                              }}
+                              className="h-7 text-[11px]"
+                            >
+                              Edit Points
+                            </Button>
+                          </TableCell>
+                        )}
                       </TableRow>
                     ))}
                   </TableBody>
@@ -1134,7 +1143,7 @@ export function AdminSapPage() {
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle className="text-base">
-                  Immutable SAP Audit Log ({sapState.auditLogs.length})
+                  Immutable SAP Audit Log ({sapState?.auditLogs.length ?? 0})
                 </CardTitle>
               </CardHeader>
               <CardContent className="px-0 pb-2">
@@ -1149,7 +1158,7 @@ export function AdminSapPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {sapState.auditLogs.map((log) => (
+                    {(sapState?.auditLogs ?? []).map((log) => (
                       <TableRow key={log.id}>
                         <TableCell className="whitespace-nowrap font-mono text-[11px]">
                           {log.timestamp.slice(0, 16).replace("T", " ")}
@@ -1355,13 +1364,13 @@ export function AdminSapPage() {
                   academicYears: printTarget.student.academicYears,
                   mentorName: printTarget.student.mentorName,
                   photoUrl:
-                    printTarget.student.rollNo === "22CSE048"
+                    !isLiveSupabase && printTarget.student.rollNo === "22CSE048"
                       ? getResolvedStudentProfile().photoUrl
                       : null,
                 }}
                 summary={printTarget.summary}
                 submissions={effectiveSubmissions}
-                scoringRules={sapState.scoringRules}
+                scoringRules={effectiveScoringRules}
               />
             </div>
           )}

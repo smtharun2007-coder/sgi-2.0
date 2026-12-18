@@ -77,10 +77,50 @@ import {
   leapGovernanceService,
   loadLeapSnapshot,
   subscribeLeapStore,
+  type LeapGovernanceSnapshot,
 } from "@/services/leapGovernanceStore";
 import { MOCK_PROFILE } from "@/services/mockStudentDatabase";
 import { studentPortalService } from "@/services/studentPortalService";
-import type { LeapApplicationFieldsSnapshot, LeapEditableField } from "@/types/sgi";
+import type {
+  LeapApplicationFieldsSnapshot,
+  LeapEditableField,
+  LeapStudentApplicationRecord,
+} from "@/types/sgi";
+
+const EMPTY_LIVE_LEAP_SNAPSHOT: LeapGovernanceSnapshot = {
+  serverOffsetMs: 0,
+  windows: [],
+  applications: [],
+  activities: [],
+};
+
+function buildEmptyLiveApplicationRecord(
+  studentRoll: string,
+  studentName: string,
+  batchNo: string
+): LeapStudentApplicationRecord {
+  return {
+    id: "",
+    studentRoll,
+    studentName,
+    batchNo,
+    windowId: "",
+    enrollmentDecision: "NOT_SUBMITTED",
+    lifecycleState: "DRAFT",
+    isLocked: false,
+    editableFieldsUnlocked: [],
+    fields: {
+      willing: "YES",
+      mentorId: "",
+      mentorName: "",
+      leetcodeUrl: "",
+      hackerrankUrl: "",
+    },
+    declarationAccepted: false,
+    modificationRequests: [],
+    history: [],
+  };
+}
 
 interface StudentLeapAnnouncement {
   id: string;
@@ -143,8 +183,12 @@ export function LeapPlacementPage() {
   const studentName =
     session?.role === "student" ? session.name : isLiveMode ? "" : MOCK_PROFILE.name;
 
-  const [govSnap, setGovSnap] = React.useState(() => loadLeapSnapshot());
-  const [nowMs, setNowMs] = React.useState(() => getAuthoritativeNowMs());
+  const [govSnap, setGovSnap] = React.useState<LeapGovernanceSnapshot>(() =>
+    isLiveStudent || isLiveMode ? EMPTY_LIVE_LEAP_SNAPSHOT : loadLeapSnapshot()
+  );
+  const [nowMs, setNowMs] = React.useState(() =>
+    isLiveStudent || isLiveMode ? Date.now() : getAuthoritativeNowMs()
+  );
   const [liveSubmitting, setLiveSubmitting] = React.useState(false);
 
   React.useEffect(() => {
@@ -167,11 +211,17 @@ export function LeapPlacementPage() {
     () =>
       isLiveStudent && liveLeapBundle?.application
         ? liveLeapBundle.application
-        : getStudentApplicationOrDraft(
-            studentRoll || "PREVIEW",
-            studentName || "Student",
-            isLiveMode ? liveLeapBundle?.batchNo ?? "" : MOCK_PROFILE.batchNo
-          ),
+        : isLiveStudent || isLiveMode
+          ? buildEmptyLiveApplicationRecord(
+              studentRoll,
+              studentName,
+              liveLeapBundle?.batchNo ?? ""
+            )
+          : getStudentApplicationOrDraft(
+              studentRoll || "PREVIEW",
+              studentName || "Student",
+              MOCK_PROFILE.batchNo
+            ),
     [govSnap, isLiveMode, isLiveStudent, liveLeapBundle, studentRoll, studentName]
   );
 
@@ -434,9 +484,7 @@ export function LeapPlacementPage() {
 
           {!liveModulesAvailable && (
             <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
-              LEAP Events, Training Programmes, Session Attendance, and Mock Tests will appear here after Migration{" "}
-              <code className="font-mono font-semibold">202612060022_leap_events_sessions_attendance_and_tests.sql</code>{" "}
-              is applied in Supabase. Enrollment and Governance remain active.
+              LEAP Events, Training Programmes, Session Attendance, and Mock Tests are not yet enabled for this cohort. Enrollment and Governance remain active.
             </div>
           )}
 
@@ -672,8 +720,8 @@ export function LeapPlacementPage() {
               {!liveModulesAvailable ? (
                 <EmptyState
                   icon={BookMarked}
-                  title="LEAP Programmes, Sessions & Mock Tests awaiting Migration 0022"
-                  description="Once Migration 202612060022_leap_events_sessions_attendance_and_tests.sql is applied, training tracks, LEAP session attendance, and mock assessments will load live here."
+                  title="LEAP Programmes, Sessions & Mock Tests Unavailable"
+                  description="Cohort training tracks, LEAP session attendance, and mock assessments are not configured yet."
                 />
               ) : (
                 <>

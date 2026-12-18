@@ -85,6 +85,7 @@ import {
 import { KpiCard } from "@/features/student/dashboard/components/KpiCard";
 import {
   attendanceStore,
+  createEmptyAttendanceState,
   loadAttendanceState,
   subscribeAttendanceStore,
 } from "@/services/attendanceStore";
@@ -119,9 +120,12 @@ export function AdminAttendancePage() {
   const [liveOdRemarks, setLiveOdRemarks] = React.useState<Record<string, string>>({});
   const [liveBusy, setLiveBusy] = React.useState(false);
 
-  const [attState, setAttState] = React.useState(() => loadAttendanceState());
+  const [attState, setAttState] = React.useState(() =>
+    isLiveSupabase ? createEmptyAttendanceState() : loadAttendanceState()
+  );
   React.useEffect(() => {
     if (isLiveSupabase) return;
+    setAttState(loadAttendanceState());
     return subscribeAttendanceStore(() => setAttState(loadAttendanceState()));
   }, [isLiveSupabase]);
 
@@ -137,8 +141,8 @@ export function AdminAttendancePage() {
   const [auditPage, setAuditPage] = React.useState(1);
 
   // Batch Semester Lifecycle state (preserved + upgraded)
-  const [semRows, setSemRows] = React.useState<BatchSemesterLifecycleRow[]>(
-    MOCK_BATCH_SEMESTER_LIFECYCLE
+  const [semRows, setSemRows] = React.useState<BatchSemesterLifecycleRow[]>(() =>
+    isLiveSupabase ? [] : MOCK_BATCH_SEMESTER_LIFECYCLE
   );
   const [semReopenTarget, setSemReopenTarget] =
     React.useState<BatchSemesterLifecycleRow | null>(null);

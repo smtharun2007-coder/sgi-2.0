@@ -103,7 +103,7 @@ export function SgiGrowthPage() {
       subtitle={
         isLiveSupabase
           ? "Verified Cross-Semester SGI Trajectory & Grade Scale Reference"
-          : "Historical SGI Trajectory & Grade Scale Reference · Development Preview"
+          : "Historical SGI Trajectory & Grade Scale Reference"
       }
       breadcrumbs={[{ label: "Student Portal", to: "/dashboard" }, { label: "SGI Growth" }]}
     >

@@ -705,7 +705,7 @@ export function MyProfilePage() {
                   </div>
                 </div>
                 <Button type="submit" variant="outline" size="sm" className="text-xs">
-                  Update Password (Mock)
+                  Update Password
                 </Button>
               </form>
             </CardContent>

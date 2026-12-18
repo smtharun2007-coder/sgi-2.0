@@ -53,8 +53,12 @@ export function StudentDashboardPage() {
   const { session } = useMockAuth();
   const isLiveSupabase = session?.authMode === "supabase";
   const [mentorModalOpen, setMentorModalOpen] = React.useState(false);
-  const [codingState, setCodingState] = React.useState(() => loadCodingProfilesState());
-  const [sapState, setSapState] = React.useState(() => loadSapState());
+  const [codingState, setCodingState] = React.useState<ReturnType<typeof loadCodingProfilesState> | null>(
+    () => (isLiveSupabase ? null : loadCodingProfilesState())
+  );
+  const [sapState, setSapState] = React.useState<ReturnType<typeof loadSapState> | null>(
+    () => (isLiveSupabase ? null : loadSapState())
+  );
   React.useEffect(() => {
     if (isLiveSupabase) return;
     setCodingState(loadCodingProfilesState());
@@ -173,9 +177,10 @@ export function StudentDashboardPage() {
 
   const liveStudentRollNo =
     session?.role === "student" ? session.identifier : profile?.rollNo ?? "";
-  const liveCodingRecs = isLiveSupabase
-    ? []
-    : getStudentPlatformRecords(codingState, liveStudentRollNo);
+  const liveCodingRecs =
+    isLiveSupabase || !codingState
+      ? []
+      : getStudentPlatformRecords(codingState, liveStudentRollNo);
   const liveConnectedCount = isLiveSupabase
     ? liveExtras?.codingConnectedCount ?? 0
     : liveCodingRecs.filter((r) => Boolean(r.profileUrl)).length;
@@ -218,18 +223,19 @@ export function StudentDashboardPage() {
       : "Not Connected";
 
   const activeSapSemester =
-    sapState.semesters.find((s) => s.semesterNumber === (profile?.currentSemester ?? 0)) ??
-    sapState.semesters[0];
-  const sapSummary = isLiveSupabase
-    ? null
-    : computeStudentSapSemesterSummary({
-        studentRoll: liveStudentRollNo,
-        academicYear: activeSapSemester?.academicYear ?? profile?.currentAcademicYear ?? "",
-        semesterNumber: activeSapSemester?.semesterNumber ?? profile?.currentSemester ?? 0,
-        semesterStatus: activeSapSemester?.status ?? "OPEN",
-        degreeProgram: "BE/BTech",
-        submissions: sapState.submissions,
-      });
+    sapState?.semesters.find((s) => s.semesterNumber === (profile?.currentSemester ?? 0)) ??
+    sapState?.semesters[0];
+  const sapSummary =
+    isLiveSupabase || !sapState
+      ? null
+      : computeStudentSapSemesterSummary({
+          studentRoll: liveStudentRollNo,
+          academicYear: activeSapSemester?.academicYear ?? profile?.currentAcademicYear ?? "",
+          semesterNumber: activeSapSemester?.semesterNumber ?? profile?.currentSemester ?? 0,
+          semesterStatus: activeSapSemester?.status ?? "OPEN",
+          degreeProgram: "BE/BTech",
+          submissions: sapState.submissions,
+        });
 
   const latestSem = semesterTrends[semesterTrends.length - 1];
   const totalCredits = isLiveSupabase

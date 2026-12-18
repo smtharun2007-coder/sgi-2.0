@@ -716,6 +716,32 @@ export function subscribeAttendanceStore(cb: () => void): () => void {
   };
 }
 
+export function createEmptyAttendanceState(): AttendanceStoreState {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  return {
+    referenceDateIso: todayIso,
+    academicYears: [],
+    semesters: [],
+    batches: [],
+    students: [],
+    timeSlots: [],
+    subjectCatalog: [],
+    weeklyTemplate: [],
+    calendar: {
+      sundayHoliday: true,
+      saturdayMode: "WORKING",
+      holidays: [],
+      specialWorkingDays: [],
+    },
+    alterations: [],
+    sessions: [],
+    odRequests: [],
+    corrections: [],
+    auditLogs: [],
+    notifications: [],
+  };
+}
+
 export function loadAttendanceState(): AttendanceStoreState {
   if (memoryState) return memoryState;
   if (typeof window !== "undefined") {

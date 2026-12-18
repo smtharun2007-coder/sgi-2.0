@@ -104,7 +104,9 @@ export function AdminLeapPage() {
   const adminName =
     session?.role === "admin" ? session.name : isLiveSupabase ? "" : "Academic Operations Lead";
 
-  const [govSnap, setGovSnap] = React.useState(() => loadLeapSnapshot());
+  const [govSnap, setGovSnap] = React.useState<ReturnType<typeof loadLeapSnapshot> | null>(() =>
+    isLiveSupabase ? null : loadLeapSnapshot()
+  );
   const [nowMs, setNowMs] = React.useState(() => getAuthoritativeNowMs());
 
   React.useEffect(() => {
@@ -145,14 +147,18 @@ export function AdminLeapPage() {
     window.setTimeout(() => setNotice(null), 4000);
   };
 
-  const tiers = [
-    { tier: "ELITE", count: MOCK_MENTOR_STUDENTS.filter((s) => s.leapTier === "ELITE").length },
-    { tier: "SUPER", count: MOCK_MENTOR_STUDENTS.filter((s) => s.leapTier === "SUPER").length },
-    { tier: "ADVANCE", count: MOCK_MENTOR_STUDENTS.filter((s) => s.leapTier === "ADVANCE").length },
-    { tier: "UNASSIGNED", count: MOCK_MENTOR_STUDENTS.filter((s) => s.leapTier === null).length },
-  ];
+  const tiers = isLiveSupabase
+    ? []
+    : [
+        { tier: "ELITE", count: MOCK_MENTOR_STUDENTS.filter((s) => s.leapTier === "ELITE").length },
+        { tier: "SUPER", count: MOCK_MENTOR_STUDENTS.filter((s) => s.leapTier === "SUPER").length },
+        { tier: "ADVANCE", count: MOCK_MENTOR_STUDENTS.filter((s) => s.leapTier === "ADVANCE").length },
+        { tier: "UNASSIGNED", count: MOCK_MENTOR_STUDENTS.filter((s) => s.leapTier === null).length },
+      ];
 
-  const allModRequests = govSnap.applications.flatMap((a) => a.modificationRequests);
+  const allModRequests = isLiveSupabase
+    ? []
+    : (govSnap?.applications ?? []).flatMap((a) => a.modificationRequests);
 
   const handlePublishWindow = (e: React.FormEvent) => {
     e.preventDefault();
@@ -866,11 +872,11 @@ export function AdminLeapPage() {
           <Card className="lg:col-span-7">
             <CardHeader className="pb-3">
               <CardTitle className="text-base">
-                All LEAP Registration Windows &amp; Closure History ({govSnap.windows.length})
+                All LEAP Registration Windows &amp; Closure History ({govSnap?.windows.length ?? 0})
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              {govSnap.windows.map((win) => {
+              {(govSnap?.windows ?? []).map((win) => {
                 const status = leapGovernanceService.getWindowStatus(win.id);
                 return (
                   <div
@@ -925,7 +931,7 @@ export function AdminLeapPage() {
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-base">
-              Application Lock &amp; Modification Request Oversight ({govSnap.applications.length})
+              Application Lock &amp; Modification Request Oversight ({govSnap?.applications.length ?? 0})
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -941,7 +947,7 @@ export function AdminLeapPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {govSnap.applications.map((app) => (
+                {(govSnap?.applications ?? []).map((app) => (
                   <TableRow key={app.id}>
                     <TableCell className="font-mono text-xs font-semibold text-primary">
                       {app.studentRoll}

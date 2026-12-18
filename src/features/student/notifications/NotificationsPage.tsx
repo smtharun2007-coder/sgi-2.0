@@ -131,15 +131,18 @@ export function NotificationsPage({
       setTab(requestedTab);
     }
   }, [requestedTab]);
+  const isLiveSupabase = session?.authMode === "supabase" || !isPreviewAuthEnabled();
   const [monitorTick, setMonitorTick] = React.useState(0);
-  React.useEffect(() => subscribeAttendanceMonitor(() => setMonitorTick((t) => t + 1)), []);
+  React.useEffect(() => {
+    if (isLiveSupabase) return;
+    return subscribeAttendanceMonitor(() => setMonitorTick((t) => t + 1));
+  }, [isLiveSupabase]);
 
   const [categoryFilter, setCategoryFilter] = React.useState<string>("All");
   const [readFilter, setReadFilter] = React.useState<"all" | "unread" | "read">("all");
   const [query, setQuery] = React.useState("");
   const [page, setPage] = React.useState(1);
 
-  const isLiveSupabase = session?.authMode === "supabase" || !isPreviewAuthEnabled();
   const [announcements, setAnnouncements] = React.useState<MentorAnnouncementItem[]>(() =>
     isLiveSupabase ? [] : loadAnnouncements()
   );

@@ -29,7 +29,7 @@ export function UpcomingEventsCard({ events, isLiveMode = false }: UpcomingEvent
         {events.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border bg-muted/20 px-3 py-6 text-center text-xs text-muted-foreground">
             {isLiveMode
-              ? "Live calendar feed is not yet synced on dashboard preview. Open Calendar for details."
+              ? "No upcoming events or institutional deadlines scheduled."
               : "No upcoming milestones scheduled."}
           </div>
         ) : (

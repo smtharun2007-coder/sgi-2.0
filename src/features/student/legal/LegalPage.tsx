@@ -18,10 +18,10 @@ export function LegalPage() {
             <strong>TH GROUPS</strong>. All rights reserved.
           </p>
           <p>
-            Student academic records, attendance metrics, and institutional assessments
-            displayed in this frontend preview use clearly labelled mock data. Official
-            student authorization and verification rules are enforced exclusively upon
-            backend integration.
+            Official student academic records, CAT &amp; Final CA marks, period
+            attendance logs, SAP/LEAP milestones, and SGI evaluations are verified
+            and governed by authorized Faculty Mentors and Institutional
+            Administrators through role-based access controls.
           </p>
         </CardContent>
       </Card>

@@ -37,6 +37,7 @@ import {
   submitLiveSapActivity,
 } from "@/services/liveStudentPortalService";
 import {
+  DEFAULT_SAP_SCORING_RULES,
   PACC_ACTIVITY_TYPES,
   SAP_CATEGORIES,
   calculateDurationDaysInclusive,
@@ -136,11 +137,17 @@ export function SapStudentSection() {
     [isLiveStudent, session?.userId, session?.authMode]
   );
 
-  const [sapState, setSapState] = React.useState(() => loadSapState());
+  const [sapState, setSapState] = React.useState<ReturnType<typeof loadSapState> | null>(() =>
+    isLiveMode ? null : loadSapState()
+  );
   React.useEffect(() => {
     if (isLiveMode) return;
+    setSapState(loadSapState());
     return subscribeSapStore(() => setSapState(loadSapState()));
   }, [isLiveMode]);
+  const effectiveScoringRules = isLiveMode
+    ? [...DEFAULT_SAP_SCORING_RULES]
+    : sapState?.scoringRules ?? [...DEFAULT_SAP_SCORING_RULES];
 
   const resolvedProfile = React.useMemo(
     () => (isLiveMode ? null : getResolvedStudentProfile()),
@@ -153,16 +160,16 @@ export function SapStudentSection() {
 
   const effectiveSemesters = isLiveStudent
     ? liveSapBundle?.semesters ?? []
-    : sapState.semesters;
+    : sapState?.semesters ?? [];
   const effectiveSubmissions = isLiveStudent
     ? liveSapBundle?.submissions ?? []
-    : sapState.submissions;
+    : sapState?.submissions ?? [];
   const effectiveAcademicYears = React.useMemo(
     () =>
       isLiveStudent
         ? Array.from(new Set(effectiveSemesters.map((s) => s.academicYear)))
-        : sapState.academicYears,
-    [isLiveStudent, effectiveSemesters, sapState.academicYears]
+        : sapState?.academicYears ?? [],
+    [isLiveStudent, effectiveSemesters, sapState]
   );
 
   const [subView, setSubView] = React.useState<"overview" | "submit" | "print">("overview");
@@ -257,8 +264,8 @@ export function SapStudentSection() {
   const [categoryNumber, setCategoryNumber] = React.useState<SapCategoryNumber>(1);
   const categoryRules = React.useMemo(
     () =>
-      sapState.scoringRules.filter((r) => r.categoryNumber === categoryNumber),
-    [sapState.scoringRules, categoryNumber]
+      effectiveScoringRules.filter((r) => r.categoryNumber === categoryNumber),
+    [effectiveScoringRules, categoryNumber]
   );
   const [ruleId, setRuleId] = React.useState<string>(categoryRules[0]?.id ?? "");
 
@@ -322,9 +329,9 @@ export function SapStudentSection() {
         ruleId,
         durationDays,
         isPhysicalParticipation: isPhysical,
-        scoringRules: sapState.scoringRules,
+        scoringRules: effectiveScoringRules,
       }),
-    [categoryNumber, ruleId, durationDays, isPhysical, sapState.scoringRules]
+    [categoryNumber, ruleId, durationDays, isPhysical, effectiveScoringRules]
   );
 
   React.useEffect(() => {
@@ -1246,7 +1253,7 @@ export function SapStudentSection() {
           }}
           summary={summary}
           submissions={effectiveSubmissions}
-          scoringRules={sapState.scoringRules}
+          scoringRules={effectiveScoringRules}
         />
       )}
 

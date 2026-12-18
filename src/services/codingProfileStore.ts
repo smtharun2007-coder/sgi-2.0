@@ -37,7 +37,7 @@ export class DuplicateCodingProfileError extends Error {
 
 let memoryState: CodingProfilesStoreState | null = null;
 
-function createEmptyState(): CodingProfilesStoreState {
+export function createEmptyCodingProfilesState(): CodingProfilesStoreState {
   const nextRun = new Date(Date.now() + AUTO_SYNC_INTERVAL_MS).toISOString();
   return {
     records: [],
@@ -46,6 +46,10 @@ function createEmptyState(): CodingProfilesStoreState {
     lastScheduledRunAt: null,
     nextScheduledRunAt: nextRun,
   };
+}
+
+function createEmptyState(): CodingProfilesStoreState {
+  return createEmptyCodingProfilesState();
 }
 
 function notify(): void {

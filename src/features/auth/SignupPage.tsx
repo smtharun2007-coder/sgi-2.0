@@ -24,7 +24,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ReadOnlyPreviewBanner } from "@/features/shared/PreviewReadOnlyGuard";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import {
   checkLiveStudentRegistrationStatus,
@@ -236,10 +235,15 @@ export function SignupPage({ defaultRole = "student" }: { defaultRole?: "student
         <Card className="w-full max-w-[600px] overflow-hidden rounded-2xl border border-border/80 bg-card text-card-foreground shadow-2xl">
           {!liveSupabaseAvailable && (
             <div className="p-4 pb-0">
-              <ReadOnlyPreviewBanner
-                moduleName="Registration Service Unavailable"
-                description="Supabase configuration is not detected. Configure VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY to enable student registration."
-              />
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+              >
+                <div className="font-semibold">Registration Service Temporarily Unavailable</div>
+                <p className="mt-0.5 text-[11px] opacity-90">
+                  Institutional self-registration is currently offline. Please contact your SGI Administrator or try again later.
+                </p>
+              </div>
             </div>
           )}
           <div className="h-1 w-full bg-primary" />

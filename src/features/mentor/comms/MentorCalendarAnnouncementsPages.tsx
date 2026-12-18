@@ -233,12 +233,21 @@ export function MentorCalendarPage() {
     <AppShell
       portal="mentor"
       title="Mentor Calendar Manager"
-      subtitle="Exact Legacy Multi-Date Chip Selection, Custom Event Types & Monthly Grid · Mock Preview"
+      subtitle={
+        isLiveSupabase
+          ? "Published Institutional Announcements & LEAP Deadlines Calendar"
+          : "Monthly Calendar Grid & Custom Event Types"
+      }
       breadcrumbs={[{ label: "Mentor Portal", to: "/mentor/dashboard" }, { label: "Calendar" }]}
     >
       <div className="space-y-6">
-        {!canMutate && (
+        {!isLiveSupabase && !canMutate && (
           <ReadOnlyPreviewBanner moduleName="Mentor Calendar Preview" />
+        )}
+        {isLiveSupabase && (
+          <div className="rounded-xl border border-border bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
+            Calendar entries are synced automatically from published Announcements and active LEAP registration deadlines. Use <strong className="text-foreground">Mentor Announcements</strong> or <strong className="text-foreground">LEAP Management</strong> to publish dated events.
+          </div>
         )}
         {notice && (
           <div
@@ -249,7 +258,8 @@ export function MentorCalendarPage() {
           </div>
         )}
 
-        {/* Top Add Calendar Event Form Card (mentor_calendar.php lines 126-176) */}
+        {/* Top Add Calendar Event Form Card (local non-live preview only) */}
+        {!isLiveSupabase && (
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2 text-base">
@@ -386,6 +396,7 @@ export function MentorCalendarPage() {
             </form>
           </CardContent>
         </Card>
+        )}
 
         {/* Full Monthly Calendar Grid with Inline Event Chips & Delete (mentor_calendar.php lines 178-235) */}
         <Card>
@@ -465,18 +476,20 @@ export function MentorCalendarPage() {
                               title={ev.desc ? `${ev.title}: ${ev.desc}` : ev.title}
                             >
                               <span className="truncate">{ev.title}</span>
-                              <button
-                                type="button"
-                                disabled={!canMutate}
-                                onClick={() => {
-                                  if (!canMutate) return;
-                                  setConfirmDeleteId(ev.id);
-                                }}
-                                className="shrink-0 font-bold leading-none text-white/90 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-                                aria-label={`Delete ${ev.title}`}
-                              >
-                                ×
-                              </button>
+                              {!isLiveSupabase && (
+                                <button
+                                  type="button"
+                                  disabled={!canMutate}
+                                  onClick={() => {
+                                    if (!canMutate) return;
+                                    setConfirmDeleteId(ev.id);
+                                  }}
+                                  className="shrink-0 font-bold leading-none text-white/90 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                                  aria-label={`Delete ${ev.title}`}
+                                >
+                                  ×
+                                </button>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -518,19 +531,21 @@ export function MentorCalendarPage() {
                             <p className="text-[11px] text-muted-foreground">{ev.desc}</p>
                           )}
                         </div>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={!canMutate}
-                          className="h-7 shrink-0 px-2 text-[11px] text-destructive hover:bg-destructive/10"
-                          onClick={() => {
-                            if (!canMutate) return;
-                            setConfirmDeleteId(ev.id);
-                          }}
-                        >
-                          Remove
-                        </Button>
+                        {!isLiveSupabase && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={!canMutate}
+                            className="h-7 shrink-0 px-2 text-[11px] text-destructive hover:bg-destructive/10"
+                            onClick={() => {
+                              if (!canMutate) return;
+                              setConfirmDeleteId(ev.id);
+                            }}
+                          >
+                            Remove
+                          </Button>
+                        )}
                       </div>
                     ))}
                 </div>
