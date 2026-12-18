@@ -49,6 +49,8 @@ describe("12-hour date & time formatting and announcement published timestamps",
     expect(htmlWithPublishAt).toContain("Published:");
     expect(htmlWithPublishAt).toMatch(/0?4:30\s*PM/);
     expect(htmlWithPublishAt).not.toContain("16:30");
+    // Avoid showing duplicate createdAtLabel alongside Published timestamp
+    expect(htmlWithPublishAt).not.toMatch(/0?9:15\s*AM/);
 
     const htmlImmediatePublish = renderToStaticMarkup(
       React.createElement(AnnouncementCard, {
@@ -62,6 +64,7 @@ describe("12-hour date & time formatting and announcement published timestamps",
           recipientScope: "All Assigned Students",
           attachmentsCount: 0,
           createdAtLabel: formatDateTime12h("2026-12-16T20:05:00"),
+          publishAt: "2026-12-16T20:05:00",
           status: "PUBLISHED",
           priority: "Normal",
           authorName: "Faculty Mentor",
@@ -71,7 +74,31 @@ describe("12-hour date & time formatting and announcement published timestamps",
     );
 
     expect(htmlImmediatePublish).toContain("Published:");
-    expect(htmlImmediatePublish).toMatch(/0?8:05\s*PM/);
+    const eveningMatches = htmlImmediatePublish.match(/16\s+Dec\s+2026,\s*0?8:05\s*PM/gi) ?? [];
+    expect(eveningMatches).toHaveLength(1);
     expect(htmlImmediatePublish).not.toContain("20:05");
+
+    const htmlNoPublishAt = renderToStaticMarkup(
+      React.createElement(AnnouncementCard, {
+        showStatus: true,
+        announcement: {
+          id: "ann-3",
+          title: "Workshop Update",
+          body: "<p>Hall updated.</p>",
+          type: "General Notice",
+          color: "#3B82F6",
+          recipientScope: "Students",
+          attachmentsCount: 0,
+          createdAtLabel: formatDateTime12h("2026-12-16T20:05:00"),
+          status: "PUBLISHED",
+          priority: "Normal",
+          authorName: "Faculty Mentor",
+          authorRole: "mentor",
+        },
+      })
+    );
+    const noPublishAtMatches = htmlNoPublishAt.match(/16\s+Dec\s+2026,\s*0?8:05\s*PM/gi) ?? [];
+    expect(htmlNoPublishAt).toContain("Published:");
+    expect(noPublishAtMatches).toHaveLength(1);
   });
 });

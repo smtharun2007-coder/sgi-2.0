@@ -148,20 +148,18 @@ export function AnnouncementCard({
                 {announcement.authorRole === "admin" ? " (Admin)" : " (Mentor)"}
               </span>
             )}
-            <span>{announcement.createdAtLabel}</span>
             {publishLabel ? (
               <span className="inline-flex items-center gap-1">
                 <CalendarClock className="h-3 w-3" />
                 {scheduled ? "Scheduled" : "Published"}: {publishLabel}
               </span>
+            ) : status === "PUBLISHED" && announcement.createdAtLabel ? (
+              <span className="inline-flex items-center gap-1">
+                <CalendarClock className="h-3 w-3" />
+                Published: {announcement.createdAtLabel}
+              </span>
             ) : (
-              status === "PUBLISHED" &&
-              announcement.createdAtLabel && (
-                <span className="inline-flex items-center gap-1">
-                  <CalendarClock className="h-3 w-3" />
-                  Published: {announcement.createdAtLabel}
-                </span>
-              )
+              announcement.createdAtLabel && <span>{announcement.createdAtLabel}</span>
             )}
             {expiryLabel && (
               <span className="inline-flex items-center gap-1">
