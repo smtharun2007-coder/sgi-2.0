@@ -10,6 +10,7 @@
 
 const SGI_FALLBACK_ROUTE = "/notifications";
 const SGI_DEFAULT_ICON = "/assets/branding/sgi_icon.png";
+const SGI_DEFAULT_BADGE = "/assets/branding/sgi_badge.png";
 const SGI_VALID_ROUTE_PATTERNS = [
   /^\/notifications$/,
   /^\/legal$/,
@@ -155,7 +156,7 @@ self.addEventListener("push", (event) => {
     self.registration.showNotification(payload.title, {
       body: payload.body,
       icon: SGI_DEFAULT_ICON,
-      badge: SGI_DEFAULT_ICON,
+      badge: SGI_DEFAULT_BADGE,
       tag,
       renotify: false,
       timestamp: payload.timestamp,

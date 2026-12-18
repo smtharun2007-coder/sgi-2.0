@@ -205,6 +205,7 @@ describe("Stage 4 — PWA Manifest, Service Worker, Push Subscription & Click Ro
         body: "Semester 5 registration verified.",
         tag: "sgi-notif-notif-123",
         icon: "/assets/branding/sgi_icon.png",
+        badge: "/assets/branding/sgi_badge.png",
         data: {
           targetPath: "/academics/semester/5",
           notificationId: "notif-123",
@@ -212,6 +213,14 @@ describe("Stage 4 — PWA Manifest, Service Worker, Push Subscription & Click Ro
         },
       })
     );
+
+    const badgeBytes = fs.readFileSync(path.join(ROOT_DIR, "public/assets/branding/sgi_badge.png"));
+    const iconBytes = fs.readFileSync(path.join(ROOT_DIR, "public/assets/branding/sgi_icon.png"));
+    expect(badgeBytes.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(badgeBytes.readUInt32BE(16)).toBe(96);
+    expect(badgeBytes.readUInt32BE(20)).toBe(96);
+    expect(badgeBytes[25]).toBe(6); // RGBA with alpha channel for Android notification mask
+    expect(badgeBytes.equals(iconBytes)).toBe(false);
 
     // 3. External/malicious targetPath or corrupted JSON falls back cleanly to /notifications without crashing
     const pushWaitBad: Array<Promise<unknown>> = [];
