@@ -344,12 +344,27 @@ function LeetCodeBody({
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
         <MetricBox label="Total Solved" value={total} />
         <MetricBox label="Easy Solved" value={easy} tone="emerald" />
         <MetricBox label="Medium Solved" value={medium} tone="amber" />
         <MetricBox label="Hard Solved" value={hard} tone="rose" />
-        <MetricBox label="Active Streak" value={lc?.activeStreakDays !== null && lc?.activeStreakDays !== undefined ? `${lc.activeStreakDays} days` : null} />
+        <MetricBox
+          label="Current Streak"
+          value={
+            lc?.activeStreakDays !== null && lc?.activeStreakDays !== undefined
+              ? `${lc.activeStreakDays} days`
+              : null
+          }
+        />
+        <MetricBox
+          label="Max Streak"
+          value={
+            lc?.maxStreakDays !== null && lc?.maxStreakDays !== undefined
+              ? `${lc.maxStreakDays} days`
+              : null
+          }
+        />
         <MetricBox label="Contest Rating" value={lc?.contestRating} />
       </div>
 

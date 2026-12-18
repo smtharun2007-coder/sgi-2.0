@@ -1,4 +1,5 @@
 import { getSupabaseClient } from "@/lib/supabase";
+import { extractEdgeInvokeErrorMessage } from "@/lib/edgeError";
 import {
   buildLiveWorkingCalendarConfig,
   getBoundedDateQueryPlan,
@@ -1291,7 +1292,13 @@ export async function triggerLiveAdminCodingSync(params: {
       ...(params.platform ? { platform: params.platform } : {}),
     },
   });
-  if (error) throw new Error(error.message);
+  if (error) {
+    const msg = await extractEdgeInvokeErrorMessage(
+      error,
+      "Unable to refresh coding profile via sync-coding-profiles."
+    );
+    throw new Error(msg);
+  }
   if (data && typeof data === "object" && "error" in data && (data as { error?: string }).error) {
     throw new Error(String((data as { error: string }).error));
   }

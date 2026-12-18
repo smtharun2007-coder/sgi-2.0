@@ -170,6 +170,80 @@ export function buildLeetCodeReminderDedupeKey(
   return `leetcode-streak:${studentId}:${localDate}:${slot}`;
 }
 
+/**
+ * Computes LeetCode's true *current active streak* strictly from `userCalendar.submissionCalendar`
+ * (UTC midnight epoch-second map) merged with recent Accepted submission timestamps.
+ * Unlike `userCalendar.streak` (which reports the user's historical/annual MAX streak),
+ * this returns `0` when neither today nor yesterday (UTC) has activity, or `null` when
+ * `submissionCalendar` is absent/unparseable.
+ */
+export function computeLeetCodeCurrentStreak(params: {
+  submissionCalendar: unknown;
+  recentAcSubmissions?: LeetCodeSubmissionNode[];
+  nowMs?: number;
+}): number | null {
+  let calendarObj: Record<string, unknown> | null = null;
+  if (typeof params.submissionCalendar === "string") {
+    const trimmed = params.submissionCalendar.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        calendarObj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  } else if (
+    params.submissionCalendar &&
+    typeof params.submissionCalendar === "object" &&
+    !Array.isArray(params.submissionCalendar)
+  ) {
+    calendarObj = params.submissionCalendar as Record<string, unknown>;
+  }
+
+  if (!calendarObj) {
+    return null;
+  }
+
+  const activeUtcDays = new Set<number>();
+  for (const [rawEpochSec, rawCount] of Object.entries(calendarObj)) {
+    const sec = Number(rawEpochSec);
+    const count = Number(rawCount);
+    if (Number.isFinite(sec) && sec > 0 && Number.isFinite(count) && count > 0) {
+      activeUtcDays.add(Math.floor(sec / 86400));
+    }
+  }
+
+  for (const node of params.recentAcSubmissions ?? []) {
+    if (!node || typeof node !== "object") continue;
+    if (!isAcceptedLeetCodeSubmission(node, true)) continue;
+    const tsMs = parseLeetCodeTimestampMs(node.timestamp);
+    if (tsMs !== null) {
+      activeUtcDays.add(Math.floor(tsMs / 86_400_000));
+    }
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const todayUtcDay = Math.floor(nowMs / 86_400_000);
+  let anchorDay: number | null = null;
+  if (activeUtcDays.has(todayUtcDay)) {
+    anchorDay = todayUtcDay;
+  } else if (activeUtcDays.has(todayUtcDay - 1)) {
+    anchorDay = todayUtcDay - 1;
+  }
+
+  if (anchorDay === null) {
+    return 0;
+  }
+
+  let streak = 0;
+  while (activeUtcDays.has(anchorDay - streak)) {
+    streak += 1;
+  }
+  return streak;
+}
+
 export function inferReminderSlotFromTimeZone(
   dateOrMs: Date | number,
   timeZone: string = DEFAULT_LEETCODE_TIMEZONE

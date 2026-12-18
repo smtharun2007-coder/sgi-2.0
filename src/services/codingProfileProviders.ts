@@ -345,6 +345,8 @@ function mapEdgeResponseToProviderResult(
                   contestRating: typeof snap.contestRating === "number" ? snap.contestRating : null,
                   activeStreakDays:
                     typeof snap.activeStreakDays === "number" ? snap.activeStreakDays : null,
+                  maxStreakDays:
+                    typeof snap.maxStreakDays === "number" ? snap.maxStreakDays : null,
                   recentHighlights: Array.isArray(snap.recentHighlights)
                     ? (snap.recentHighlights as LeetCodeProfileSnapshot["recentHighlights"])
                     : [],

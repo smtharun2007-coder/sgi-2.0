@@ -60,6 +60,7 @@ export interface LeetCodeProfileSnapshot {
   hardSolved: number | null;
   contestRating: number | null;
   activeStreakDays: number | null;
+  maxStreakDays?: number | null;
   recentHighlights: LeetCodeHighlight[];
   availabilityNote?: string;
 }

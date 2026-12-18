@@ -1,4 +1,5 @@
 import { getSupabaseClient } from "@/lib/supabase";
+import { extractEdgeInvokeErrorMessage } from "@/lib/edgeError";
 import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { validateAndParseCodingProfileUrl } from "@/domain/codingProfileRules";
 import { doesLeapSessionMatchProgramme } from "@/domain/leapRules";
@@ -1183,7 +1184,14 @@ export async function fetchLiveStudentCodingBundle(
   return { records, claims };
 }
 
-export async function triggerLiveCodingProfileSync(platform?: "LeetCode" | "HackerRank" | "GitHub"): Promise<void> {
+export interface LiveCodingSyncOutcome {
+  refreshedPlatforms: string[];
+  skippedCooldown: Array<{ platform: string; waitMinutes: number }>;
+}
+
+export async function triggerLiveCodingProfileSync(
+  platform?: "LeetCode" | "HackerRank" | "GitHub"
+): Promise<LiveCodingSyncOutcome> {
   const client = requireLiveClient();
   const { error, data } = await client.functions.invoke("sync-coding-profiles", {
     body: {
@@ -1192,11 +1200,28 @@ export async function triggerLiveCodingProfileSync(platform?: "LeetCode" | "Hack
     },
   });
   if (error) {
-    throw new Error(error.message || "Unable to refresh coding profile via sync-coding-profiles.");
+    const msg = await extractEdgeInvokeErrorMessage(
+      error,
+      "Unable to refresh coding profile via sync-coding-profiles."
+    );
+    throw new Error(msg);
   }
   if (data && typeof data === "object" && "error" in data && (data as { error?: string }).error) {
     throw new Error(String((data as { error: string }).error));
   }
+  const obj = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+  const refreshedPlatforms = Array.isArray(obj.refreshedPlatforms)
+    ? obj.refreshedPlatforms.map(String)
+    : platform
+      ? [platform]
+      : [];
+  const skippedCooldown = Array.isArray(obj.skippedCooldown)
+    ? (obj.skippedCooldown as Array<Record<string, unknown>>).map((s) => ({
+        platform: String(s.platform ?? ""),
+        waitMinutes: Number(s.waitMinutes ?? 0) || 1,
+      }))
+    : [];
+  return { refreshedPlatforms, skippedCooldown };
 }
 
 export async function connectLiveCodingProfile(

@@ -9,14 +9,20 @@ import {
 } from "@/domain/leetcodeStreakGuardian";
 import {
   buildLeetCodeReminderDedupeKey,
+  computeLeetCodeCurrentStreak,
   evaluateDailyLeetCodeSubmissions,
   formatDateInTimeZone,
   LEETCODE_NOTIFICATION_CATEGORY,
   LEETCODE_REMINDER_COPY,
   parseLeetCodeTimestampMs,
 } from "../../supabase/functions/_shared/leetcodeActivity";
+import { extractEdgeInvokeErrorMessage } from "@/lib/edgeError";
 import { handleScheduledLeetCodeStreakGuardian } from "../../supabase/functions/scheduled-leetcode-streak-guardian/handler";
-import { syncProfileRow } from "../../supabase/functions/sync-coding-profiles/handler";
+import {
+  fetchLeetCodePublic,
+  handleSyncCodingProfiles,
+  syncProfileRow,
+} from "../../supabase/functions/sync-coding-profiles/handler";
 import type { SupabaseAdminLike } from "../../supabase/functions/_shared/security";
 
 const ROOT = process.cwd();
@@ -175,6 +181,25 @@ function createGuardianMockAdmin(initial?: {
       },
       in: (col: string, vals: any[]) => {
         filters.push((r) => vals.includes(r[col]));
+        return q;
+      },
+      or: (expr: string) => {
+        const clauses = expr.split(",").map((s) => s.trim()).filter(Boolean);
+        filters.push((r) =>
+          clauses.some((clause) => {
+            if (clause.endsWith(".is.null")) {
+              const col = clause.slice(0, -".is.null".length);
+              return r[col] === null || r[col] === undefined;
+            }
+            const lteIdx = clause.indexOf(".lte.");
+            if (lteIdx > 0) {
+              const col = clause.slice(0, lteIdx);
+              const val = clause.slice(lteIdx + 5);
+              return r[col] != null && String(r[col]) <= val;
+            }
+            return false;
+          })
+        );
         return q;
       },
       limit: (n: number) => {
@@ -873,5 +898,175 @@ describe("LeetCode Streak Guardian — Daily Activity Detection, Scheduling, Sec
     expect(cronSql).toContain("'30 2 * * *'");
     expect(cronSql).toContain("'sgi-leetcode-streak-evening'");
     expect(cronSql).toContain("'30 13 * * *'");
+  });
+
+  it("Computes current active streak from submissionCalendar separately from historical max streak (userCalendar.streak)", async () => {
+    const nowMs = Date.parse("2026-12-18T12:00:00.000Z");
+    const daySec = (daysAgo: number) =>
+      String(Math.floor(Date.UTC(2026, 11, 18 - daysAgo, 0, 0, 0) / 1000));
+
+    // Case 1: Old 21-day max streak from a month ago, 0 submissions yesterday or today -> current streak MUST be 0, maxStreakDays = 21
+    const oldOnlyCalendar = JSON.stringify({
+      [daySec(30)]: 4,
+      [daySec(31)]: 2,
+    });
+    expect(
+      computeLeetCodeCurrentStreak({
+        submissionCalendar: oldOnlyCalendar,
+        recentAcSubmissions: [],
+        nowMs,
+      })
+    ).toBe(0);
+
+    // Case 2: 3-day active streak ending yesterday (still valid today before solving)
+    const activeYesterdayCalendar = JSON.stringify({
+      [daySec(1)]: 2,
+      [daySec(2)]: 1,
+      [daySec(3)]: 3,
+      [daySec(10)]: 5,
+    });
+    expect(
+      computeLeetCodeCurrentStreak({
+        submissionCalendar: activeYesterdayCalendar,
+        recentAcSubmissions: [],
+        nowMs,
+      })
+    ).toBe(3);
+
+    // Case 3: fetchLeetCodePublic separates maxStreakDays vs activeStreakDays (broken streak -> 0, not max 21)
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              matchedUser: {
+                username: "stu_lc",
+                submitStats: {
+                  acSubmissionNum: [{ difficulty: "All", count: 85 }],
+                },
+                userCalendar: {
+                  streak: 21,
+                  totalActiveDays: 40,
+                  submissionCalendar: oldOnlyCalendar,
+                },
+              },
+              userContestRanking: null,
+              recentAcSubmissionList: [],
+            },
+          }),
+          { status: 200 }
+        )
+      ) as unknown as typeof fetch;
+
+      const res = await fetchLeetCodePublic("stu_lc", "https://leetcode.com/u/stu_lc/", nowMs);
+      expect(res.status).toBe("Synced");
+      expect(res.leetcode?.activeStreakDays).toBe(0);
+      expect(res.leetcode?.maxStreakDays).toBe(21);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // Case 4: Missing submissionCalendar returns null activeStreakDays instead of guessing max streak
+    expect(
+      computeLeetCodeCurrentStreak({
+        submissionCalendar: undefined,
+        recentAcSubmissions: [],
+        nowMs,
+      })
+    ).toBeNull();
+  });
+
+  it("Refresh All skips individual cooldown-locked platforms when others are ready and unwraps non-2xx Edge errors", async () => {
+    const nowMs = Date.UTC(2026, 11, 18, 12, 0, 0);
+    const twoMinsAgo = new Date(nowMs - 2 * 60 * 1000).toISOString();
+    const hourAgo = new Date(nowMs - 60 * 60 * 1000).toISOString();
+
+    const mock = createGuardianMockAdmin({
+      nowMs,
+      coding_profiles: [
+        {
+          id: "cp-lc",
+          student_id: "stu-1",
+          student_roll: "22CSE048",
+          platform: "LeetCode",
+          username: "aarav_lc",
+          profile_url: "https://leetcode.com/u/aarav_lc/",
+          sync_status: "Synced",
+          last_attempted_sync_at: twoMinsAgo, // in 15m cooldown
+        },
+        {
+          id: "cp-gh",
+          student_id: "stu-1",
+          student_roll: "22CSE048",
+          platform: "GitHub",
+          username: "aarav-gh",
+          profile_url: "https://github.com/aarav-gh",
+          sync_status: "Synced",
+          last_attempted_sync_at: hourAgo, // ready
+        },
+      ],
+    });
+    // Allow auth.getUser for student JWT inside handleSyncCodingProfiles
+    mock.auth.getUser = async () => ({
+      data: { user: { id: "stu-1", email: "aarav@kongu.edu" } },
+      error: null,
+    });
+
+    const fetcher = vi.fn(async (platform: string, username: string, profileUrl: string) => ({
+      platform,
+      status: "Synced" as const,
+      github: {
+        username,
+        profileUrl,
+        publicRepoCount: 15,
+        annualContributions: null,
+        totalStars: 5,
+        topLanguages: ["TypeScript"],
+        recentActivity: [],
+        repositories: [],
+      },
+    }));
+
+    // Refresh All should succeed (200) for GitHub and cleanly report LeetCode skipped
+    const partialRes = await handleSyncCodingProfiles(
+      new Request("https://edge.local/functions/v1/sync-coding-profiles", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer stu-1-jwt",
+        },
+        body: JSON.stringify({ mode: "manual" }),
+      }),
+      { adminClient: mock, fetcher, nowMs }
+    );
+    expect(partialRes.status).toBe(200);
+    const partialJson = await partialRes.json();
+    expect(partialJson.refreshedPlatforms).toEqual(["GitHub"]);
+    expect(partialJson.skippedCooldown).toEqual([{ platform: "LeetCode", waitMinutes: 13 }]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Clicking Refresh All immediately again when ALL platforms are in cooldown returns 429 with clear message
+    const cooldownRes = await handleSyncCodingProfiles(
+      new Request("https://edge.local/functions/v1/sync-coding-profiles", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer stu-1-jwt",
+        },
+        body: JSON.stringify({ mode: "manual" }),
+      }),
+      { adminClient: mock, fetcher, nowMs: nowMs + 5000 }
+    );
+    expect(cooldownRes.status).toBe(429);
+    const unwrappedMsg = await extractEdgeInvokeErrorMessage(
+      {
+        message: "Edge Function returned a non-2xx status code",
+        context: cooldownRes,
+      },
+      "Fallback error"
+    );
+    expect(unwrappedMsg).toMatch(/Rate limit active/i);
+    expect(unwrappedMsg).not.toContain("Edge Function returned a non-2xx status code");
   });
 });

@@ -24,6 +24,8 @@ export function NotificationsMenu() {
     markAllRead,
     clearActionError,
     resolveTargetPath,
+    currentDeviceRegistered,
+    pushSupport,
   } = useNotifications();
   const navigate = useNavigate();
   const [open, setOpen] = React.useState(false);
@@ -200,7 +202,22 @@ export function NotificationsMenu() {
             )}
           </div>
 
-          <div className="border-t border-border bg-muted/25 p-2">
+          <div className="space-y-1 border-t border-border bg-muted/25 p-2">
+            {isLiveBackendActive && !currentDeviceRegistered && pushSupport.permission !== "denied" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-full justify-center gap-1.5 text-xs font-medium"
+                onClick={() => {
+                  setOpen(false);
+                  navigate("/notifications?tab=preferences");
+                }}
+              >
+                <Bell className="h-3.5 w-3.5 text-primary" />
+                Enable device push notifications
+              </Button>
+            )}
             <Button
               type="button"
               variant="ghost"

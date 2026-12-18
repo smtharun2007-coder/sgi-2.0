@@ -6,6 +6,7 @@ import {
   type SupabaseAdminLike,
 } from "../_shared/security.ts";
 import {
+  computeLeetCodeCurrentStreak,
   DEFAULT_LEETCODE_TIMEZONE,
   evaluateDailyLeetCodeSubmissions,
   formatDateInTimeZone,
@@ -62,7 +63,8 @@ export interface PlatformFetchResult {
 export type PlatformFetcher = (
   platform: string,
   username: string,
-  profileUrl: string
+  profileUrl: string,
+  nowMs?: number
 ) => Promise<PlatformFetchResult>;
 
 export function validateCodingHandle(rawUsername: unknown): string | null {
@@ -77,7 +79,8 @@ export function validateCodingHandle(rawUsername: unknown): string | null {
 
 export async function fetchLeetCodePublic(
   username: string,
-  profileUrl: string
+  profileUrl: string,
+  nowMs: number = Date.now()
 ): Promise<PlatformFetchResult> {
   const query = `
     query getUserProfile($username: String!) {
@@ -88,6 +91,8 @@ export async function fetchLeetCodePublic(
         }
         userCalendar {
           streak
+          totalActiveDays
+          submissionCalendar
         }
       }
       userContestRanking(username: $username) {
@@ -183,6 +188,14 @@ export async function fetchLeetCodePublic(
         };
       });
 
+    const maxStreakDays =
+      typeof user.userCalendar?.streak === "number" ? user.userCalendar.streak : null;
+    const currentStreakDays = computeLeetCodeCurrentStreak({
+      submissionCalendar: user.userCalendar?.submissionCalendar,
+      recentAcSubmissions: acceptedSubmissions,
+      nowMs,
+    });
+
     return {
       platform: "LeetCode",
       status: "Synced",
@@ -199,8 +212,8 @@ export async function fetchLeetCodePublic(
           typeof json?.data?.userContestRanking?.rating === "number"
             ? Math.round(json.data.userContestRanking.rating)
             : null,
-        activeStreakDays:
-          typeof user.userCalendar?.streak === "number" ? user.userCalendar.streak : null,
+        activeStreakDays: currentStreakDays,
+        maxStreakDays,
         recentHighlights,
       },
     };
@@ -502,9 +515,10 @@ export async function fetchGitHubPublic(
 export const defaultPlatformFetcher: PlatformFetcher = async (
   platform: string,
   username: string,
-  profileUrl: string
+  profileUrl: string,
+  nowMs?: number
 ) => {
-  if (platform === "LeetCode") return fetchLeetCodePublic(username, profileUrl);
+  if (platform === "LeetCode") return fetchLeetCodePublic(username, profileUrl, nowMs);
   if (platform === "HackerRank") return fetchHackerRankPublic(username, profileUrl);
   if (platform === "GitHub") return fetchGitHubPublic(username, profileUrl);
   return { platform, status: "Sync Failed", error: `Unsupported platform "${platform}".` };
@@ -641,7 +655,7 @@ export async function syncProfileRow(
     };
   }
 
-  const fetched = await fetcher(row.platform, validHandle, row.profile_url);
+  const fetched = await fetcher(row.platform, validHandle, row.profile_url, nowMs);
   const newSnapshot = extractSnapshot(fetched);
 
   if (fetched.status === "Synced" && newSnapshot) {
@@ -846,24 +860,40 @@ export async function handleSyncCodingProfiles(
         return jsonResponse({ error: "No connected coding profiles found for refresh." }, 404);
       }
 
+      const eligibleTargets: any[] = [];
+      const skippedCooldown: Array<{ platform: string; waitMinutes: number; row: any }> = [];
+
       for (const row of targets) {
         if (row.last_attempted_sync_at) {
           const elapsed = nowMs - new Date(row.last_attempted_sync_at).getTime();
           if (elapsed >= 0 && elapsed < MANUAL_COOLDOWN_MS) {
             const waitMin = Math.ceil((MANUAL_COOLDOWN_MS - elapsed) / 60000);
-            return jsonResponse(
-              {
-                error: `Rate limit active for ${row.platform}. Please wait ${waitMin} minute(s) before manual refresh.`,
-              },
-              429
-            );
+            skippedCooldown.push({
+              platform: String(row.platform),
+              waitMinutes: waitMin,
+              row,
+            });
+            continue;
           }
         }
+        eligibleTargets.push(row);
       }
 
-      const updatedRows: any[] = [];
+      if (eligibleTargets.length === 0) {
+        const msg =
+          skippedCooldown.length === 1
+            ? `Rate limit active for ${skippedCooldown[0].platform}. Please wait ${skippedCooldown[0].waitMinutes} minute(s) before manual refresh.`
+            : `Rate limit active (${skippedCooldown
+                .map((s) => `${s.platform}: wait ${s.waitMinutes}m`)
+                .join(", ")}). Please try again shortly.`;
+        return jsonResponse({ error: msg }, 429);
+      }
+
+      const updatedById = new Map<string, any>();
+      const refreshedPlatforms: string[] = [];
       const cutoffIso = new Date(nowMs - MANUAL_COOLDOWN_MS).toISOString();
-      for (const row of targets) {
+
+      for (const row of eligibleTargets) {
         // Atomically claim cooldown window and verify claim affected this row
         const claimQuery = deps.adminClient
           .from("coding_profiles")
@@ -881,21 +911,43 @@ export async function handleSyncCodingProfiles(
           );
         }
         if (Array.isArray(claimRes?.data) && claimRes.data.length === 0) {
-          return jsonResponse(
-            {
-              error: `Refresh already in progress or cooldown active for ${row.platform}. Please retry shortly.`,
-            },
-            429
-          );
+          skippedCooldown.push({
+            platform: String(row.platform),
+            waitMinutes: Math.ceil(MANUAL_COOLDOWN_MS / 60000),
+            row,
+          });
+          continue;
         }
         const res = await syncProfileRow(deps.adminClient, row, fetcher, nowMs);
         if (res.dbError) {
           return jsonResponse({ error: res.dbError }, 500);
         }
-        updatedRows.push(res.row);
+        updatedById.set(String(row.id), res.row);
+        refreshedPlatforms.push(String(row.platform));
       }
 
-      return jsonResponse({ ok: true, cachedOnly: false, profiles: updatedRows });
+      if (refreshedPlatforms.length === 0) {
+        const msg =
+          skippedCooldown.length === 1
+            ? `Refresh already in progress or cooldown active for ${skippedCooldown[0].platform}. Please retry shortly.`
+            : "Refresh already in progress or cooldown active for connected platforms. Please retry shortly.";
+        return jsonResponse({ error: msg }, 429);
+      }
+
+      const finalProfiles = targets.map(
+        (t: any) => updatedById.get(String(t.id)) ?? t
+      );
+
+      return jsonResponse({
+        ok: true,
+        cachedOnly: false,
+        profiles: finalProfiles,
+        refreshedPlatforms,
+        skippedCooldown: skippedCooldown.map(({ platform, waitMinutes }) => ({
+          platform,
+          waitMinutes,
+        })),
+      });
     }
 
     // 3. Admin: controlled institutional read or targeted refresh

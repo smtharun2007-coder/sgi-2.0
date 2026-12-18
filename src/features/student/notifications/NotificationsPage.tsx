@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   ArrowRight,
@@ -107,9 +107,30 @@ export function NotificationsPage({
     deactivateDeviceSubscription,
   } = useNotifications();
 
+  const [searchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const initialTab =
+    requestedTab === "preferences" ||
+    requestedTab === "announcements" ||
+    requestedTab === "attendance-reports" ||
+    requestedTab === "notifications"
+      ? requestedTab
+      : defaultTab;
+
   const [tab, setTab] = React.useState<
     "notifications" | "announcements" | "attendance-reports" | "preferences"
-  >(defaultTab);
+  >(initialTab);
+
+  React.useEffect(() => {
+    if (
+      requestedTab === "preferences" ||
+      requestedTab === "announcements" ||
+      requestedTab === "attendance-reports" ||
+      requestedTab === "notifications"
+    ) {
+      setTab(requestedTab);
+    }
+  }, [requestedTab]);
   const [monitorTick, setMonitorTick] = React.useState(0);
   React.useEffect(() => subscribeAttendanceMonitor(() => setMonitorTick((t) => t + 1)), []);
 

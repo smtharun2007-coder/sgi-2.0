@@ -155,6 +155,11 @@ export function LeetCodeStreakGuardianCard({
     dailyActivity.currentStreak !== null && dailyActivity.currentStreak !== undefined
       ? `${dailyActivity.currentStreak} day${dailyActivity.currentStreak === 1 ? "" : "s"}`
       : "Data Unavailable";
+  const maxStreakDisplay =
+    leetcodeRecord?.leetcode?.maxStreakDays !== null &&
+    leetcodeRecord?.leetcode?.maxStreakDays !== undefined
+      ? `Max Streak: ${leetcodeRecord.leetcode.maxStreakDays} day${leetcodeRecord.leetcode.maxStreakDays === 1 ? "" : "s"}`
+      : "Actual current streak from submission calendar";
 
   return (
     <Card className="overflow-hidden border-border/90">
@@ -200,9 +205,7 @@ export function LeetCodeStreakGuardianCard({
           <div className="rounded-lg border border-border/70 bg-muted/30 p-3">
             <div className="text-[11px] font-medium text-muted-foreground">Current Streak</div>
             <div className="mt-1 font-mono text-lg font-bold text-foreground">{streakDisplay}</div>
-            <div className="mt-0.5 text-[11px] text-muted-foreground">
-              Actual LeetCode calendar streak
-            </div>
+            <div className="mt-0.5 text-[11px] text-muted-foreground">{maxStreakDisplay}</div>
           </div>
 
           <div className="rounded-lg border border-border/70 bg-muted/30 p-3">
@@ -368,7 +371,10 @@ export function LeetCodeStreakGuardianCard({
               <span>
                 Web Push status:{" "}
                 <strong className="text-foreground">{browserPushPermission}</strong>.{" "}
-                <Link to="/notifications" className="font-medium text-primary hover:underline">
+                <Link
+                  to="/notifications?tab=preferences"
+                  className="font-medium text-primary hover:underline"
+                >
                   Manage Web Push permissions
                 </Link>
               </span>

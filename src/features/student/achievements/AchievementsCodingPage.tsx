@@ -462,12 +462,22 @@ export function AchievementsCodingPage() {
       setRefreshingAll(true);
       if (platform === "LeetCode") setLiveVerifyingLeetCode(true);
       try {
-        await triggerLiveCodingProfileSync(platform);
+        const outcome = await triggerLiveCodingProfileSync(platform);
         await reloadLiveCoding();
         await reloadLiveGuardian();
-        setGlobalFeedback(
-          platform ? `${platform} snapshot refreshed.` : "Coding profile sync completed."
-        );
+        const refreshedText =
+          platform
+            ? `${platform} snapshot refreshed.`
+            : outcome.refreshedPlatforms.length > 0
+              ? `Refreshed ${outcome.refreshedPlatforms.join(", ")}.`
+              : "Coding profile sync completed.";
+        const skippedText =
+          outcome.skippedCooldown.length > 0
+            ? ` Skipped ${outcome.skippedCooldown
+                .map((s) => `${s.platform} (wait ${s.waitMinutes}m)`)
+                .join(", ")} due to 15-minute cooldown.`
+            : "";
+        setGlobalFeedback(`${refreshedText}${skippedText}`);
       } catch (err) {
         setGlobalError(err instanceof Error ? err.message : "Coding sync request failed.");
       } finally {

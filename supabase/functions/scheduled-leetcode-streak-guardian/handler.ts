@@ -31,11 +31,12 @@ export const DEFAULT_GUARDIAN_BATCH_LIMIT = 200;
 
 export type LeetCodeActivityFetcher = (
   username: string,
-  profileUrl: string
+  profileUrl: string,
+  nowMs?: number
 ) => Promise<PlatformFetchResult>;
 
-const defaultLeetCodeFetcher: LeetCodeActivityFetcher = (username, profileUrl) =>
-  fetchLeetCodePublic(username, profileUrl);
+const defaultLeetCodeFetcher: LeetCodeActivityFetcher = (username, profileUrl, nowMs) =>
+  fetchLeetCodePublic(username, profileUrl, nowMs);
 
 function isRateLimitError(msg: string | undefined): boolean {
   return Boolean(msg && /429|rate limit/i.test(msg));
@@ -395,7 +396,7 @@ export async function handleScheduledLeetCodeStreakGuardian(
         }
 
         // 3. Perform targeted live LeetCode activity check for this reminder run
-        const fetched = await fetcher(validHandle, String(cpRow.profile_url || ""));
+        const fetched = await fetcher(validHandle, String(cpRow.profile_url || ""), nowMs);
         const verificationAvailable =
           fetched.status === "Synced" && fetched.hasSubmissionFeed === true && Boolean(fetched.leetcode);
 
