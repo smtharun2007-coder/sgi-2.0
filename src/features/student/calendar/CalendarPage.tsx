@@ -17,6 +17,7 @@ import {
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import {
   fetchLiveAnnouncementsForViewer,
+  fetchLiveCalendarEventsForViewer,
   fetchLiveStudentLeapBundle,
 } from "@/services/liveStudentPortalService";
 import { studentPortalService } from "@/services/studentPortalService";
@@ -30,6 +31,7 @@ const CALENDAR_CATEGORIES: Array<"All" | CalendarEventCategory> = [
   "LEAP Training",
   "Workshop & Hackathon",
   "Holiday",
+  "Announcement",
 ];
 
 const CATEGORY_COLORS: Record<CalendarEventCategory, string> = {
@@ -43,6 +45,13 @@ const CATEGORY_COLORS: Record<CalendarEventCategory, string> = {
   "Timetable Session": "#0284c7",
 };
 
+function getEventColor(ev: Pick<StudentCalendarEvent, "category" | "badgeColor">): string {
+  if (ev.badgeColor && /^#[0-9A-Fa-f]{6}$/.test(ev.badgeColor)) {
+    return ev.badgeColor;
+  }
+  return CATEGORY_COLORS[ev.category as CalendarEventCategory] ?? "#2563eb";
+}
+
 export function CalendarPage() {
   const { session } = useMockAuth();
   const isLiveSupabase = session?.authMode === "supabase";
@@ -50,11 +59,25 @@ export function CalendarPage() {
 
   const { data, loading, error, reload } = usePortalQuery<StudentCalendarEvent[]>(async () => {
     if (isLiveSupabase) {
-      const [anns, leap] = await Promise.all([
+      const [anns, leap, customRes] = await Promise.all([
         fetchLiveAnnouncementsForViewer(),
         session ? fetchLiveStudentLeapBundle(session) : Promise.resolve({ windows: [] as any[] }),
+        fetchLiveCalendarEventsForViewer().catch(() => ({ events: [], schemaAvailable: false })),
       ]);
       const events: StudentCalendarEvent[] = [];
+      for (const ev of customRes.events) {
+        events.push({
+          id: `cal-${ev.id}`,
+          date: ev.eventDate,
+          timeLabel: "Scheduled Event",
+          title: ev.title,
+          category: ev.eventType || "Academic Event",
+          badgeColor: ev.badgeColor,
+          locationOrMode:
+            ev.authorRole === "admin" ? "Institutional Calendar" : "Cohort Mentor Event",
+          description: ev.description || ev.eventType,
+        });
+      }
       for (const ann of anns) {
         const rawDate = ann.publishAt || ann.expiresAt;
         const iso = rawDate ? new Date(rawDate).toISOString().slice(0, 10) : "";
@@ -71,6 +94,7 @@ export function CalendarPage() {
             : "Notice",
           title: ann.title,
           category: "Announcement",
+          badgeColor: ann.color || CATEGORY_COLORS.Announcement,
           locationOrMode: ann.recipientScope,
           description: ann.type,
           targetPath: "/announcements",
@@ -88,13 +112,14 @@ export function CalendarPage() {
             }),
             title: `${w.title} (Deadline)`,
             category: "LEAP Training",
+            badgeColor: CATEGORY_COLORS["LEAP Training"],
             locationOrMode: `Batch ${w.batchNo}`,
             description: `${w.targetType} window deadline`,
             targetPath: "/leap",
           });
         }
       }
-      return events;
+      return events.sort((a, b) => a.date.localeCompare(b.date));
     }
     if (!allowPreview) return [];
     return studentPortalService.fetchCalendarEvents();
@@ -139,6 +164,16 @@ export function CalendarPage() {
   }
 
   const events = data ?? [];
+  const availableCategories = isLiveSupabase
+    ? Array.from(
+        new Set<string>(["All", ...events.map((ev) => ev.category).filter(Boolean)])
+      )
+    : Array.from(
+        new Set<string>([
+          ...CALENDAR_CATEGORIES,
+          ...events.map((ev) => ev.category).filter(Boolean),
+        ])
+      );
   const filtered =
     selectedCategory === "All"
       ? events
@@ -152,7 +187,13 @@ export function CalendarPage() {
   const monthPrefix = `${year}-${String(month + 1).padStart(2, "0")}-`;
 
   const monthEvents = filtered.filter((ev) => ev.date.startsWith(monthPrefix));
-  const usedCategories = Array.from(new Set(monthEvents.map((e) => e.category)));
+  const usedLegendMap = new Map<string, string>();
+  for (const ev of monthEvents) {
+    if (!usedLegendMap.has(ev.category)) {
+      usedLegendMap.set(ev.category, getEventColor(ev));
+    }
+  }
+  const usedCategories = Array.from(usedLegendMap.entries());
 
   const selectedDayEvents = filtered.filter((ev) => ev.date === selectedDate);
   const weekStartIso = (() => {
@@ -174,7 +215,7 @@ export function CalendarPage() {
       title="Student Calendar"
       subtitle={
         isLiveSupabase
-          ? "Published Announcement Dates & LEAP Registration Deadlines"
+          ? "Announcements, LEAP Deadlines & Mentor Calendar Events"
           : "Monthly Calendar, Legend, Day Modal & Schedule Views · Local Preview"
       }
       breadcrumbs={[{ label: "Student Portal", to: "/dashboard" }, { label: "Calendar" }]}
@@ -186,11 +227,11 @@ export function CalendarPage() {
         {isLiveSupabase && events.length === 0 && (
           <EmptyState
             title="No Scheduled Calendar Events"
-            description="No published announcements or upcoming LEAP deadlines are scheduled yet."
+            description="No published announcements, upcoming LEAP deadlines, or mentor calendar events are scheduled yet."
           />
         )}
         <div className="flex flex-wrap gap-1.5">
-          {CALENDAR_CATEGORIES.map((cat) => (
+          {availableCategories.map((cat) => (
             <button
               key={cat}
               type="button"
@@ -265,9 +306,7 @@ export function CalendarPage() {
                       const dayEvents = filtered.filter((e) => e.date === iso);
                       const isSelected = selectedDate === iso;
                       const primaryColor =
-                        dayEvents.length > 0
-                          ? CATEGORY_COLORS[dayEvents[0].category]
-                          : undefined;
+                        dayEvents.length > 0 ? getEventColor(dayEvents[0]) : undefined;
                       return (
                         <button
                           key={iso}
@@ -302,7 +341,7 @@ export function CalendarPage() {
                                   <span
                                     key={ev.id}
                                     className="h-2 w-2 rounded-full"
-                                    style={{ backgroundColor: CATEGORY_COLORS[ev.category] }}
+                                    style={{ backgroundColor: getEventColor(ev) }}
                                   />
                                 ))}
                                 {dayEvents.length > 3 && (
@@ -316,7 +355,7 @@ export function CalendarPage() {
                                   <div
                                     key={ev.id}
                                     className="truncate rounded px-1 py-0.5 text-[9px] font-semibold text-white"
-                                    style={{ backgroundColor: CATEGORY_COLORS[ev.category] }}
+                                    style={{ backgroundColor: getEventColor(ev) }}
                                   >
                                     {ev.title}
                                   </div>
@@ -336,11 +375,11 @@ export function CalendarPage() {
                 {/* Dynamic Color Legend for Used Types (calendar.php parity) */}
                 {usedCategories.length > 0 && (
                   <div className="flex flex-wrap items-center gap-3 border-t border-border/70 pt-3 text-xs">
-                    {usedCategories.map((cat) => (
+                    {usedCategories.map(([cat, catColor]) => (
                       <span key={cat} className="inline-flex items-center gap-1.5">
                         <span
                           className="h-2.5 w-2.5 rounded-full"
-                          style={{ backgroundColor: CATEGORY_COLORS[cat] }}
+                          style={{ backgroundColor: catColor }}
                         />
                         <span className="text-muted-foreground">{cat}</span>
                       </span>
@@ -368,7 +407,7 @@ export function CalendarPage() {
                     >
                       <Badge
                         className="text-[10px] text-white"
-                        style={{ backgroundColor: CATEGORY_COLORS[ev.category] }}
+                        style={{ backgroundColor: getEventColor(ev) }}
                       >
                         {ev.category}
                       </Badge>
@@ -400,7 +439,9 @@ export function CalendarPage() {
           <TabsContent value="weekly">
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-base">Week of 07 Dec – 13 Dec 2026</CardTitle>
+                <CardTitle className="text-base">
+                  Week of {weekStartIso} – {weekEndIso}
+                </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 {weeklyEvents.length === 0 ? (
@@ -434,7 +475,13 @@ export function CalendarPage() {
                 <CardTitle className="text-base">Upcoming Schedule Agenda</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                {filtered.map((ev) => (
+                {filtered.length === 0 ? (
+                  <EmptyState
+                    title="No events matching filter"
+                    description="Adjust category filters above to view scheduled items."
+                  />
+                ) : (
+                  filtered.map((ev) => (
                   <div
                     key={ev.id}
                     className="flex flex-col justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 p-4 sm:flex-row sm:items-center"
@@ -458,7 +505,8 @@ export function CalendarPage() {
                       </Button>
                     )}
                   </div>
-                ))}
+                  ))
+                )}
               </CardContent>
             </Card>
           </TabsContent>
@@ -486,7 +534,7 @@ export function CalendarPage() {
                     <span className="font-bold text-foreground">{ev.title}</span>
                     <Badge
                       className="text-[10px] text-white"
-                      style={{ backgroundColor: CATEGORY_COLORS[ev.category] }}
+                      style={{ backgroundColor: getEventColor(ev) }}
                     >
                       {ev.category}
                     </Badge>

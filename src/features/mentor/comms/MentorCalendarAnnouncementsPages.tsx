@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   PlusCircle,
+  Trash2,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Button } from "@/components/ui/button";
@@ -22,11 +23,22 @@ import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import { fetchLiveRoleLeapBundle } from "@/services/liveRolePortalService";
-import { fetchLiveAnnouncementsForViewer } from "@/services/liveStudentPortalService";
+import {
+  createLiveMentorCalendarEventsRpc,
+  deleteLiveCustomPortalTypeRpc,
+  deleteLiveMentorCalendarEventRpc,
+  fetchLiveAnnouncementsForViewer,
+  fetchLiveCalendarEventsForViewer,
+  fetchLiveCustomPortalTypes,
+  saveLiveCustomPortalTypeRpc,
+} from "@/services/liveStudentPortalService";
 import { MOCK_CALENDAR_EVENTS } from "@/services/mockStudentDatabase";
 
 interface MentorCalendarGridItem {
   id: string;
+  rawId?: string;
+  source: "custom" | "announcement" | "leap";
+  canDelete: boolean;
   date: string;
   title: string;
   type: string;
@@ -34,44 +46,57 @@ interface MentorCalendarGridItem {
   desc: string;
 }
 
-const DEFAULT_SAVED_TYPES: Array<{ type: string; color: string }> = [
-  { type: "CAT & Exam", color: "#e94560" },
-  { type: "Academic Event", color: "#2563eb" },
-  { type: "Assignment Deadline", color: "#d97706" },
-  { type: "LEAP Training", color: "#7c3aed" },
-  { type: "Holiday", color: "#16a34a" },
-];
-
-function defaultColorForCategory(category: string): string {
-  return DEFAULT_SAVED_TYPES.find((t) => t.type === category)?.color ?? "#e94560";
-}
+const DEFAULT_CALENDAR_BADGE_COLOR = "#2563eb";
 
 export function MentorCalendarPage() {
   const { session } = useMockAuth();
   const isLiveSupabase = session?.authMode === "supabase" || !isPreviewAuthEnabled();
-  const canMutate = !isLiveSupabase && canMutatePreviewModule(session);
+  const canMutatePreview = !isLiveSupabase && canMutatePreviewModule(session);
 
   const {
-    data: liveCalendarEvents,
+    data: liveCalendarBundle,
     loading: liveLoading,
     error: liveError,
     reload: reloadLive,
   } = usePortalQuery(async () => {
-    if (!isLiveSupabase || !session) return [] as MentorCalendarGridItem[];
-    const [anns, leap] = await Promise.all([
+    if (!isLiveSupabase || !session) {
+      return {
+        items: [] as MentorCalendarGridItem[],
+        savedTypes: [] as Array<{ type: string; color: string }>,
+        customSchemaAvailable: true,
+      };
+    }
+    const [anns, leap, customRes, customTypesRes] = await Promise.all([
       fetchLiveAnnouncementsForViewer().catch(() => []),
       fetchLiveRoleLeapBundle(session).catch(() => ({ windows: [], applications: [], batches: [] })),
+      fetchLiveCalendarEventsForViewer(),
+      fetchLiveCustomPortalTypes("CALENDAR_EVENT"),
     ]);
     const list: MentorCalendarGridItem[] = [];
+    for (const ev of customRes.events) {
+      list.push({
+        id: `cal-${ev.id}`,
+        rawId: ev.id,
+        source: "custom",
+        canDelete: session.role === "admin" || ev.authorId === session.userId,
+        date: ev.eventDate,
+        title: ev.title,
+        type: ev.eventType,
+        color: ev.badgeColor || DEFAULT_CALENDAR_BADGE_COLOR,
+        desc: ev.description,
+      });
+    }
     for (const a of anns) {
       const dt = (a.publishAt ?? a.updatedAt ?? "").slice(0, 10);
       if (dt) {
         list.push({
           id: `ann-${a.id}`,
+          source: "announcement",
+          canDelete: false,
           date: dt,
           title: a.title,
           type: a.type,
-          color: a.color || "#2563eb",
+          color: a.color || DEFAULT_CALENDAR_BADGE_COLOR,
           desc: a.body,
         });
       }
@@ -80,6 +105,8 @@ export function MentorCalendarPage() {
       if (w.closingAt) {
         list.push({
           id: `leap-${w.id}`,
+          source: "leap",
+          canDelete: false,
           date: w.closingAt.slice(0, 10),
           title: `${w.title} Deadline`,
           type: "LEAP Training",
@@ -88,34 +115,49 @@ export function MentorCalendarPage() {
         });
       }
     }
-    return list.sort((a, b) => a.date.localeCompare(b.date));
-  }, [isLiveSupabase, session?.userId, session?.authMode]);
+    return {
+      items: list.sort((a, b) => a.date.localeCompare(b.date)),
+      savedTypes: customTypesRes.types.map((t) => ({ type: t.type, color: t.color })),
+      customSchemaAvailable: customRes.schemaAvailable && customTypesRes.schemaAvailable,
+    };
+  }, [isLiveSupabase, session?.userId, session?.authMode, session?.role]);
+
+  const customSchemaAvailable = isLiveSupabase
+    ? (liveCalendarBundle?.customSchemaAvailable ?? true)
+    : true;
+  const canMutate = isLiveSupabase
+    ? Boolean(session && (session.role === "mentor" || session.role === "admin") && customSchemaAvailable)
+    : canMutatePreview;
 
   const [events, setEvents] = React.useState<MentorCalendarGridItem[]>(() =>
     isLiveSupabase
       ? []
       : MOCK_CALENDAR_EVENTS.map((ev) => ({
           id: ev.id,
+          source: "custom",
+          canDelete: true,
           date: ev.date,
           title: ev.title,
           type: ev.category,
-          color: defaultColorForCategory(ev.category),
+          color: ev.badgeColor || DEFAULT_CALENDAR_BADGE_COLOR,
           desc: ev.description,
         }))
   );
-  const [savedTypes, setSavedTypes] = React.useState<Array<{ type: string; color: string }>>(
-    DEFAULT_SAVED_TYPES
-  );
+  const [savedTypes, setSavedTypes] = React.useState<Array<{ type: string; color: string }>>([]);
   const [viewDate, setViewDate] = React.useState(() =>
     isLiveSupabase ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(2026, 11, 1)
   );
   const [selectedDates, setSelectedDates] = React.useState<string[]>([]);
   const [title, setTitle] = React.useState("");
-  const [typeSelect, setTypeSelect] = React.useState<string>(DEFAULT_SAVED_TYPES[0].type);
+  const [typeSelect, setTypeSelect] = React.useState<string>("__new");
   const [typeCustom, setTypeCustom] = React.useState("");
-  const [eventColor, setEventColor] = React.useState(DEFAULT_SAVED_TYPES[0].color);
+  const [eventColor, setEventColor] = React.useState(DEFAULT_CALENDAR_BADGE_COLOR);
   const [desc, setDesc] = React.useState("");
-  const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
+  const [confirmDeleteEvent, setConfirmDeleteEvent] = React.useState<MentorCalendarGridItem | null>(null);
+  const [saving, setSaving] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+  const [deletingType, setDeletingType] = React.useState(false);
+  const [actionError, setActionError] = React.useState("");
   const [notice, setNotice] = React.useState("");
 
   const year = viewDate.getFullYear();
@@ -143,28 +185,123 @@ export function MentorCalendarPage() {
     );
   };
 
-  const handleAddEvent = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canMutate) {
-      setNotice("Calendar editing is disabled in live read-only calendar view.");
+  const handleDeleteEventType = async () => {
+    if (!canMutate || typeSelect === "__new" || deletingType || saving) return;
+    const targetType = typeSelect;
+    setActionError("");
+    if (isLiveSupabase) {
+      setDeletingType(true);
+      try {
+        await deleteLiveCustomPortalTypeRpc({
+          scope: "CALENDAR_EVENT",
+          typeName: targetType,
+        });
+        const remaining = savedTypes.filter((t) => t.type !== targetType);
+        setSavedTypes(remaining);
+        if (remaining.length > 0) {
+          setTypeSelect(remaining[0].type);
+          setEventColor(remaining[0].color);
+        } else {
+          setTypeSelect("__new");
+          setEventColor(DEFAULT_CALENDAR_BADGE_COLOR);
+        }
+        await reloadLive();
+        setNotice(`Deleted event type "${targetType}".`);
+        window.setTimeout(() => setNotice(""), 3500);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : "Failed to delete event type.");
+      } finally {
+        setDeletingType(false);
+      }
       return;
     }
-    const resolvedType =
-      typeSelect === "__new" ? typeCustom.trim() || "Other" : typeSelect;
+
+    const remaining = savedTypes.filter((t) => t.type !== targetType);
+    setSavedTypes(remaining);
+    if (remaining.length > 0) {
+      setTypeSelect(remaining[0].type);
+      setEventColor(remaining[0].color);
+    } else {
+      setTypeSelect("__new");
+      setEventColor(DEFAULT_CALENDAR_BADGE_COLOR);
+    }
+    setNotice(`Deleted event type "${targetType}".`);
+    window.setTimeout(() => setNotice(""), 3500);
+  };
+
+  const handleAddEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionError("");
+    if (!canMutate) {
+      setActionError(
+        isLiveSupabase && !customSchemaAvailable
+          ? "Custom calendar storage migration is not enabled in the database yet."
+          : "Calendar editing is unavailable in this session."
+      );
+      return;
+    }
+    const resolvedType = typeSelect === "__new" ? typeCustom.trim() : typeSelect.trim();
+    if (!resolvedType) {
+      setActionError("Please enter a name for the event type.");
+      return;
+    }
     if (!title.trim() || selectedDates.length === 0) return;
+
+    if (isLiveSupabase) {
+      setSaving(true);
+      try {
+        if (typeSelect === "__new") {
+          await saveLiveCustomPortalTypeRpc({
+            scope: "CALENDAR_EVENT",
+            typeName: resolvedType,
+            badgeColor: eventColor,
+          });
+        }
+        const res = await createLiveMentorCalendarEventsRpc({
+          dates: selectedDates,
+          title: title.trim(),
+          eventType: resolvedType,
+          badgeColor: eventColor,
+          description: desc.trim(),
+        });
+        if (
+          typeSelect === "__new" &&
+          !savedTypes.some((t) => t.type.toLowerCase() === resolvedType.toLowerCase())
+        ) {
+          setSavedTypes((prev) => [...prev, { type: resolvedType, color: eventColor }]);
+        }
+        setTypeSelect(resolvedType);
+        setTypeCustom("");
+        const createdTitle = title.trim();
+        setTitle("");
+        setDesc("");
+        setSelectedDates([]);
+        await reloadLive();
+        setNotice(
+          `Added "${createdTitle}" to ${res.createdCount} date(s) & notified ${res.notifiedCount} student(s).`
+        );
+        window.setTimeout(() => setNotice(""), 4500);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : "Failed to save calendar event.");
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
 
     if (
       typeSelect === "__new" &&
-      typeCustom.trim() &&
-      !savedTypes.some((t) => t.type.toLowerCase() === typeCustom.trim().toLowerCase())
+      !savedTypes.some((t) => t.type.toLowerCase() === resolvedType.toLowerCase())
     ) {
-      setSavedTypes((prev) => [{ type: typeCustom.trim(), color: eventColor }, ...prev]);
-      setTypeSelect(typeCustom.trim());
-      setTypeCustom("");
+      setSavedTypes((prev) => [...prev, { type: resolvedType, color: eventColor }]);
     }
+    setTypeSelect(resolvedType);
+    setTypeCustom("");
 
     const created: MentorCalendarGridItem[] = selectedDates.map((d, idx) => ({
       id: `EV-${Date.now()}-${idx}`,
+      source: "custom",
+      canDelete: true,
       date: d,
       title: title.trim(),
       type: resolvedType,
@@ -209,10 +346,21 @@ export function MentorCalendarPage() {
   const todayDay = now.getDate();
 
   React.useEffect(() => {
-    if (isLiveSupabase && liveCalendarEvents) {
-      setEvents(liveCalendarEvents);
+    if (isLiveSupabase && liveCalendarBundle) {
+      setEvents(liveCalendarBundle.items);
+      const nextTypes = liveCalendarBundle.savedTypes;
+      setSavedTypes(nextTypes);
+      setTypeSelect((prev) => {
+        if (prev === "__new") return prev;
+        if (nextTypes.some((t) => t.type === prev)) return prev;
+        if (nextTypes.length > 0) {
+          setEventColor(nextTypes[0].color);
+          return nextTypes[0].type;
+        }
+        return "__new";
+      });
     }
-  }, [isLiveSupabase, liveCalendarEvents]);
+  }, [isLiveSupabase, liveCalendarBundle]);
 
   if (isLiveSupabase && liveLoading && events.length === 0) {
     return (
@@ -235,7 +383,7 @@ export function MentorCalendarPage() {
       title="Mentor Calendar Manager"
       subtitle={
         isLiveSupabase
-          ? "Published Institutional Announcements & LEAP Deadlines Calendar"
+          ? "Custom Mentor Events, Published Announcements & LEAP Deadlines Calendar"
           : "Monthly Calendar Grid & Custom Event Types"
       }
       breadcrumbs={[{ label: "Mentor Portal", to: "/mentor/dashboard" }, { label: "Calendar" }]}
@@ -246,7 +394,25 @@ export function MentorCalendarPage() {
         )}
         {isLiveSupabase && (
           <div className="rounded-xl border border-border bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
-            Calendar entries are synced automatically from published Announcements and active LEAP registration deadlines. Use <strong className="text-foreground">Mentor Announcements</strong> or <strong className="text-foreground">LEAP Management</strong> to publish dated events.
+            Calendar shows published <strong className="text-foreground">Announcements</strong>, active{" "}
+            <strong className="text-foreground">LEAP deadlines</strong>, and your{" "}
+            <strong className="text-foreground">Custom Calendar Events</strong>. Adding a calendar event here saves it to Supabase and notifies your assigned students.
+          </div>
+        )}
+        {isLiveSupabase && !customSchemaAvailable && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300"
+          >
+            Custom Calendar Event storage is awaiting database migration (<code>202612060035_mentor_calendar_events.sql</code>). Synced Announcements and LEAP deadlines remain active below.
+          </div>
+        )}
+        {actionError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs font-medium text-destructive"
+          >
+            {actionError}
           </div>
         )}
         {notice && (
@@ -258,8 +424,8 @@ export function MentorCalendarPage() {
           </div>
         )}
 
-        {/* Top Add Calendar Event Form Card (local non-live preview only) */}
-        {!isLiveSupabase && (
+        {/* Top Add Calendar Event Form Card */}
+        {(canMutate || (isLiveSupabase && (session?.role === "mentor" || session?.role === "admin"))) && (
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2 text-base">
@@ -268,50 +434,70 @@ export function MentorCalendarPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <form onSubmit={handleAddEvent} className="space-y-4">
+            <form onSubmit={(e) => void handleAddEvent(e)} className="space-y-4">
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <Label htmlFor="calTitle" className="text-xs">Title</Label>
                   <Input
                     id="calTitle"
                     value={title}
-                    disabled={!canMutate}
+                    disabled={!canMutate || saving}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder="e.g. CAT 1 Exam"
                     className="mt-1 h-9 text-xs"
+                    maxLength={160}
                     required
                   />
                 </div>
 
                 <div>
-                  <Label htmlFor="calTypeSelect" className="text-xs">Type</Label>
-                  <select
-                    id="calTypeSelect"
-                    value={typeSelect}
-                    disabled={!canMutate}
-                    onChange={(e) => handleTypeSelectChange(e.target.value)}
-                    className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-3 text-xs"
-                  >
-                    {savedTypes.map((t) => (
-                      <option key={t.type} value={t.type}>
-                        {t.type}
-                      </option>
-                    ))}
-                    <option value="__new">+ Create new type…</option>
-                  </select>
+                  <Label htmlFor="calTypeSelect" className="text-xs">Event Type</Label>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <select
+                      id="calTypeSelect"
+                      value={typeSelect}
+                      disabled={!canMutate || saving || deletingType}
+                      onChange={(e) => handleTypeSelectChange(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-input bg-background px-3 text-xs"
+                    >
+                      {savedTypes.map((t) => (
+                        <option key={t.type} value={t.type}>
+                          {t.type}
+                        </option>
+                      ))}
+                      <option value="__new">+ Create new type…</option>
+                    </select>
+                    {typeSelect !== "__new" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon"
+                        disabled={!canMutate || saving || deletingType}
+                        onClick={() => void handleDeleteEventType()}
+                        aria-label={`Delete event type ${typeSelect}`}
+                        title={`Delete "${typeSelect}" type`}
+                        className="h-9 w-9 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
                   {typeSelect === "__new" && (
                     <div className="mt-2 flex items-center gap-2">
                       <Input
                         value={typeCustom}
+                        disabled={!canMutate || saving}
                         onChange={(e) => setTypeCustom(e.target.value)}
-                        placeholder="New type name"
+                        placeholder="New event type name"
                         className="h-9 flex-1 text-xs"
+                        maxLength={80}
                         required
                       />
                       <input
                         type="color"
                         aria-label="Custom event type color"
                         value={eventColor}
+                        disabled={!canMutate || saving}
                         onChange={(e) => setEventColor(e.target.value)}
                         className="h-9 w-11 shrink-0 cursor-pointer rounded-lg border border-input bg-background p-1"
                       />
@@ -324,10 +510,11 @@ export function MentorCalendarPage() {
                   <Input
                     id="calDesc"
                     value={desc}
-                    disabled={!canMutate}
+                    disabled={!canMutate || saving}
                     onChange={(e) => setDesc(e.target.value)}
                     placeholder="Details shown to students…"
                     className="mt-1 h-9 text-xs"
+                    maxLength={1000}
                   />
                 </div>
 
@@ -335,10 +522,10 @@ export function MentorCalendarPage() {
                   <Button
                     type="submit"
                     size="sm"
-                    disabled={selectedDates.length === 0 || !canMutate}
+                    disabled={selectedDates.length === 0 || !canMutate || saving || !title.trim()}
                     className="h-9 w-full text-xs"
                   >
-                    Add to Selected Dates
+                    {saving ? "Saving…" : "Add to Selected Dates"}
                   </Button>
                 </div>
               </div>
@@ -359,8 +546,9 @@ export function MentorCalendarPage() {
                       <button
                         key={iso}
                         type="button"
+                        disabled={!canMutate || saving}
                         onClick={() => toggleDate(iso)}
-                        className={`flex min-w-[46px] flex-col items-center rounded-lg border-2 px-2 py-1.5 text-center transition-all ${
+                        className={`flex min-w-[46px] flex-col items-center rounded-lg border-2 px-2 py-1.5 text-center transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
                           picked
                             ? "border-[#1a1a2e] bg-[#1a1a2e] text-white shadow-xs"
                             : "border-border bg-card text-foreground hover:border-primary/50"
@@ -385,6 +573,7 @@ export function MentorCalendarPage() {
                   {selectedDates.length > 0 && (
                     <button
                       type="button"
+                      disabled={saving}
                       onClick={() => setSelectedDates([])}
                       className="text-primary hover:underline"
                     >
@@ -476,14 +665,11 @@ export function MentorCalendarPage() {
                               title={ev.desc ? `${ev.title}: ${ev.desc}` : ev.title}
                             >
                               <span className="truncate">{ev.title}</span>
-                              {!isLiveSupabase && (
+                              {ev.canDelete && canMutate && (
                                 <button
                                   type="button"
-                                  disabled={!canMutate}
-                                  onClick={() => {
-                                    if (!canMutate) return;
-                                    setConfirmDeleteId(ev.id);
-                                  }}
+                                  disabled={deleting}
+                                  onClick={() => setConfirmDeleteEvent(ev)}
                                   className="shrink-0 font-bold leading-none text-white/90 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
                                   aria-label={`Delete ${ev.title}`}
                                 >
@@ -531,17 +717,14 @@ export function MentorCalendarPage() {
                             <p className="text-[11px] text-muted-foreground">{ev.desc}</p>
                           )}
                         </div>
-                        {!isLiveSupabase && (
+                        {ev.canDelete && canMutate && (
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
-                            disabled={!canMutate}
+                            disabled={deleting}
                             className="h-7 shrink-0 px-2 text-[11px] text-destructive hover:bg-destructive/10"
-                            onClick={() => {
-                              if (!canMutate) return;
-                              setConfirmDeleteId(ev.id);
-                            }}
+                            onClick={() => setConfirmDeleteEvent(ev)}
                           >
                             Remove
                           </Button>
@@ -569,17 +752,22 @@ export function MentorCalendarPage() {
         </Card>
 
         <Dialog
-          open={Boolean(confirmDeleteId)}
-          onOpenChange={(o) => !o && setConfirmDeleteId(null)}
-          title="Confirm Action"
-          description="Delete this event?"
+          open={Boolean(confirmDeleteEvent)}
+          onOpenChange={(o) => !o && !deleting && setConfirmDeleteEvent(null)}
+          title="Delete Calendar Event"
+          description={
+            confirmDeleteEvent
+              ? `Remove "${confirmDeleteEvent.title}" on ${confirmDeleteEvent.date}?`
+              : "Delete this event?"
+          }
           footer={
             <>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setConfirmDeleteId(null)}
+                disabled={deleting}
+                onClick={() => setConfirmDeleteEvent(null)}
               >
                 Cancel
               </Button>
@@ -587,19 +775,41 @@ export function MentorCalendarPage() {
                 type="button"
                 variant="destructive"
                 size="sm"
-                disabled={!canMutate}
-                onClick={() => {
-                  if (!canMutate) {
-                    setConfirmDeleteId(null);
+                disabled={!canMutate || deleting}
+                onClick={async () => {
+                  if (!canMutate || !confirmDeleteEvent) {
+                    setConfirmDeleteEvent(null);
                     return;
                   }
-                  if (confirmDeleteId) {
-                    setEvents((prev) => prev.filter((x) => x.id !== confirmDeleteId));
+                  if (isLiveSupabase) {
+                    if (!confirmDeleteEvent.rawId) {
+                      setConfirmDeleteEvent(null);
+                      return;
+                    }
+                    setDeleting(true);
+                    setActionError("");
+                    try {
+                      await deleteLiveMentorCalendarEventRpc(confirmDeleteEvent.rawId);
+                      const removedTitle = confirmDeleteEvent.title;
+                      setConfirmDeleteEvent(null);
+                      await reloadLive();
+                      setNotice(`Removed calendar event "${removedTitle}".`);
+                      window.setTimeout(() => setNotice(""), 3500);
+                    } catch (err) {
+                      setActionError(
+                        err instanceof Error ? err.message : "Failed to delete calendar event."
+                      );
+                      setConfirmDeleteEvent(null);
+                    } finally {
+                      setDeleting(false);
+                    }
+                    return;
                   }
-                  setConfirmDeleteId(null);
+                  setEvents((prev) => prev.filter((x) => x.id !== confirmDeleteEvent.id));
+                  setConfirmDeleteEvent(null);
                 }}
               >
-                Confirm
+                {deleting ? "Removing…" : "Confirm"}
               </Button>
             </>
           }

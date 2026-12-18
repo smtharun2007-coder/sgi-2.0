@@ -341,7 +341,8 @@ export interface StudentCalendarEvent {
   date: string; // YYYY-MM-DD
   timeLabel: string;
   title: string;
-  category: CalendarEventCategory;
+  category: CalendarEventCategory | (string & {});
+  badgeColor?: string;
   locationOrMode: string;
   description: string;
   targetPath?: string;

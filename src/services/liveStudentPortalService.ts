@@ -2304,3 +2304,174 @@ export async function deleteLiveAnnouncementRpc(announcementId: string): Promise
   });
   if (error) throw new Error(error.message);
 }
+
+export type CustomPortalTypeScope = "ANNOUNCEMENT" | "CALENDAR_EVENT";
+
+export interface SavedPortalCategoryType {
+  id: string;
+  scope: CustomPortalTypeScope;
+  type: string;
+  color: string;
+}
+
+export async function fetchLiveCustomPortalTypes(
+  scope: CustomPortalTypeScope
+): Promise<{
+  types: SavedPortalCategoryType[];
+  schemaAvailable: boolean;
+}> {
+  const client = requireLiveClient();
+  const { data, error } = await client
+    .from("custom_portal_types")
+    .select("*")
+    .eq("scope", scope)
+    .order("created_at", { ascending: true });
+
+  if (error) {
+    if (isMissingLeapSchemaError(error)) {
+      return { types: [], schemaAvailable: false };
+    }
+    throw new Error(error.message);
+  }
+
+  return {
+    types: ((data ?? []) as Array<Record<string, any>>).map((row) => ({
+      id: String(row.id ?? ""),
+      scope: row.scope === "ANNOUNCEMENT" ? "ANNOUNCEMENT" : "CALENDAR_EVENT",
+      type: String(row.type_name ?? ""),
+      color: String(row.badge_color ?? "#2563eb"),
+    })),
+    schemaAvailable: true,
+  };
+}
+
+export async function saveLiveCustomPortalTypeRpc(input: {
+  scope: CustomPortalTypeScope;
+  typeName: string;
+  badgeColor: string;
+}): Promise<SavedPortalCategoryType> {
+  const client = requireLiveClient();
+  const { data, error } = await client.rpc("save_custom_portal_type", {
+    p_scope: input.scope,
+    p_type_name: input.typeName,
+    p_badge_color: input.badgeColor,
+  });
+  if (error) throw new Error(error.message);
+  const res = (data ?? {}) as Record<string, any>;
+  return {
+    id: String(res.id ?? ""),
+    scope: res.scope === "ANNOUNCEMENT" ? "ANNOUNCEMENT" : "CALENDAR_EVENT",
+    type: String(res.type_name ?? input.typeName),
+    color: String(res.badge_color ?? input.badgeColor),
+  };
+}
+
+export async function deleteLiveCustomPortalTypeRpc(input: {
+  scope: CustomPortalTypeScope;
+  typeName: string;
+}): Promise<{ deletedCount: number; typeName: string }> {
+  const client = requireLiveClient();
+  const { data, error } = await client.rpc("delete_custom_portal_type", {
+    p_scope: input.scope,
+    p_type_name: input.typeName,
+  });
+  if (error) throw new Error(error.message);
+  const res = (data ?? {}) as Record<string, any>;
+  return {
+    deletedCount: Number(res.deleted_count ?? 0),
+    typeName: String(res.type_name ?? input.typeName),
+  };
+}
+
+export interface LiveMentorCalendarEventItem {
+  id: string;
+  eventDate: string;
+  title: string;
+  eventType: string;
+  badgeColor: string;
+  description: string;
+  authorId: string;
+  authorRole: "mentor" | "admin";
+  createdAt: string;
+}
+
+function mapLiveMentorCalendarRow(row: Record<string, any>): LiveMentorCalendarEventItem {
+  return {
+    id: String(row.id ?? ""),
+    eventDate: String(row.event_date ?? "").slice(0, 10),
+    title: String(row.title ?? ""),
+    eventType: String(row.event_type ?? "Academic Event"),
+    badgeColor: String(row.badge_color ?? "#2563eb"),
+    description: String(row.description ?? ""),
+    authorId: String(row.author_id ?? ""),
+    authorRole: row.author_role === "admin" ? "admin" : "mentor",
+    createdAt: String(row.created_at ?? ""),
+  };
+}
+
+export async function fetchLiveCalendarEventsForViewer(): Promise<{
+  events: LiveMentorCalendarEventItem[];
+  schemaAvailable: boolean;
+}> {
+  const client = requireLiveClient();
+  const { data, error } = await client
+    .from("mentor_calendar_events")
+    .select("*")
+    .order("event_date", { ascending: true })
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    if (isMissingLeapSchemaError(error)) {
+      return { events: [], schemaAvailable: false };
+    }
+    throw new Error(error.message);
+  }
+
+  return {
+    events: ((data ?? []) as Array<Record<string, any>>).map(mapLiveMentorCalendarRow),
+    schemaAvailable: true,
+  };
+}
+
+export async function createLiveMentorCalendarEventsRpc(input: {
+  dates: string[];
+  title: string;
+  eventType: string;
+  badgeColor: string;
+  description?: string;
+}): Promise<{
+  events: LiveMentorCalendarEventItem[];
+  createdCount: number;
+  notifiedCount: number;
+}> {
+  const client = requireLiveClient();
+  const { data, error } = await client.rpc("create_mentor_calendar_events", {
+    p_dates: input.dates,
+    p_title: input.title,
+    p_event_type: input.eventType,
+    p_badge_color: input.badgeColor,
+    p_description: input.description ?? "",
+  });
+  if (error) throw new Error(error.message);
+  const res = (data ?? {}) as Record<string, any>;
+  const rawEvents = Array.isArray(res.events) ? (res.events as Array<Record<string, any>>) : [];
+  return {
+    events: rawEvents.map(mapLiveMentorCalendarRow),
+    createdCount: Number(res.created_count ?? rawEvents.length),
+    notifiedCount: Number(res.notified_count ?? 0),
+  };
+}
+
+export async function deleteLiveMentorCalendarEventRpc(
+  eventId: string
+): Promise<{ deletedId: string }> {
+  const client = requireLiveClient();
+  const { data, error } = await client.rpc("delete_mentor_calendar_event", {
+    p_event_id: eventId,
+  });
+  if (error) throw new Error(error.message);
+  const res = (data ?? {}) as Record<string, any>;
+  return {
+    deletedId: String(res.deleted_id ?? eventId),
+  };
+}

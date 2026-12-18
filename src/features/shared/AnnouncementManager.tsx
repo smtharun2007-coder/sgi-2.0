@@ -12,6 +12,7 @@ import {
   Save,
   Search,
   Send,
+  Trash2,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -27,9 +28,13 @@ import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { getSupabaseClient, isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   deleteLiveAnnouncementRpc,
+  deleteLiveCustomPortalTypeRpc,
   fetchLiveAnnouncementsForViewer,
   fetchLiveAnnouncementTargetingOptions,
+  fetchLiveCustomPortalTypes,
   saveLiveAnnouncementRpc,
+  saveLiveCustomPortalTypeRpc,
+  type SavedPortalCategoryType,
 } from "@/services/liveStudentPortalService";
 import {
   normalizeAnnouncementContentToHtml,
@@ -74,13 +79,7 @@ interface AnnouncementManagerProps {
   portalRole: "admin" | "mentor";
 }
 
-const DEFAULT_TYPES: Array<{ type: string; color: string }> = [
-  { type: "Academic Update", color: "#3B82F6" },
-  { type: "CAT & Exams", color: "#E94560" },
-  { type: "Events & Deadlines", color: "#8B5CF6" },
-  { type: "Administrative Notice", color: "#0D9488" },
-  { type: "General Notice", color: "#6366F1" },
-];
+const DEFAULT_ANNOUNCEMENT_BADGE_COLOR = "#3B82F6";
 
 const DEPARTMENTS = [
   "All",
@@ -106,20 +105,6 @@ const BATCH_NUMBERS: string[] = [
 ];
 const YEARS = ["All", "I Year", "II Year", "III Year", "IV Year"];
 const SECTIONS = ["All", "A", "B", "C", "CSE-A", "CSE-B"];
-
-function extractSavedAnnouncementTypes(
-  list: MentorAnnouncementItem[]
-): Array<{ type: string; color: string }> {
-  const map = new Map<string, string>();
-  DEFAULT_TYPES.forEach((d) => map.set(d.type, d.color));
-  list.forEach((item) => {
-    const label = item.type?.trim();
-    if (label && !map.has(label)) {
-      map.set(label, item.color || "#3B82F6");
-    }
-  });
-  return Array.from(map.entries()).map(([type, color]) => ({ type, color }));
-}
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -163,6 +148,22 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
 
   const [broadcastBusyId, setBroadcastBusyId] = React.useState<string | null>(null);
   const [savingLive, setSavingLive] = React.useState(false);
+  const [deletingType, setDeletingType] = React.useState(false);
+
+  const {
+    data: liveCustomTypesBundle,
+    reload: reloadLiveCustomTypes,
+  } = usePortalQuery(
+    () =>
+      isLiveSupabase
+        ? fetchLiveCustomPortalTypes("ANNOUNCEMENT")
+        : Promise.resolve({ types: [] as SavedPortalCategoryType[], schemaAvailable: true }),
+    [isLiveSupabase, session?.userId, session?.role]
+  );
+
+  const [previewSavedTypes, setPreviewSavedTypes] = React.useState<
+    Array<{ type: string; color: string }>
+  >([]);
 
   const departmentChoices = React.useMemo(() => {
     if (!isLiveSupabase) return DEPARTMENTS;
@@ -226,9 +227,12 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     [isLiveSupabase, liveAnnouncements, announcements]
   );
 
-  const savedTypes = React.useMemo(
-    () => extractSavedAnnouncementTypes(activeSourceList),
-    [activeSourceList]
+  const savedTypes = React.useMemo<Array<{ type: string; color: string }>>(
+    () =>
+      isLiveSupabase
+        ? (liveCustomTypesBundle?.types ?? []).map((t) => ({ type: t.type, color: t.color }))
+        : previewSavedTypes,
+    [isLiveSupabase, liveCustomTypesBundle?.types, previewSavedTypes]
   );
 
   // Composer state
@@ -236,10 +240,20 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
   const [viewMode, setViewMode] = React.useState<"edit" | "preview">("edit");
   const [title, setTitle] = React.useState("");
   const [body, setBody] = React.useState("");
-  const [typeSelect, setTypeSelect] = React.useState<string>(DEFAULT_TYPES[0].type);
+  const [typeSelect, setTypeSelect] = React.useState<string>("__custom");
   const [typeCustom, setTypeCustom] = React.useState("");
-  const [badgeColor, setBadgeColor] = React.useState<string>(DEFAULT_TYPES[0].color);
+  const [badgeColor, setBadgeColor] = React.useState<string>(DEFAULT_ANNOUNCEMENT_BADGE_COLOR);
   const [priority, setPriority] = React.useState<AnnouncementPriority>("Normal");
+  const hasInitializedTypesRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!isLiveSupabase || !liveCustomTypesBundle || hasInitializedTypesRef.current) return;
+    hasInitializedTypesRef.current = true;
+    if (liveCustomTypesBundle.types.length > 0 && !editingId && !typeCustom) {
+      setTypeSelect(liveCustomTypesBundle.types[0].type);
+      setBadgeColor(liveCustomTypesBundle.types[0].color);
+    }
+  }, [editingId, isLiveSupabase, liveCustomTypesBundle, typeCustom]);
 
   // Audience & targeting
   const [targetRole, setTargetRole] = React.useState<AnnouncementTargetRole>(
@@ -289,14 +303,20 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     }
   }, [editingId, isLiveSupabase, liveTargeting, portalRole]);
 
-  const resetComposer = () => {
+  const resetComposer = (overrideSavedTypes?: Array<{ type: string; color: string }>) => {
+    const typesList = overrideSavedTypes ?? savedTypes;
     setEditingId(null);
     setViewMode("edit");
     setTitle("");
     setBody("");
-    setTypeSelect(DEFAULT_TYPES[0].type);
+    if (typesList.length > 0) {
+      setTypeSelect(typesList[0].type);
+      setBadgeColor(typesList[0].color);
+    } else {
+      setTypeSelect("__custom");
+      setBadgeColor(DEFAULT_ANNOUNCEMENT_BADGE_COLOR);
+    }
     setTypeCustom("");
-    setBadgeColor(DEFAULT_TYPES[0].color);
     setPriority("Normal");
     setTargetRole(portalRole === "admin" ? "All" : "Students");
     setRecipientScope(portalRole === "admin" ? "Institutional" : "All Assigned Students");
@@ -330,6 +350,50 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
       const matched = savedTypes.find((t) => t.type === value);
       if (matched) setBadgeColor(matched.color);
     }
+  };
+
+  const handleDeleteAnnouncementType = async () => {
+    if (!canCompose || typeSelect === "__custom" || deletingType || savingLive) return;
+    const targetType = typeSelect;
+    setFormError("");
+    setFeedbackMessage("");
+    if (isLiveSupabase) {
+      setDeletingType(true);
+      try {
+        await deleteLiveCustomPortalTypeRpc({
+          scope: "ANNOUNCEMENT",
+          typeName: targetType,
+        });
+        const remaining = savedTypes.filter((t) => t.type !== targetType);
+        if (remaining.length > 0) {
+          setTypeSelect(remaining[0].type);
+          setBadgeColor(remaining[0].color);
+        } else {
+          setTypeSelect("__custom");
+          setBadgeColor(DEFAULT_ANNOUNCEMENT_BADGE_COLOR);
+        }
+        await reloadLiveCustomTypes();
+        setFeedbackMessage(`Deleted announcement type "${targetType}".`);
+      } catch (err) {
+        setFormError(
+          err instanceof Error ? err.message : "Failed to delete announcement type."
+        );
+      } finally {
+        setDeletingType(false);
+      }
+      return;
+    }
+
+    const remaining = previewSavedTypes.filter((t) => t.type !== targetType);
+    setPreviewSavedTypes(remaining);
+    if (remaining.length > 0) {
+      setTypeSelect(remaining[0].type);
+      setBadgeColor(remaining[0].color);
+    } else {
+      setTypeSelect("__custom");
+      setBadgeColor(DEFAULT_ANNOUNCEMENT_BADGE_COLOR);
+    }
+    setFeedbackMessage(`Deleted announcement type "${targetType}".`);
   };
 
   const handleTargetRoleChange = (nextRole: AnnouncementTargetRole) => {
@@ -470,6 +534,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
 
       setSavingLive(true);
       try {
+        const creatingCustomType = typeSelect === "__custom";
         const res = await saveLiveAnnouncementRpc({
           id: editingId,
           title: title.trim(),
@@ -488,8 +553,29 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
           publishAt: publishAt || null,
           expiresAt: expiresAt || null,
         });
+        let nextTypes = savedTypes;
+        if (
+          creatingCustomType &&
+          resolvedTypeLabel &&
+          liveCustomTypesBundle?.schemaAvailable !== false
+        ) {
+          const savedType = await saveLiveCustomPortalTypeRpc({
+            scope: "ANNOUNCEMENT",
+            typeName: resolvedTypeLabel,
+            badgeColor,
+          }).catch(() => null);
+          if (
+            savedType &&
+            !savedTypes.some(
+              (t) => t.type.toLowerCase() === savedType.type.toLowerCase()
+            )
+          ) {
+            nextTypes = [...savedTypes, { type: savedType.type, color: savedType.color }];
+          }
+          await reloadLiveCustomTypes();
+        }
         const savedTitle = title.trim();
-        resetComposer();
+        resetComposer(nextTypes);
         await reloadLive();
         setFeedbackMessage(
           res.status === "DRAFT"
@@ -509,6 +595,17 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     }
 
     try {
+      let nextTypes = previewSavedTypes;
+      if (
+        typeSelect === "__custom" &&
+        resolvedTypeLabel &&
+        !previewSavedTypes.some(
+          (t) => t.type.toLowerCase() === resolvedTypeLabel.toLowerCase()
+        )
+      ) {
+        nextTypes = [...previewSavedTypes, { type: resolvedTypeLabel, color: badgeColor }];
+        setPreviewSavedTypes(nextTypes);
+      }
       const saved = saveAnnouncement(
         {
           id: editingId ?? undefined,
@@ -531,7 +628,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
         },
         actor
       );
-      resetComposer();
+      resetComposer(nextTypes);
       setFeedbackMessage(
         status === "DRAFT"
           ? `Draft "${saved.title}" saved successfully.`
@@ -744,7 +841,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
                 type="button"
                 size="sm"
                 variant="ghost"
-                onClick={resetComposer}
+                onClick={() => resetComposer()}
                 className="gap-1.5 text-xs"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -839,19 +936,36 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
 
                 <div className="space-y-1.5 md:col-span-3">
                   <Label htmlFor="ann-type">Category / Type</Label>
-                  <select
-                    id="ann-type"
-                    value={typeSelect}
-                    onChange={(e) => handleTypeChange(e.target.value)}
-                    className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {savedTypes.map((t) => (
-                      <option key={t.type} value={t.type}>
-                        {t.type}
-                      </option>
-                    ))}
-                    <option value="__custom">+ Create new type…</option>
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      id="ann-type"
+                      value={typeSelect}
+                      disabled={!canCompose || savingLive || deletingType}
+                      onChange={(e) => handleTypeChange(e.target.value)}
+                      className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {savedTypes.map((t) => (
+                        <option key={t.type} value={t.type}>
+                          {t.type}
+                        </option>
+                      ))}
+                      <option value="__custom">+ Create new type…</option>
+                    </select>
+                    {typeSelect !== "__custom" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon"
+                        disabled={!canCompose || savingLive || deletingType}
+                        onClick={() => void handleDeleteAnnouncementType()}
+                        aria-label={`Delete announcement type ${typeSelect}`}
+                        title={`Delete "${typeSelect}" type`}
+                        className="h-9 w-9 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="space-y-1.5 md:col-span-3">
