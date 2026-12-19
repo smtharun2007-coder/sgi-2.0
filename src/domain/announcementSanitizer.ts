@@ -333,3 +333,26 @@ export function validateAnnouncementAttachmentFile(file: File): void {
     throw new Error(`Attachment "${file.name}" exceeds the 5 MB limit.`);
   }
 }
+
+/**
+ * Validates local files uploaded to the private `sgi-attachments` bucket for announcements.
+ */
+export function validateLiveAnnouncementStorageAttachmentFile(file: File): void {
+  const allowedExt = /\.(png|jpe?g|webp|gif|pdf)$/i;
+  const allowedMime = new Set([
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/webp",
+    "image/gif",
+    "application/pdf",
+  ]);
+  if (!allowedExt.test(file.name) || (file.type && !allowedMime.has(file.type.toLowerCase()))) {
+    throw new Error(
+      `Unsupported live upload "${file.name}". Use PNG, JPG, WEBP, GIF, or PDF (max 5 MB), or attach a Google Drive link on the right.`
+    );
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error(`File "${file.name}" exceeds the 5 MB limit.`);
+  }
+}

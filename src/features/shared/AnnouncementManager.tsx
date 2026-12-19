@@ -40,8 +40,16 @@ import {
   normalizeAnnouncementContentToHtml,
   validateAnnouncementAttachmentFile,
   validateGoogleDriveAttachmentUrl,
+  validateLiveAnnouncementStorageAttachmentFile,
 } from "@/domain/announcementSanitizer";
-import { AnnouncementCard } from "@/features/shared/AnnouncementCard";
+import {
+  AnnouncementCard,
+  toViewableAnnouncementAttachment,
+} from "@/features/shared/AnnouncementCard";
+import {
+  removePrivateStorageFile,
+  uploadPrivateStorageFile,
+} from "@/services/supabaseStorage";
 import {
   DocumentInlineDownloadTrigger,
   DocumentPreviewModal,
@@ -281,6 +289,7 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
   const [publishAt, setPublishAt] = React.useState("");
   const [expiresAt, setExpiresAt] = React.useState("");
   const [attachments, setAttachments] = React.useState<AnnouncementAttachment[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = React.useState(false);
   const [driveLinkUrl, setDriveLinkUrl] = React.useState("");
   const [driveLinkLabel, setDriveLinkLabel] = React.useState("");
   const [customBatchNo, setCustomBatchNo] = React.useState("");
@@ -417,16 +426,54 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
     const files = Array.from(ev.target.files ?? []);
     ev.target.value = "";
     if (files.length === 0) return;
-    if (isLiveSupabase) {
-      setFormError("In live Supabase mode, attach Google Drive / Google Docs links below so recipients can open them directly.");
-      return;
-    }
     if (!canCompose) {
       setFormError("Announcement attachment uploads are disabled in Read-only Preview.");
       return;
     }
 
     setFormError("");
+    if (isLiveSupabase) {
+      if (!session?.userId) {
+        setFormError("Authenticated session required to upload announcement attachments.");
+        return;
+      }
+      setUploadingAttachment(true);
+      const added: AnnouncementAttachment[] = [];
+      try {
+        for (const file of files) {
+          try {
+            validateLiveAnnouncementStorageAttachmentFile(file);
+            const stored = await uploadPrivateStorageFile({
+              file,
+              bucket: "sgi-attachments",
+              folderPrefix: `${session.userId}/announcements`,
+              maxBytes: 5 * 1024 * 1024,
+              previewEnabled: false,
+            });
+            added.push({
+              id: `ATT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+              name: file.name,
+              type: file.type.startsWith("image/") ? "image" : "document",
+              storagePath: stored.storagePath,
+              previewUrl: stored.previewUrl,
+              sizeBytes: stored.sizeBytes,
+              mimeType: stored.mimeType,
+            });
+          } catch (err) {
+            setFormError(
+              err instanceof Error ? err.message : `Unable to upload ${file.name}.`
+            );
+          }
+        }
+        if (added.length > 0) {
+          setAttachments((prev) => [...prev, ...added].slice(0, 8));
+        }
+      } finally {
+        setUploadingAttachment(false);
+      }
+      return;
+    }
+
     const added: AnnouncementAttachment[] = [];
     for (const file of files) {
       try {
@@ -1236,18 +1283,27 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
                 <div className="space-y-1.5 md:col-span-5">
                   <Label htmlFor="ann-attachments" className="text-xs">
                     {isLiveSupabase
-                      ? "Local File Upload (Use Drive Link in Live Mode)"
+                      ? "Upload Image / PDF from Computer (max 5 MB each)"
                       : "Upload File Attachments (max 5 MB each)"}
                   </Label>
                   <Input
                     id="ann-attachments"
                     type="file"
                     multiple
-                    disabled={isLiveSupabase || !canCompose}
-                    accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv"
+                    disabled={!canCompose || uploadingAttachment}
+                    accept={
+                      isLiveSupabase
+                        ? ".png,.jpg,.jpeg,.webp,.gif,.pdf"
+                        : ".png,.jpg,.jpeg,.webp,.gif,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv"
+                    }
                     onChange={handleFileUpload}
                     className="text-xs"
                   />
+                  {uploadingAttachment && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Uploading file to private Storage...
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5 md:col-span-7">
@@ -1295,12 +1351,10 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
                     {attachments.map((att) => (
                       <div key={att.id ?? att.name} className="inline-flex items-center gap-1">
                         <DocumentInlineDownloadTrigger
-                          doc={{
-                            name: att.name,
-                            url: att.previewUrl,
-                            kind: att.type,
-                            subtitle: "Announcement Attachment",
-                          }}
+                          doc={toViewableAnnouncementAttachment(
+                            att,
+                            "Announcement Attachment"
+                          )}
                           onPreview={setPreviewDoc}
                         />
                         <Button
@@ -1308,11 +1362,14 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
                           size="icon"
                           variant="ghost"
                           disabled={!canCompose}
-                          onClick={() =>
+                          onClick={() => {
+                            if (isLiveSupabase && att.storagePath && !editingId) {
+                              void removePrivateStorageFile("sgi-attachments", att.storagePath);
+                            }
                             setAttachments((prev) =>
                               prev.filter((item) => (item.id ?? item.name) !== (att.id ?? att.name))
-                            )
-                          }
+                            );
+                          }}
                           title={`Remove ${att.name}`}
                           className="h-6 w-6 text-muted-foreground hover:text-rose-600"
                         >

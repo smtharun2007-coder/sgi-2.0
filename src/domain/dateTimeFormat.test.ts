@@ -1,12 +1,18 @@
+import fs from "node:fs";
+import path from "node:path";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { validateLiveAnnouncementStorageAttachmentFile } from "@/domain/announcementSanitizer";
 import {
   formatDateTime12h,
   formatDateTimeCompact12h,
   formatTime12h,
 } from "@/lib/dateTimeFormat";
-import { AnnouncementCard } from "@/features/shared/AnnouncementCard";
+import {
+  AnnouncementCard,
+  toViewableAnnouncementAttachment,
+} from "@/features/shared/AnnouncementCard";
 
 describe("12-hour date & time formatting and announcement published timestamps", () => {
   it("formats morning and afternoon/evening timestamps strictly in 12-hour AM/PM format", () => {
@@ -100,5 +106,64 @@ describe("12-hour date & time formatting and announcement published timestamps",
     const noPublishAtMatches = htmlNoPublishAt.match(/16\s+Dec\s+2026,\s*0?8:05\s*PM/gi) ?? [];
     expect(htmlNoPublishAt).toContain("Published:");
     expect(noPublishAtMatches).toHaveLength(1);
+  });
+
+  it("supports live local image/PDF uploads alongside Google Drive links and enforces storage RLS in Migration 0038", () => {
+    const validPng = new File([new Uint8Array([137, 80, 78, 71])], "poster.png", {
+      type: "image/png",
+    });
+    const validPdf = new File([new Uint8Array([37, 80, 68, 70])], "circular.pdf", {
+      type: "application/pdf",
+    });
+    expect(() => validateLiveAnnouncementStorageAttachmentFile(validPng)).not.toThrow();
+    expect(() => validateLiveAnnouncementStorageAttachmentFile(validPdf)).not.toThrow();
+
+    const badDoc = new File(["hello"], "notes.docx", {
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
+    expect(() => validateLiveAnnouncementStorageAttachmentFile(badDoc)).toThrow(/Unsupported live upload/i);
+
+    const driveDoc = toViewableAnnouncementAttachment(
+      {
+        name: "Circular Drive Link",
+        type: "document",
+        previewUrl: "https://drive.google.com/file/d/abc123/view",
+      },
+      "Notice"
+    );
+    expect(driveDoc.resolveUrl).toBeUndefined();
+    expect(driveDoc.url).toBe("https://drive.google.com/file/d/abc123/view");
+
+    const storageDoc = toViewableAnnouncementAttachment(
+      {
+        name: "welcome.png",
+        type: "image",
+        storagePath: "admin-uid-1/announcements/170000_welcome.png",
+        previewUrl: "",
+      },
+      "Notice"
+    );
+    expect(typeof storageDoc.resolveUrl).toBe("function");
+    expect(typeof storageDoc.resolveDownloadUrl).toBe("function");
+
+    const managerSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/shared/AnnouncementManager.tsx"),
+      "utf8"
+    );
+    expect(managerSrc).not.toContain("disabled={isLiveSupabase || !canCompose}");
+    expect(managerSrc).toContain("Upload Image / PDF from Computer (max 5 MB each)");
+    expect(managerSrc).toContain("uploadPrivateStorageFile");
+    expect(managerSrc).toContain("Attach Google Drive / Docs Link (Previewed in portal)");
+
+    const sql0038 = fs.readFileSync(
+      path.join(
+        process.cwd(),
+        "supabase/migrations/202612060038_announcement_attachments_storage.sql"
+      ),
+      "utf8"
+    );
+    expect(sql0038).toContain("CREATE POLICY sgi_attachments_read ON storage.objects");
+    expect(sql0038).toContain("storage.foldername(storage.objects.name)");
+    expect(sql0038).toContain("FROM public.announcements a");
   });
 });

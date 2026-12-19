@@ -2217,7 +2217,8 @@ export async function fetchLiveAnnouncementsForViewer(): Promise<MentorAnnouncem
         id: String(att.id ?? idx),
         name: String(att.name ?? "Attachment"),
         type: att.type === "image" ? "image" : "document",
-        previewUrl: String(att.storagePath ?? att.previewUrl ?? ""),
+        storagePath: att.storagePath ? String(att.storagePath) : undefined,
+        previewUrl: String(att.previewUrl ?? att.storagePath ?? ""),
         sizeBytes: asNumOrNull(att.sizeBytes) ?? undefined,
         mimeType: att.mimeType ? String(att.mimeType) : undefined,
       })),
@@ -2327,7 +2328,21 @@ export async function saveLiveAnnouncementRpc(input: {
     p_target_years: input.targetYears.length > 0 ? input.targetYears : ["All"],
     p_target_sections: input.targetSections.length > 0 ? input.targetSections : ["All"],
     p_recipient_rolls: input.recipientRolls,
-    p_attachments: input.attachments,
+    p_attachments: input.attachments.map((att) => ({
+      id: att.id,
+      name: att.name,
+      type: att.type,
+      ...(att.storagePath
+        ? {
+            storagePath: att.storagePath,
+            previewUrl: "",
+            sizeBytes: att.sizeBytes,
+            mimeType: att.mimeType,
+          }
+        : {
+            previewUrl: att.previewUrl,
+          }),
+    })),
     p_publish_at: input.publishAt ? new Date(input.publishAt).toISOString() : null,
     p_expires_at: input.expiresAt ? new Date(input.expiresAt).toISOString() : null,
   });

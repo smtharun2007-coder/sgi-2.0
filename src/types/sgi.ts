@@ -399,6 +399,7 @@ export interface AnnouncementAttachment {
   name: string;
   type: "image" | "document";
   previewUrl: string;
+  storagePath?: string;
   sizeBytes?: number;
   mimeType?: string;
 }

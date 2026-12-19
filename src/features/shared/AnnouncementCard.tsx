@@ -18,7 +18,38 @@ import {
   isAnnouncementExpired,
   isAnnouncementScheduledForFuture,
 } from "@/services/announcementStore";
-import type { MentorAnnouncementItem } from "@/types/sgi";
+import { resolvePrivateStorageImageUrl } from "@/services/supabaseStorage";
+import type { AnnouncementAttachment, MentorAnnouncementItem } from "@/types/sgi";
+
+export function toViewableAnnouncementAttachment(
+  att: AnnouncementAttachment,
+  subtitle: string
+): ViewableDocument {
+  const isDrive = isGoogleDriveUrl(att.previewUrl);
+  if (att.storagePath && !isDrive) {
+    const sign = async () => {
+      const res = await resolvePrivateStorageImageUrl("sgi-attachments", att.storagePath, 3600);
+      if (!res.url) {
+        throw new Error(res.error || "Unable to access announcement attachment.");
+      }
+      return res.url;
+    };
+    return {
+      name: att.name,
+      url: /^https?:\/\/|^data:/i.test(att.previewUrl) ? att.previewUrl : null,
+      kind: att.type,
+      subtitle,
+      resolveUrl: sign,
+      resolveDownloadUrl: sign,
+    };
+  }
+  return {
+    name: att.name,
+    url: att.previewUrl,
+    kind: isDrive ? "document" : att.type,
+    subtitle,
+  };
+}
 
 interface AnnouncementCardProps {
   announcement: MentorAnnouncementItem;
@@ -263,14 +294,12 @@ export function AnnouncementCard({
                 {attachments.map((att, idx) => (
                   <DocumentInlineDownloadTrigger
                     key={att.id ?? `${att.name}-${idx}`}
-                    doc={{
-                      name: att.name,
-                      url: att.previewUrl,
-                      kind: isGoogleDriveUrl(att.previewUrl) ? "document" : att.type,
-                      subtitle: isGoogleDriveUrl(att.previewUrl)
+                    doc={toViewableAnnouncementAttachment(
+                      att,
+                      isGoogleDriveUrl(att.previewUrl)
                         ? `Google Drive · ${announcement.title}`
-                        : `Announcement · ${announcement.title}`,
-                    }}
+                        : `Announcement · ${announcement.title}`
+                    )}
                     onPreview={(doc) => onPreviewDoc?.(doc)}
                   />
                 ))}
