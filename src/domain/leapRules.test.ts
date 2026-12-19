@@ -508,12 +508,16 @@ describe("Migration 0022 — Live LEAP Events, Sessions, Attendance & Mock Tests
         },
       }),
     }));
-    vi.doMock("@/services/profileMediaService", () => ({
-      fetchLiveStudentAndMentorIdentity: async () => ({
-        student: null,
-        mentor: { name: "Dr. Karthik", mentorCode: "MTG000" },
-      }),
-    }));
+    vi.doMock("@/services/profileMediaService", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/services/profileMediaService")>();
+      return {
+        ...actual,
+        fetchLiveStudentAndMentorIdentity: async () => ({
+          student: null,
+          mentor: { name: "Dr. Karthik", mentorCode: "MTG000" },
+        }),
+      };
+    });
 
     try {
       const roleSvc = await import("@/services/liveRolePortalService");

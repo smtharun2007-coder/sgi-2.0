@@ -32,6 +32,7 @@ import {
   normalizeCatScoreTo100,
   parseCatToken,
   parseSafeBoundedNumber,
+  sortSubjectsDefaultOrder,
   SUBJECT_GRADE_OPTIONS,
   validateFinalCaSubjectEntries,
 } from "@/domain/sgiRules";
@@ -349,8 +350,9 @@ export function SemesterDetailPage() {
       credits: string;
       subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
       internal: "yes" | "no";
+      fromCatalog?: boolean;
     }>
-  >([{ code: "", name: "", credits: "3", subjectType: "Theory", internal: "yes" }]);
+  >([{ code: "", name: "", credits: "3", subjectType: "Theory", internal: "yes", fromCatalog: false }]);
   const [regCatalogMsg, setRegCatalogMsg] = React.useState("");
   const [regCatalogLoading, setRegCatalogLoading] = React.useState(false);
 
@@ -384,7 +386,7 @@ export function SemesterDetailPage() {
   React.useEffect(() => {
     setUploadError("");
     if (isLiveSupabase && liveBundle) {
-      setSubjectsState(liveBundle.subjects);
+      setSubjectsState(sortSubjectsDefaultOrder(liveBundle.subjects));
       setStagedAdditions([]);
       setStagedDeletionIds([]);
       setCat1Saved(liveBundle.cat1Saved);
@@ -611,7 +613,7 @@ export function SemesterDetailPage() {
     setTab("overview");
     setWorkflowToast("");
     if (semester) {
-      setSubjectsState(semester.subjects);
+      setSubjectsState(sortSubjectsDefaultOrder(semester.subjects));
       setStagedAdditions([]);
       setStagedDeletionIds([]);
       setSubmittedAdditions([]);
@@ -682,14 +684,15 @@ export function SemesterDetailPage() {
               credits: String(c.credits),
               subjectType: c.subjectType,
               internal: c.isInternal ? "yes" : "no",
+              fromCatalog: true,
             }))
           );
           setRegCatalogMsg(
-            `Loaded ${catalog.length} institutional curriculum subject(s) for Semester ${semesterNumber}. Review or add subjects below before submitting.`
+            `Loaded ${catalog.length} institutional curriculum subject(s) for Semester ${semesterNumber} with Admin-fixed INTERNAL / NON INTERNAL settings.`
           );
         } else {
           setRegSubjectsDraft([
-            { code: "", name: "", credits: "3", subjectType: "Theory", internal: "yes" },
+            { code: "", name: "", credits: "3", subjectType: "Theory", internal: "yes", fromCatalog: false },
           ]);
           setRegCatalogMsg(
             `No pre-configured curriculum subjects matched Semester ${semesterNumber}. Enter your subjects below to submit with your registration.`
@@ -1234,10 +1237,12 @@ export function SemesterDetailPage() {
         grade: null,
         resultStatus: "Approved",
       }));
-      setSubjectsState((prev) => [
-        ...prev.filter((s) => !stagedDeletionIds.includes(s.id)),
-        ...addedRecords,
-      ]);
+      setSubjectsState((prev) =>
+        sortSubjectsDefaultOrder([
+          ...prev.filter((s) => !stagedDeletionIds.includes(s.id)),
+          ...addedRecords,
+        ])
+      );
       setCaInputs((prev) => {
         const next = { ...prev };
         for (const id of stagedDeletionIds) {
@@ -1993,7 +1998,7 @@ export function SemesterDetailPage() {
                             Submitted Subjects Awaiting Mentor Approval ({submittedSubs.length})
                           </div>
                           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                            {submittedSubs.map((s, idx) => (
+                            {sortSubjectsDefaultOrder(submittedSubs).map((s, idx) => (
                               <div
                                 key={`${String(s.code ?? idx)}-${idx}`}
                                 className="flex items-center justify-between rounded-lg border border-border/70 bg-background/70 px-2.5 py-1.5 font-mono text-[11px]"
@@ -2004,7 +2009,7 @@ export function SemesterDetailPage() {
                                 </span>
                                 <span className="ml-2 shrink-0 text-muted-foreground">
                                   {String(s.credits ?? 0)} cr ·{" "}
-                                  {s.is_internal === false ? "Non-Int" : "Internal"}
+                                  {s.is_internal === false ? "NON INTERNAL" : "INTERNAL"}
                                 </span>
                               </div>
                             ))}
@@ -2090,6 +2095,8 @@ export function SemesterDetailPage() {
                             <select
                               aria-label={`Type for subject ${idx + 1}`}
                               value={row.internal}
+                              disabled={Boolean(row.fromCatalog)}
+                              title={row.fromCatalog ? "Fixed by Admin in Subject Catalog" : "Select INTERNAL or NON INTERNAL"}
                               onChange={(e) => {
                                 const internalVal = e.target.value as "yes" | "no";
                                 setRegSubjectsDraft((prev) =>
@@ -2104,10 +2111,10 @@ export function SemesterDetailPage() {
                                   )
                                 );
                               }}
-                              className="col-span-2 h-8 rounded-md border border-input bg-background px-1.5 text-xs"
+                              className="col-span-2 h-8 rounded-md border border-input bg-background px-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-75"
                             >
-                              <option value="yes">Internal</option>
-                              <option value="no">Lab / Non-Int</option>
+                              <option value="yes">INTERNAL</option>
+                              <option value="no">NON INTERNAL</option>
                             </select>
                             <Button
                               type="button"

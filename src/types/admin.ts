@@ -77,6 +77,7 @@ export interface InstitutionalSubjectConfig {
   shortName: string;
   subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
   credits: number;
+  isInternal: boolean;
   semesterNo: number;
   department: string;
   batchNo: string;

@@ -116,6 +116,8 @@ export function AdminAcademicsPage() {
   const [subFullName, setSubFullName] = React.useState("");
   const [subShortName, setSubShortName] = React.useState("");
   const [subType, setSubType] = React.useState<InstitutionalSubjectConfig["subjectType"]>("Theory");
+  const [subIsInternal, setSubIsInternal] = React.useState<boolean>(true);
+  const subInternalTouchedRef = React.useRef(false);
   const [subCredits, setSubCredits] = React.useState(4);
   const [subSem, setSubSem] = React.useState(5);
   const [subDept, setSubDept] = React.useState("CSE");
@@ -378,6 +380,8 @@ export function AdminAcademicsPage() {
     setSubFullName(sub?.fullName ?? "");
     setSubShortName(sub?.shortName ?? "");
     setSubType(sub?.subjectType ?? "Theory");
+    setSubIsInternal(sub ? sub.isInternal : true);
+    subInternalTouchedRef.current = Boolean(sub);
     setSubCredits(sub?.credits ?? 4);
     setSubSem(sub?.semesterNo ?? 5);
     setSubDept(sub?.department ?? "CSE");
@@ -401,6 +405,7 @@ export function AdminAcademicsPage() {
           shortName: subShortName,
           subjectType: subType,
           credits: subCredits,
+          isInternal: subIsInternal,
           semesterNo: subSem,
           department: subDept,
           batchNo: subBatch,
@@ -414,6 +419,7 @@ export function AdminAcademicsPage() {
           shortName: subShortName,
           subjectType: subType,
           credits: subCredits,
+          isInternal: subIsInternal,
           semesterNo: subSem,
           department: subDept,
           batchNo: subBatch,
@@ -1275,7 +1281,17 @@ export function AdminAcademicsPage() {
                           </TableCell>
                           <TableCell className="text-xs font-medium">{sub.fullName}</TableCell>
                           <TableCell className="text-xs">
-                            {sub.subjectType} · <span className="font-mono">{sub.credits} Cr</span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{sub.subjectType}</span>
+                              <span>·</span>
+                              <span className="font-mono">{sub.credits} Cr</span>
+                              <Badge
+                                variant={sub.isInternal ? "default" : "outline"}
+                                className="text-[10px]"
+                              >
+                                {sub.isInternal ? "INTERNAL" : "NON INTERNAL"}
+                              </Badge>
+                            </div>
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
                             {sub.department} · {sub.batchNo} · Sem {sub.semesterNo}
@@ -1466,20 +1482,39 @@ export function AdminAcademicsPage() {
             <Label className="text-xs">Full Subject Name</Label>
             <Input value={subFullName} onChange={(e) => setSubFullName(e.target.value)} required />
           </div>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div className="space-y-1">
               <Label className="text-xs">Type</Label>
               <select
                 value={subType}
-                onChange={(e) =>
-                  setSubType(e.target.value as InstitutionalSubjectConfig["subjectType"])
-                }
+                onChange={(e) => {
+                  const nextType = e.target.value as InstitutionalSubjectConfig["subjectType"];
+                  setSubType(nextType);
+                  if (!editingSub && !subInternalTouchedRef.current) {
+                    setSubIsInternal(nextType !== "Lab");
+                  }
+                }}
                 className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
               >
                 <option value="Theory">Theory</option>
                 <option value="Lab">Lab</option>
                 <option value="Integrated">Integrated</option>
                 <option value="Elective">Elective</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Evaluation Mode</Label>
+              <select
+                aria-label="Subject Evaluation Mode"
+                value={subIsInternal ? "internal" : "non_internal"}
+                onChange={(e) => {
+                  subInternalTouchedRef.current = true;
+                  setSubIsInternal(e.target.value === "internal");
+                }}
+                className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs font-medium"
+              >
+                <option value="internal">INTERNAL</option>
+                <option value="non_internal">NON INTERNAL</option>
               </select>
             </div>
             <div className="space-y-1">

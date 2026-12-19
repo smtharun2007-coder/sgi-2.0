@@ -237,6 +237,8 @@ export interface AttendanceSubjectSummary {
   id: string;
   code: string;
   subject: string;
+  credits?: number;
+  isInternal?: boolean;
   conducted: number;
   present: number;
   absent: number;

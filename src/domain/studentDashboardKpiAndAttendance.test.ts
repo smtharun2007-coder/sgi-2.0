@@ -10,18 +10,34 @@ function makeDashboardQueryClient(config: {
   academics?: Array<Record<string, unknown>>;
   sessions?: Array<Record<string, unknown>>;
   records?: Array<Record<string, unknown>>;
+  subjectRecords?: Array<Record<string, unknown>>;
 }) {
   const mkChain = (rows: unknown, singleObj?: unknown) => {
+    const allRows = Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : [];
+    const filters: Array<[string, unknown]> = [];
+    const applyFilters = () =>
+      filters.length === 0
+        ? allRows
+        : allRows.filter((row) =>
+            filters.every(
+              ([k, v]) =>
+                !Object.prototype.hasOwnProperty.call(row, k) ||
+                String(row[k] ?? "") === String(v ?? "")
+            )
+          );
     const chain: Record<string, any> = {
       select: () => chain,
-      eq: () => chain,
+      eq: (col: string, val: unknown) => {
+        filters.push([col, val]);
+        return chain;
+      },
       neq: () => chain,
       in: () => chain,
       order: () => chain,
       limit: () => chain,
       maybeSingle: async () => ({ data: singleObj ?? null, error: null }),
       then: (resolve: (val: unknown) => unknown) =>
-        Promise.resolve({ data: rows, error: null }).then(resolve),
+        Promise.resolve({ data: applyFilters(), error: null }).then(resolve),
     };
     return chain;
   };
@@ -35,7 +51,7 @@ function makeDashboardQueryClient(config: {
           current_semester: config.currentSemester ?? 5,
         });
       }
-      if (table === "academic_batches" || table === "batch_semesters") {
+      if (table === "academic_batches" || table === "batch_semesters" || table === "semesters") {
         return mkChain(config.activeBatchSemesters ?? []);
       }
       if (table === "student_semester_workflows") {
@@ -44,7 +60,10 @@ function makeDashboardQueryClient(config: {
       if (table === "student_academics") {
         return mkChain(config.academics ?? []);
       }
-      if (table === "academic_approval_requests" || table === "student_subject_records") {
+      if (table === "student_subject_records") {
+        return mkChain(config.subjectRecords ?? []);
+      }
+      if (table === "academic_approval_requests") {
         return mkChain([]);
       }
       if (table === "attendance_sessions") {
@@ -152,5 +171,85 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(content).toContain('label="Overall Attendance"');
     expect(content).not.toContain('label="Current SGI Score"');
     expect(content).not.toContain('label="Current Sem GPA"');
+  });
+
+  it("does not display Sem 3 subjects or CAT averages under Sem 4 when Sem 4 is OPEN but unregistered", async () => {
+    const fakeClient = makeDashboardQueryClient({
+      batchNo: "86TCS25",
+      currentSemester: 4,
+      activeBatchSemesters: [
+        {
+          id: "sem-4",
+          batch_no: "86TCS25",
+          department: "CSE",
+          semester_no: 4,
+          academic_year_label: "2026 - 2027",
+          status: "OPEN",
+        },
+      ],
+      workflows: [
+        {
+          id: "wf-3",
+          semester_no: 3,
+          academic_year_label: "2026 - 2027",
+          workflow_status: "FINALIZED",
+          cat1_max_marks: 100,
+          cat2_max_marks: 100,
+          cat3_max_marks: 100,
+        },
+      ],
+      academics: [
+        {
+          semester_no: 3,
+          cat1_avg: 72.5,
+          cat2_avg: 81.25,
+          cat3_avg: 76.0,
+          ca_percent: 82.0,
+          gpa: 8.85,
+          cgpa: 8.78,
+          final_sgi: 8.1,
+          sgi_grade: "A (Very Good)",
+          approval_status: "VERIFIED",
+          is_current: true,
+          invalidated_at: null,
+          projects_approval_status: "APPROVED",
+        },
+      ],
+      subjectRecords: [
+        {
+          workflow_id: "wf-3",
+          code: "24CSC31",
+          full_name: "Data Structures",
+          is_internal: true,
+          credits: 4,
+          cat1_state: "published",
+          cat1_marks: 72,
+          cat2_state: "published",
+          cat2_marks: 81,
+          cat3_state: "published",
+          cat3_marks: 76,
+          final_ca_marks: 82,
+        },
+      ],
+    });
+
+    vi.resetModules();
+    vi.doMock("@/lib/supabase", () => ({
+      getSupabaseClient: () => fakeClient,
+      isPreviewAuthEnabled: () => false,
+    }));
+    const { supabaseSemesterWorkflowApi } = await import("@/services/semesterWorkflowService");
+    const summary = await supabaseSemesterWorkflowApi.fetchStudentDashboardSummary("stu-sem4");
+
+    expect(summary.activeSemesterNo).toBe(4);
+    expect(summary.workflowStatus).toBeNull();
+    expect(summary.gpa).toBeNull();
+    expect(summary.subjects).toEqual([]);
+    expect(summary.cat1Avg).toBeNull();
+    expect(summary.cat2Avg).toBeNull();
+    expect(summary.cat3Avg).toBeNull();
+    expect(summary.lastSemNo).toBe(3);
+    expect(summary.lastSemGpa).toBe(8.85);
+    expect(summary.overallSgi).toBe(8.1);
   });
 });

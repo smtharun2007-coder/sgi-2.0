@@ -18,7 +18,7 @@ import {
   type ViewableDocument,
 } from "@/features/shared/DocumentViewer";
 import { ReopenWorkflowDialog } from "@/features/shared/ReopenWorkflowDialog";
-import { normalizeCatScoreTo100 } from "@/domain/sgiRules";
+import { normalizeCatScoreTo100, sortSubjectsDefaultOrder } from "@/domain/sgiRules";
 import {
   HistoricalAcademicResultsPanel,
   buildHistoricalAcademicEntries,
@@ -613,7 +613,9 @@ export function MentorApprovalsPage() {
                           </p>
                         ) : (
                           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                            {asArray(selectedPayload.subjects).map((subj, idx) => (
+                            {sortSubjectsDefaultOrder(
+                              asArray(selectedPayload.subjects) as Array<Record<string, any>>
+                            ).map((subj, idx) => (
                               <div
                                 key={`${String(subj.code ?? idx)}-${idx}`}
                                 className="flex items-center justify-between rounded border border-border/70 bg-muted/20 px-2.5 py-1.5 font-mono text-[11px]"
@@ -624,7 +626,7 @@ export function MentorApprovalsPage() {
                                 </span>
                                 <span className="ml-2 shrink-0 text-muted-foreground">
                                   {formatNum(subj.credits, "0")} cr ·{" "}
-                                  {subj.is_internal === false ? "Non-Int" : "Internal"}
+                                  {subj.is_internal === false ? "NON INTERNAL" : "INTERNAL"}
                                 </span>
                               </div>
                             ))}
@@ -721,7 +723,20 @@ export function MentorApprovalsPage() {
                               </td>
                             </tr>
                           ) : (
-                            asArray(selectedSnapshot.cat_marks).map((row, idx) => (
+                            sortSubjectsDefaultOrder(
+                              asArray(selectedSnapshot.cat_marks).map((row) => {
+                                const paper = asArray(selectedSnapshot.current_papers).find(
+                                  (p) =>
+                                    String(p.subject_record_id ?? "") === String(row.subject_record_id ?? "") ||
+                                    String(p.code ?? "").toUpperCase() === String(row.code ?? "").toUpperCase()
+                                );
+                                return {
+                                  ...row,
+                                  is_internal: true,
+                                  credits: Number(row.credits ?? paper?.credits ?? 0),
+                                } as Record<string, any>;
+                              })
+                            ).map((row, idx) => (
                               <tr key={`${String(row.subject_record_id ?? idx)}`} className="border-t border-border">
                                 <td className="px-2.5 py-1.5">{formatNum(row.code)} · {formatNum(row.full_name)}</td>
                                 <td className="px-2.5 py-1.5 text-center">
@@ -781,7 +796,9 @@ export function MentorApprovalsPage() {
                           asArray(selectedSnapshot.current_papers).length === 0 ? (
                             <li>No active semester subjects recorded.</li>
                           ) : (
-                            asArray(selectedSnapshot.current_papers).map((p, idx) => (
+                            sortSubjectsDefaultOrder(
+                              asArray(selectedSnapshot.current_papers) as Array<Record<string, any>>
+                            ).map((p, idx) => (
                               <li key={`${String(p.subject_record_id ?? idx)}`}>
                                 {formatNum(p.code)} · {formatNum(p.full_name)} ({formatNum(p.credits)} cr
                                 {p.subject_type ? ` · ${formatNum(p.subject_type)}` : ""}

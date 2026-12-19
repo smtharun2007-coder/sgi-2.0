@@ -1,4 +1,4 @@
-import { validateSgiRuleInput } from "@/domain/sgiRules";
+import { compareSubjectsDefaultOrder, validateSgiRuleInput } from "@/domain/sgiRules";
 import { getSupabaseClient } from "@/lib/supabase";
 import {
   MOCK_ADMIN_USERS,
@@ -188,19 +188,22 @@ function buildInitialState(): AdminGovernanceState {
 
   const sem5Subjects =
     MOCK_ALL_SEMESTERS.find((s) => s.semesterNumber === 5)?.subjects ?? [];
-  const subjects: InstitutionalSubjectConfig[] = sem5Subjects.map((sub) => ({
-    id: `SUB-${sub.code}`,
-    code: sub.code,
-    fullName: sub.name,
-    shortName: buildShortName(sub.name),
-    subjectType: mapCategoryToSubjectType(sub.category),
-    credits: sub.credits,
-    semesterNo: sub.semesterNumber,
-    department: "CSE",
-    batchNo: "11TCS20",
-    facultyName: sub.facultyName || "Department Faculty",
-    isActive: true,
-  }));
+  const subjects: InstitutionalSubjectConfig[] = sem5Subjects
+    .map((sub) => ({
+      id: `SUB-${sub.code}`,
+      code: sub.code,
+      fullName: sub.name,
+      shortName: buildShortName(sub.name),
+      subjectType: mapCategoryToSubjectType(sub.category),
+      credits: sub.credits,
+      isInternal: sub.isInternal,
+      semesterNo: sub.semesterNumber,
+      department: "CSE",
+      batchNo: "11TCS20",
+      facultyName: sub.facultyName || "Department Faculty",
+      isActive: true,
+    }))
+    .sort((a, b) => a.semesterNo - b.semesterNo || compareSubjectsDefaultOrder(a, b));
 
   const sgiRuleVersions: SgiRuleVersion[] = [
     {
@@ -803,11 +806,13 @@ export function updateInstitutionalSemesterStatus(
 }
 
 export function createSubjectConfig(
-  input: Omit<InstitutionalSubjectConfig, "id">,
+  input: Omit<InstitutionalSubjectConfig, "id" | "isInternal"> & { isInternal?: boolean },
   actorIdentifier: string
 ): InstitutionalSubjectConfig {
   const current = readState();
   const code = input.code.trim().toUpperCase();
+  const isInternal =
+    typeof input.isInternal === "boolean" ? input.isInternal : input.subjectType !== "Lab";
   if (!code || !input.fullName.trim()) {
     throw new Error("Subject code and full name are required.");
   }
@@ -828,6 +833,7 @@ export function createSubjectConfig(
     ...input,
     id: `SUB-${code}-${Date.now()}`,
     code,
+    isInternal,
     shortName: input.shortName.trim() || buildShortName(input.fullName),
   };
 
@@ -842,7 +848,9 @@ export function createSubjectConfig(
 
   persistState({
     ...current,
-    subjects: [created, ...current.subjects],
+    subjects: [created, ...current.subjects].sort(
+      (a, b) => a.semesterNo - b.semesterNo || compareSubjectsDefaultOrder(a, b)
+    ),
     auditLogs: [entry, ...current.auditLogs].slice(0, 500),
   });
   void mirrorAuditToSupabase(entry);
@@ -881,7 +889,9 @@ export function updateSubjectConfig(
 
   persistState({
     ...current,
-    subjects: current.subjects.map((s) => (s.id === subjectId ? updated : s)),
+    subjects: current.subjects
+      .map((s) => (s.id === subjectId ? updated : s))
+      .sort((a, b) => a.semesterNo - b.semesterNo || compareSubjectsDefaultOrder(a, b)),
     auditLogs: [entry, ...current.auditLogs].slice(0, 500),
   });
   void mirrorAuditToSupabase(entry);

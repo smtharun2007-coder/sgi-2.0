@@ -13,6 +13,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { sortSubjectsDefaultOrder } from "@/domain/sgiRules";
 import type { SubjectMarkRow } from "@/types/sgi";
 
 type SubjectCellDisplay = number | "AB" | "NIL" | null;
@@ -39,9 +40,10 @@ export function SubjectsTableCard({ semester, subjects }: SubjectsTableCardProps
   const [subjectQuery, setSubjectQuery] = React.useState("");
 
   const filteredSubjects = React.useMemo(() => {
+    const ordered = sortSubjectsDefaultOrder(subjects);
     const q = subjectQuery.trim().toLowerCase();
-    if (!q) return subjects;
-    return subjects.filter((sub) => {
+    if (!q) return ordered;
+    return ordered.filter((sub) => {
       const typeLabel = sub.isInternal ? "internal" : "non-internal";
       return (
         sub.name.toLowerCase().includes(q) ||

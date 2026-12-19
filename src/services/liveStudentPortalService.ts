@@ -18,6 +18,7 @@ import {
 import {
   getSgiGradeLabel,
   normalizeCatScoreTo100,
+  sortSubjectsDefaultOrder,
 } from "@/domain/sgiRules";
 import type {
   DailyTimetableAlteration,
@@ -215,46 +216,48 @@ export async function fetchLiveStudentAcademicsOverview(
     const cat3Max = Number(wf.cat3_max_marks ?? defaultRule.cat3_max_marks ?? 100);
     const caMax = Number(wf.ca_max_marks ?? defaultRule.ca_max_marks ?? 100);
 
-    const semSubjs: SemesterSubjectRecord[] = subjectRows
-      .filter((s) => String(s.workflow_id) === String(wf.id) && s.credit_status !== "REMOVED")
-      .map((s) => {
-        const caVal =
-          s.final_ca_marks !== null && s.final_ca_marks !== undefined
-            ? Number.parseFloat(String(s.final_ca_marks))
-            : null;
-        return {
-          id: String(s.id),
-          semesterNumber: semNo,
-          code: String(s.code),
-          name: String(s.full_name),
-          category: mapSubjectCategory(s.category, s.subject_type),
-          credits: Number(s.credits ?? 0),
-          isInternal: Boolean(s.is_internal ?? true),
-          facultyName:
-            s.credit_status === "PENDING_ADDITION"
-              ? "Pending Addition Approval"
-              : s.credit_status === "PENDING_DELETION"
-                ? "Pending Removal Approval"
-                : "Faculty Assigned",
-          cat1: mapMarkCell(s.cat1_state, s.cat1_marks, cat1Max),
-          cat2: mapMarkCell(s.cat2_state, s.cat2_marks, cat2Max),
-          cat3: mapMarkCell(s.cat3_state, s.cat3_marks, cat3Max),
-          assignmentOrPractical: { state: "not_applicable" },
-          finalCa:
-            caVal !== null && Number.isFinite(caVal)
-              ? { state: "published", score: caVal, maxScore: caMax }
-              : { state: "not_published" },
-          endSemExam: { state: "not_applicable" },
-          grade: s.grade ? String(s.grade) : null,
-          resultStatus: wf.sgi_approved
-            ? "Approved"
-            : wf.final_ca_approved
-              ? "Published"
-              : wf.workflow_status === "ACTIVE"
-                ? "Pending Approval"
-                : "Upcoming",
-        };
-      });
+    const semSubjs: SemesterSubjectRecord[] = sortSubjectsDefaultOrder(
+      subjectRows
+        .filter((s) => String(s.workflow_id) === String(wf.id) && s.credit_status !== "REMOVED")
+        .map((s) => {
+          const caVal =
+            s.final_ca_marks !== null && s.final_ca_marks !== undefined
+              ? Number.parseFloat(String(s.final_ca_marks))
+              : null;
+          return {
+            id: String(s.id),
+            semesterNumber: semNo,
+            code: String(s.code),
+            name: String(s.full_name),
+            category: mapSubjectCategory(s.category, s.subject_type),
+            credits: Number(s.credits ?? 0),
+            isInternal: Boolean(s.is_internal ?? true),
+            facultyName:
+              s.credit_status === "PENDING_ADDITION"
+                ? "Pending Addition Approval"
+                : s.credit_status === "PENDING_DELETION"
+                  ? "Pending Removal Approval"
+                  : "Faculty Assigned",
+            cat1: mapMarkCell(s.cat1_state, s.cat1_marks, cat1Max),
+            cat2: mapMarkCell(s.cat2_state, s.cat2_marks, cat2Max),
+            cat3: mapMarkCell(s.cat3_state, s.cat3_marks, cat3Max),
+            assignmentOrPractical: { state: "not_applicable" },
+            finalCa:
+              caVal !== null && Number.isFinite(caVal)
+                ? { state: "published", score: caVal, maxScore: caMax }
+                : { state: "not_published" },
+            endSemExam: { state: "not_applicable" },
+            grade: s.grade ? String(s.grade) : null,
+            resultStatus: wf.sgi_approved
+              ? "Approved"
+              : wf.final_ca_approved
+                ? "Published"
+                : wf.workflow_status === "ACTIVE"
+                  ? "Pending Approval"
+                  : "Upcoming",
+          };
+        })
+    );
 
     const plannedCredits = semSubjs.reduce((sum, s) => sum + s.credits, 0);
     const earnedCredits = wf.final_ca_approved
@@ -744,7 +747,7 @@ export async function fetchLiveStudentAttendanceBundle(
   const semesterNo = activeBatchSem.semesterNo;
   const hasOpenSemester = activeBatchSem.fromOpenSemester;
 
-  const [sessRes, recRes, subjRes, odRes, repRes, ttRes, altRes, calRulesRes, calCfgRes] =
+  const [sessRes, recRes, subjRes, stuSubjRes, odRes, repRes, ttRes, altRes, calRulesRes, calCfgRes] =
     await Promise.all([
     batchNo && hasOpenSemester
       ? client
@@ -763,9 +766,17 @@ export async function fetchLiveStudentAttendanceBundle(
     batchNo && hasOpenSemester
       ? client
           .from("subjects")
-          .select("code, full_name, is_active")
+          .select("code, full_name, subject_type, credits, is_internal, is_active")
           .eq("batch_no", batchNo)
           .eq("semester_no", semesterNo)
+      : Promise.resolve({ data: [], error: null }),
+    hasOpenSemester
+      ? client
+          .from("student_subject_records")
+          .select("code, full_name, subject_type, credits, is_internal")
+          .eq("student_id", studentId)
+          .eq("semester_no", semesterNo)
+          .neq("credit_status", "REMOVED")
       : Promise.resolve({ data: [], error: null }),
     client
       .from("od_requests")
@@ -814,10 +825,35 @@ export async function fetchLiveStudentAttendanceBundle(
   const sessions = (sessRes.data ?? []) as Array<Record<string, any>>;
   const records = (recRes.data ?? []) as Array<Record<string, any>>;
   const subjectCatalog = (subjRes.data ?? []) as Array<Record<string, any>>;
+  const studentRegSubjects = (stuSubjRes.error ? [] : (stuSubjRes.data ?? [])) as Array<Record<string, any>>;
 
   const subjectNameMap = new Map<string, string>();
+  const subjectMetaMap = new Map<string, { isInternal: boolean; credits: number }>();
   for (const s of subjectCatalog) {
+    const codeKey = String(s.code ?? "").trim().toUpperCase();
+    if (!codeKey) continue;
     subjectNameMap.set(String(s.code), String(s.full_name));
+    subjectMetaMap.set(codeKey, {
+      isInternal:
+        typeof s.is_internal === "boolean"
+          ? s.is_internal
+          : String(s.subject_type ?? "") !== "Lab",
+      credits: Number(s.credits ?? 0),
+    });
+  }
+  for (const s of studentRegSubjects) {
+    const codeKey = String(s.code ?? "").trim().toUpperCase();
+    if (!codeKey) continue;
+    if (!subjectNameMap.has(String(s.code))) {
+      subjectNameMap.set(String(s.code), String(s.full_name));
+    }
+    subjectMetaMap.set(codeKey, {
+      isInternal:
+        typeof s.is_internal === "boolean"
+          ? s.is_internal
+          : String(s.subject_type ?? "") !== "Lab",
+      credits: Number(s.credits ?? 0),
+    });
   }
 
   const holidayDates = new Set<string>();
@@ -844,17 +880,24 @@ export async function fetchLiveStudentAttendanceBundle(
     subjectNamesByCode: subjectNameMap,
   });
 
-  const subjects: AttendanceSubjectSummary[] = halfDay.subjects.map((row) => ({
-    id: row.code,
-    code: row.code,
-    subject: row.name,
-    conducted: row.conducted,
-    present: row.present,
-    absent: row.absent,
-    odApproved: row.odApproved,
-    percentage: row.pct,
-    publishState: row.conducted > 0 ? "Published" : "Pending Sync",
-  }));
+  const subjects: AttendanceSubjectSummary[] = sortSubjectsDefaultOrder(
+    halfDay.subjects.map((row) => {
+      const meta = subjectMetaMap.get(String(row.code ?? "").trim().toUpperCase());
+      return {
+        id: row.code,
+        code: row.code,
+        subject: row.name,
+        credits: meta?.credits,
+        isInternal: meta?.isInternal,
+        conducted: row.conducted,
+        present: row.present,
+        absent: row.absent,
+        odApproved: row.odApproved,
+        percentage: row.pct,
+        publishState: row.conducted > 0 ? ("Published" as const) : ("Pending Sync" as const),
+      };
+    })
+  );
 
   const dailyRecords = mapDailyAttendanceRecords(halfDay.dailyRecords, holidayDates);
 

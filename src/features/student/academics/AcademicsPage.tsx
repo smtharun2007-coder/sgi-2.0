@@ -144,8 +144,9 @@ export function AcademicsPage() {
       credits: string;
       subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
       internal: "yes" | "no";
+      fromCatalog?: boolean;
     }>
-  >([{ name: "", code: "", credits: "3", subjectType: "Theory", internal: "yes" }]);
+  >([{ name: "", code: "", credits: "3", subjectType: "Theory", internal: "yes", fromCatalog: false }]);
 
   // Delete semester & delete pending approval confirmations
   const [deleteSemTarget, setDeleteSemTarget] = React.useState<SemesterRecord | null>(null);
@@ -197,14 +198,15 @@ export function AcademicsPage() {
               credits: String(c.credits),
               subjectType: c.subjectType,
               internal: c.isInternal ? "yes" : "no",
+              fromCatalog: true,
             }))
           );
           setCatalogNotice(
-            `Loaded ${catalog.length} curriculum subject(s) for Semester ${semInt}. Review or add subjects below before submitting.`
+            `Loaded ${catalog.length} curriculum subject(s) for Semester ${semInt} with Admin-fixed INTERNAL / NON INTERNAL settings.`
           );
         } else {
           setNewSubjects([
-            { name: "", code: "", credits: "3", subjectType: "Theory", internal: "yes" },
+            { name: "", code: "", credits: "3", subjectType: "Theory", internal: "yes", fromCatalog: false },
           ]);
           setCatalogNotice(
             `No pre-configured curriculum subjects matched Semester ${semInt}. Enter your subjects below to include them in the Mentor approval request.`
@@ -1183,7 +1185,10 @@ export function AcademicsPage() {
                     required
                   />
                   <select
+                    aria-label={`Internal type for subject ${idx + 1}`}
                     value={row.internal}
+                    disabled={Boolean(row.fromCatalog)}
+                    title={row.fromCatalog ? "Fixed by Admin in Subject Catalog" : "Select INTERNAL or NON INTERNAL"}
                     onChange={(e) => {
                       const internalVal = e.target.value as "yes" | "no";
                       setNewSubjects((prev) =>
@@ -1198,10 +1203,10 @@ export function AcademicsPage() {
                         )
                       );
                     }}
-                    className="col-span-2 h-8 rounded-md border border-input bg-background px-1.5 text-xs"
+                    className="col-span-2 h-8 rounded-md border border-input bg-background px-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-75"
                   >
-                    <option value="yes">Internal</option>
-                    <option value="no">Lab / Non-Int</option>
+                    <option value="yes">INTERNAL</option>
+                    <option value="no">NON INTERNAL</option>
                   </select>
                   <Button
                     type="button"

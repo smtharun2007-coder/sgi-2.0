@@ -4,6 +4,7 @@ import {
   evaluateSemesterWorkflowStage,
   isCatMarkFilled,
   normalizeCatScoreTo100,
+  sortSubjectsDefaultOrder,
   SUBJECT_GRADE_OPTIONS,
   type SgiRuleConfig,
   type WorkflowMarkState,
@@ -1756,40 +1757,42 @@ export function mapLiveStudentWorkflowBundle(params: {
       subjectType: String(s.subject_type ?? "Theory"),
     }));
 
-  const subjects: SemesterSubjectRecord[] = params.subjectRows
-    .filter((s) => s.credit_status !== "REMOVED")
-    .map((s) => {
-      const caVal =
-        s.final_ca_marks !== null && s.final_ca_marks !== undefined
-          ? Number.parseFloat(String(s.final_ca_marks))
-          : null;
-      return {
-        id: String(s.id),
-        semesterNumber: Number(s.semester_no ?? params.semesterNo),
-        code: String(s.code),
-        name: String(s.full_name),
-        category: mapSubjectCategory(s.category, s.subject_type),
-        credits: Number(s.credits ?? 0),
-        isInternal: Boolean(s.is_internal),
-        facultyName:
-          s.credit_status === "PENDING_ADDITION"
-            ? "Pending Addition Approval"
-            : s.credit_status === "PENDING_DELETION"
-              ? "Pending Removal Approval"
-              : "Faculty Assigned",
-        cat1: s.is_internal ? toMarkCell(s.cat1_state, s.cat1_marks, cat1Max) : { state: "not_applicable" },
-        cat2: s.is_internal ? toMarkCell(s.cat2_state, s.cat2_marks, cat2Max) : { state: "not_applicable" },
-        cat3: s.is_internal ? toMarkCell(s.cat3_state, s.cat3_marks, cat3Max) : { state: "not_applicable" },
-        assignmentOrPractical: { state: "not_published" },
-        finalCa:
-          caVal !== null && Number.isFinite(caVal)
-            ? { state: "published", score: caVal, maxScore: caMax }
-            : { state: "not_published" },
-        endSemExam: { state: "not_published" },
-        grade: s.grade ? String(s.grade) : null,
-        resultStatus: mapSubjectResultStatus(s.credit_status, s.grade),
-      };
-    });
+  const subjects: SemesterSubjectRecord[] = sortSubjectsDefaultOrder(
+    params.subjectRows
+      .filter((s) => s.credit_status !== "REMOVED")
+      .map((s) => {
+        const caVal =
+          s.final_ca_marks !== null && s.final_ca_marks !== undefined
+            ? Number.parseFloat(String(s.final_ca_marks))
+            : null;
+        return {
+          id: String(s.id),
+          semesterNumber: Number(s.semester_no ?? params.semesterNo),
+          code: String(s.code),
+          name: String(s.full_name),
+          category: mapSubjectCategory(s.category, s.subject_type),
+          credits: Number(s.credits ?? 0),
+          isInternal: Boolean(s.is_internal),
+          facultyName:
+            s.credit_status === "PENDING_ADDITION"
+              ? "Pending Addition Approval"
+              : s.credit_status === "PENDING_DELETION"
+                ? "Pending Removal Approval"
+                : "Faculty Assigned",
+          cat1: s.is_internal ? toMarkCell(s.cat1_state, s.cat1_marks, cat1Max) : { state: "not_applicable" },
+          cat2: s.is_internal ? toMarkCell(s.cat2_state, s.cat2_marks, cat2Max) : { state: "not_applicable" },
+          cat3: s.is_internal ? toMarkCell(s.cat3_state, s.cat3_marks, cat3Max) : { state: "not_applicable" },
+          assignmentOrPractical: { state: "not_published" },
+          finalCa:
+            caVal !== null && Number.isFinite(caVal)
+              ? { state: "published", score: caVal, maxScore: caMax }
+              : { state: "not_published" },
+          endSemExam: { state: "not_published" },
+          grade: s.grade ? String(s.grade) : null,
+          resultStatus: mapSubjectResultStatus(s.credit_status, s.grade),
+        };
+      })
+  );
 
   const requests: WorkflowApprovalRequestRecord[] = params.requestRows.map((row) => ({
     id: String(row.id),
@@ -2466,7 +2469,7 @@ export const supabaseSemesterWorkflowApi = {
 
     const { data, error } = await client
       .from("subjects")
-      .select("code, full_name, short_name, subject_type, credits, department, batch_no, attendance_only")
+      .select("code, full_name, short_name, subject_type, credits, is_internal, department, batch_no, attendance_only")
       .eq("is_active", true)
       .eq("semester_no", params.semesterNo)
       .order("code", { ascending: true });
@@ -2514,11 +2517,16 @@ export const supabaseSemesterWorkflowApi = {
         shortName: String(row.short_name ?? row.full_name ?? code).slice(0, 16),
         subjectType,
         credits: Number(row.credits ?? 0),
-        isInternal: subjectType !== "Lab",
+        isInternal:
+          typeof row.is_internal === "boolean"
+            ? row.is_internal
+            : subjectType !== "Lab",
       });
     }
 
-    return Array.from(byCode.values()).map(({ priority: _p, ...item }) => item);
+    return sortSubjectsDefaultOrder(
+      Array.from(byCode.values()).map(({ priority: _p, ...item }) => item)
+    );
   },
 
   async registerSemester(
@@ -2872,6 +2880,13 @@ export const supabaseSemesterWorkflowApi = {
         });
     const leapRow = !leapRes.error ? ((leapRes.data as Record<string, any> | null) ?? null) : null;
 
+    const activeBatchSem = await resolveActiveBatchSemester(client, {
+      batchNo: String(profileRow.batch_no ?? ""),
+      department: String(profileRow.department ?? ""),
+      fallbackSemester: Number(profileRow.current_semester ?? 1),
+      fallbackAcademicYear: String(profileRow.academic_years ?? ""),
+    });
+
     return {
       student: {
         id: String(profileRow.id),
@@ -2886,7 +2901,7 @@ export const supabaseSemesterWorkflowApi = {
         ),
         batchNo: String(profileRow.batch_no ?? "—"),
         academicYears: String(profileRow.academic_years ?? "—"),
-        currentSemester: Number(profileRow.current_semester ?? 1),
+        currentSemester: activeBatchSem.semesterNo,
         email: String(profileRow.email ?? ""),
         phone: String(profileRow.phone ?? ""),
         assignedMentorCode: String(profileRow.assigned_mentor_code ?? "—"),
@@ -3183,20 +3198,18 @@ export const supabaseSemesterWorkflowApi = {
       resolvedOpenBatchSem = null;
     }
 
-    const latestWf =
-      (resolvedOpenBatchSem?.fromOpenSemester
-        ? workflows.find((w) => Number(w.semester_no) === resolvedOpenBatchSem!.semesterNo)
-        : undefined) ??
-      workflows[0] ??
-      null;
+    const latestWf = resolvedOpenBatchSem?.fromOpenSemester
+      ? workflows.find((w) => Number(w.semester_no) === resolvedOpenBatchSem!.semesterNo) ?? null
+      : workflows[0] ?? null;
     const academicRows = (acadRes.data ?? []) as Array<Record<string, any>>;
 
-    const latestAcad =
-      (latestWf
-        ? academicRows.find((a) => Number(a.semester_no) === Number(latestWf.semester_no))
-        : null) ??
-      academicRows[academicRows.length - 1] ??
-      null;
+    const latestAcad = resolvedOpenBatchSem?.fromOpenSemester
+      ? academicRows.find((a) => Number(a.semester_no) === resolvedOpenBatchSem!.semesterNo) ?? null
+      : (latestWf
+          ? academicRows.find((a) => Number(a.semester_no) === Number(latestWf.semester_no))
+          : null) ??
+        academicRows[academicRows.length - 1] ??
+        null;
 
     const resultState = resolveAcademicResultState(
       latestAcad
@@ -3365,26 +3378,28 @@ export const supabaseSemesterWorkflowApi = {
         return null;
       };
 
-      subjects = ((subjRows ?? []) as Array<Record<string, any>>).map((s) => {
-        const finalCaPercent = toFiniteNullable(s.final_ca_marks);
-        return {
-          code: String(s.code ?? ""),
-          name: String(s.full_name ?? s.code ?? ""),
-          isInternal: Boolean(s.is_internal),
-          credits: Number(s.credits ?? 0),
-          cat1: mapSubjectCatCell(s.cat1_state, s.cat1_marks, latestWf.cat1_max_marks, 50),
-          cat2: mapSubjectCatCell(s.cat2_state, s.cat2_marks, latestWf.cat2_max_marks, 50),
-          cat3: mapSubjectCatCell(s.cat3_state, s.cat3_marks, latestWf.cat3_max_marks, 100),
-          finalCaPercent,
-          status: (
-            resultState.isCurrentVerified
-              ? "Verified"
-              : finalCaPercent !== null
-                ? "CA Submitted"
-                : "In Progress"
-          ) as "Verified" | "CA Submitted" | "In Progress",
-        };
-      });
+      subjects = sortSubjectsDefaultOrder(
+        ((subjRows ?? []) as Array<Record<string, any>>).map((s) => {
+          const finalCaPercent = toFiniteNullable(s.final_ca_marks);
+          return {
+            code: String(s.code ?? ""),
+            name: String(s.full_name ?? s.code ?? ""),
+            isInternal: Boolean(s.is_internal),
+            credits: Number(s.credits ?? 0),
+            cat1: mapSubjectCatCell(s.cat1_state, s.cat1_marks, latestWf.cat1_max_marks, 50),
+            cat2: mapSubjectCatCell(s.cat2_state, s.cat2_marks, latestWf.cat2_max_marks, 50),
+            cat3: mapSubjectCatCell(s.cat3_state, s.cat3_marks, latestWf.cat3_max_marks, 100),
+            finalCaPercent,
+            status: (
+              resultState.isCurrentVerified
+                ? "Verified"
+                : finalCaPercent !== null
+                  ? "CA Submitted"
+                  : "In Progress"
+            ) as "Verified" | "CA Submitted" | "In Progress",
+          };
+        })
+      );
     }
 
     const totalCredits =

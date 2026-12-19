@@ -444,4 +444,124 @@ describe("Migration 0023 & Live Registration / Approval Withdrawal / Coding Prof
     expect(adminUsersSrc).toContain("inspection.openSemester");
     expect(adminAcadSrc).toContain("StudentSemesterInspectionModals");
   });
+
+  it("orders subjects with Internal (credits DESC) before Non-Internal (credits DESC) and enforces Admin is_internal catalog setting", async () => {
+    const { sortSubjectsDefaultOrder } = await import("@/domain/sgiRules");
+    const sample = [
+      { code: "LAB2", name: "Lab Low", isInternal: false, credits: 1 },
+      { code: "INT3B", name: "Int 3B", isInternal: true, credits: 3 },
+      { code: "LAB4", name: "Non-Int High", isInternal: false, credits: 3 },
+      { code: "INT4", name: "Int 4", isInternal: true, credits: 4 },
+      { code: "INT3A", name: "Int 3A", isInternal: true, credits: 3 },
+    ];
+    expect(sortSubjectsDefaultOrder(sample).map((s) => s.code)).toEqual([
+      "INT4",
+      "INT3A",
+      "INT3B",
+      "LAB4",
+      "LAB2",
+    ]);
+
+    vi.resetModules();
+    const mockClient = {
+      from: () => {
+        const rows = [
+          {
+            code: "TH200",
+            full_name: "Non-Internal Theory Course",
+            short_name: "NIT",
+            subject_type: "Theory",
+            credits: 3,
+            is_internal: false,
+            department: "CSE",
+            batch_no: "86TCS25",
+          },
+          {
+            code: "EL100",
+            full_name: "Internal Elective",
+            short_name: "IE",
+            subject_type: "Elective",
+            credits: 3,
+            is_internal: true,
+            department: "CSE",
+            batch_no: "86TCS25",
+          },
+          {
+            code: "CS401",
+            full_name: "Core Theory",
+            short_name: "CT",
+            subject_type: "Theory",
+            credits: 4,
+            is_internal: true,
+            department: "CSE",
+            batch_no: "86TCS25",
+          },
+          {
+            code: "LB100",
+            full_name: "Lab Non-Internal",
+            short_name: "LNI",
+            subject_type: "Lab",
+            credits: 1,
+            is_internal: false,
+            department: "CSE",
+            batch_no: "86TCS25",
+          },
+        ];
+        const b: any = {
+          select: () => b,
+          eq: () => b,
+          order: () => b,
+          then: (resolve: (val: { data: any[]; error: null }) => void) =>
+            resolve({ data: rows, error: null }),
+        };
+        return b;
+      },
+    };
+    vi.doMock("@/lib/supabase", () => ({
+      getSupabaseClient: () => mockClient,
+      isPreviewAuthEnabled: () => false,
+    }));
+
+    const { supabaseSemesterWorkflowApi } = await import(
+      "@/services/semesterWorkflowService"
+    );
+    const catalog = await supabaseSemesterWorkflowApi.fetchCatalogSubjectsForStudent({
+      department: "CSE",
+      batchNo: "86TCS25",
+      semesterNo: 4,
+    });
+    expect(catalog.map((c) => `${c.code}:${c.isInternal ? "INT" : "NON"}`)).toEqual([
+      "CS401:INT",
+      "EL100:INT",
+      "TH200:NON",
+      "LB100:NON",
+    ]);
+
+    const sql0037 = fs.readFileSync(
+      path.join(ROOT, "supabase/migrations/202612060037_subject_catalog_is_internal.sql"),
+      "utf8"
+    );
+    expect(sql0037).toContain("ADD COLUMN IF NOT EXISTS is_internal boolean NOT NULL DEFAULT TRUE");
+    expect(sql0037).toContain("CREATE OR REPLACE FUNCTION public.parse_semester_registration_subjects");
+    expect(sql0037).toContain("v_is_internal := v_catalog_is_internal");
+    expect(sql0037).toContain("CREATE OR REPLACE FUNCTION public.decide_academic_approval");
+
+    const adminAcadSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/admin/academics/AdminAcademicsPage.tsx"),
+      "utf8"
+    );
+    const studentAcadSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/student/academics/AcademicsPage.tsx"),
+      "utf8"
+    );
+    const studentDetailSrc = fs.readFileSync(
+      path.join(ROOT, "src/features/student/academics/SemesterDetailPage.tsx"),
+      "utf8"
+    );
+    expect(adminAcadSrc).toContain("Subject Evaluation Mode");
+    expect(adminAcadSrc).toContain('<option value="internal">INTERNAL</option>');
+    expect(adminAcadSrc).toContain('<option value="non_internal">NON INTERNAL</option>');
+    expect(studentAcadSrc).toContain("disabled={Boolean(row.fromCatalog)}");
+    expect(studentDetailSrc).toContain("disabled={Boolean(row.fromCatalog)}");
+  });
 });

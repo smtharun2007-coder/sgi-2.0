@@ -19,6 +19,7 @@ import {
   formatCatOutOf100Total,
   getSgiGradeLabel,
   normalizeCatScoreTo100,
+  sortSubjectsDefaultOrder,
 } from "@/domain/sgiRules";
 import { DocumentPreviewModal, type ViewableDocument } from "@/features/shared/DocumentViewer";
 import { SignedAcademicDocumentCard } from "@/features/shared/SignedAcademicDocumentCard";
@@ -589,7 +590,7 @@ export function StudentSemesterInspectionModals({
                           </tr>
                         </thead>
                         <tbody>
-                          {selectedSemester.subjects.map((sub) => (
+                          {sortSubjectsDefaultOrder(selectedSemester.subjects).map((sub) => (
                             <tr key={sub.id} className="border-t border-border">
                               <td className="px-2.5 py-1.5 font-medium">
                                 {sub.name}{" "}

@@ -1,5 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { validateSgiRuleInput, type SgiRuleValidationInput } from "@/domain/sgiRules";
+import {
+  compareSubjectsDefaultOrder,
+  validateSgiRuleInput,
+  type SgiRuleValidationInput,
+} from "@/domain/sgiRules";
 import {
   checkSupabaseConnectivity,
   getSupabaseClient,
@@ -379,6 +383,10 @@ function mapSubjectRow(row: Record<string, any>): InstitutionalSubjectConfig {
     shortName: String(row.short_name),
     subjectType: row.subject_type as InstitutionalSubjectConfig["subjectType"],
     credits: Number(row.credits),
+    isInternal:
+      typeof row.is_internal === "boolean"
+        ? row.is_internal
+        : String(row.subject_type ?? "") !== "Lab",
     semesterNo: Number(row.semester_no),
     department: String(row.department),
     batchNo: String(row.batch_no),
@@ -1263,7 +1271,9 @@ export async function fetchAcademicConfiguration(
     academicYears: (ayRes.data ?? []).map((y) => mapAcademicYearRow(y as Record<string, any>)),
     batches: (batchRes.data ?? []).map((b) => mapBatchRow(b as Record<string, any>)),
     semesters: (semRes.data ?? []).map((s) => mapSemesterRow(s as Record<string, any>)),
-    subjects: (subRes.data ?? []).map((s) => mapSubjectRow(s as Record<string, any>)),
+    subjects: (subRes.data ?? [])
+      .map((s) => mapSubjectRow(s as Record<string, any>))
+      .sort((a, b) => a.semesterNo - b.semesterNo || compareSubjectsDefaultOrder(a, b)),
     sgiRuleVersions: (ruleRes.data ?? []).map((r) => mapSgiRuleRow(r as Record<string, any>)),
     summaryStats,
   };
@@ -1528,7 +1538,7 @@ export async function updateSemesterAttendanceLinkInDb(
 }
 
 export async function createSubjectInDb(
-  input: Omit<InstitutionalSubjectConfig, "id">,
+  input: Omit<InstitutionalSubjectConfig, "id" | "isInternal"> & { isInternal?: boolean },
   clientOverride?: SupabaseClient | null
 ): Promise<InstitutionalSubjectConfig> {
   const { client } = await requireAuthenticatedAdminClient(clientOverride);
@@ -1537,6 +1547,8 @@ export async function createSubjectInDb(
   const shortName = input.shortName.trim() || buildShortName(fullName);
   const dept = input.department.trim();
   const batch = input.batchNo.trim().toUpperCase();
+  const isInternal =
+    typeof input.isInternal === "boolean" ? input.isInternal : input.subjectType !== "Lab";
 
   if (!code || !fullName) throw new Error("Subject code and full name are required.");
   if (!dept || !batch) throw new Error("Department and batch number are required.");
@@ -1555,6 +1567,7 @@ export async function createSubjectInDb(
       short_name: shortName,
       subject_type: input.subjectType,
       credits: input.credits,
+      is_internal: isInternal,
       semester_no: input.semesterNo,
       department: dept,
       batch_no: batch,
@@ -1576,6 +1589,7 @@ export async function createSubjectInDb(
       full_name: fullName,
       semester_no: input.semesterNo,
       credits: input.credits,
+      is_internal: isInternal,
       batch_no: batch,
     },
     reason: "Created institutional subject",
@@ -1597,6 +1611,7 @@ export async function updateSubjectInDb(
   const nextCredits = patch.credits ?? previous.credits;
   const nextSem = patch.semesterNo ?? previous.semesterNo;
   const nextActive = patch.isActive ?? previous.isActive;
+  const nextIsInternal = patch.isInternal ?? previous.isInternal;
 
   if (!nextCode || !nextFullName) {
     throw new Error("Subject code and full name are required.");
@@ -1616,6 +1631,7 @@ export async function updateSubjectInDb(
       short_name: nextShortName,
       subject_type: patch.subjectType ?? previous.subjectType,
       credits: nextCredits,
+      is_internal: nextIsInternal,
       semester_no: nextSem,
       department: (patch.department ?? previous.department).trim(),
       batch_no: (patch.batchNo ?? previous.batchNo).trim().toUpperCase(),

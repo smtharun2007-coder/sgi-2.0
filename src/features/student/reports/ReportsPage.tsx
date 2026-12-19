@@ -30,6 +30,7 @@ import {
   formatCatOutOf100Total,
   getSgiGradeLabel,
   normalizeCatScoreTo100,
+  sortSubjectsDefaultOrder,
 } from "@/domain/sgiRules";
 import {
   fetchLiveStudentAcademicsOverview,
@@ -136,7 +137,9 @@ export function ReportsPage() {
       const activeSem =
         acad.semesters.find((s) => s.status === "In Progress") ??
         acad.semesters[acad.semesters.length - 1];
-      const catRows: SubjectMarkRow[] = (activeSem?.subjects ?? []).map((sub) => {
+      const catRows: SubjectMarkRow[] = sortSubjectsDefaultOrder(
+        activeSem?.subjects ?? []
+      ).map((sub) => {
         const c1 = extractCatCellValue(sub.cat1);
         const c2 = extractCatCellValue(sub.cat2);
         const c3 = extractCatCellValue(sub.cat3);
@@ -296,7 +299,7 @@ export function ReportsPage() {
     ? allSemesters.find((s) => s.semesterNumber === selectedSemesterObj.semesterNumber - 1)
     : undefined;
 
-  const semesterSubjects = selectedSemesterObj?.subjects ?? [];
+  const semesterSubjects = sortSubjectsDefaultOrder(selectedSemesterObj?.subjects ?? []);
   const semesterInternalSubjects = semesterSubjects.filter((s) => s.isInternal);
   const semesterCatTotals = calculateCatTotals(
     semesterInternalSubjects.map((s) => {
@@ -385,18 +388,25 @@ export function ReportsPage() {
     }
   };
 
-  const semesterAttendanceRows = liveReportData.attendanceSubjects.map((sub) => ({
-    id: sub.id,
-    code: sub.code,
-    subject: sub.subject,
-    credits:
-      semesterSubjects.find((s) => s.code.toUpperCase() === sub.code.toUpperCase())?.credits ?? 0,
-    conducted: sub.conducted,
-    present: sub.present,
-    odApproved: sub.odApproved,
-    absent: sub.absent,
-    percentage: sub.percentage,
-  }));
+  const semesterAttendanceRows = sortSubjectsDefaultOrder(
+    liveReportData.attendanceSubjects.map((sub) => {
+      const matched = semesterSubjects.find(
+        (s) => s.code.toUpperCase() === sub.code.toUpperCase()
+      );
+      return {
+        id: sub.id,
+        code: sub.code,
+        subject: sub.subject,
+        isInternal: matched?.isInternal ?? sub.isInternal,
+        credits: matched?.credits ?? sub.credits ?? 0,
+        conducted: sub.conducted,
+        present: sub.present,
+        odApproved: sub.odApproved,
+        absent: sub.absent,
+        percentage: sub.percentage,
+      };
+    })
+  );
 
   const selectedSemNo = selectedSemesterObj?.semesterNumber ?? resolvedProfile.currentSemester;
   const selectedAy = selectedSemesterObj?.academicYear ?? resolvedProfile.currentAcademicYear;

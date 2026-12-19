@@ -215,4 +215,71 @@ describe("Student Dashboard, Profile Media & About/Support UI Enhancements", () 
       vi.unstubAllGlobals();
     }
   });
+
+  it("parses student academicYears into Year From and Year To fields in MyProfilePage", async () => {
+    const profileTsx = fs.readFileSync(
+      path.join(ROOT_DIR, "src/features/student/profile/MyProfilePage.tsx"),
+      "utf8"
+    );
+    expect(profileTsx).toContain("parseAcademicYearRange(s.academicYears)");
+    expect(profileTsx).toContain("setYearFrom(parsedRange.from)");
+    expect(profileTsx).toContain("setYearTo(parsedRange.to)");
+
+    const { parseAcademicYearRange } = await import("@/features/student/profile/MyProfilePage");
+    expect(parseAcademicYearRange("2025 - 2029")).toEqual({ from: "2025", to: "2029" });
+    expect(parseAcademicYearRange("2025-2029")).toEqual({ from: "2025", to: "2029" });
+    expect(parseAcademicYearRange("2024 – 2028")).toEqual({ from: "2024", to: "2028" });
+    expect(parseAcademicYearRange("")).toEqual({ from: "", to: "" });
+  });
+
+  it("resolves active OPEN batch semester across Mentor views instead of relying on stale profile current_semester", async () => {
+    const liveRoleSrc = fs.readFileSync(
+      path.join(ROOT_DIR, "src/services/liveRolePortalService.ts"),
+      "utf8"
+    );
+    const workflowSrc = fs.readFileSync(
+      path.join(ROOT_DIR, "src/services/semesterWorkflowService.ts"),
+      "utf8"
+    );
+
+    expect(liveRoleSrc).toContain("pickActiveBatchSemesterRow");
+    expect(workflowSrc).toContain("activeBatchSem.semesterNo");
+
+    const { pickActiveBatchSemesterRow } = await import("@/services/profileMediaService");
+    const picked = pickActiveBatchSemesterRow(
+      [
+        { batch_no: "86TCS25", department: "CSE", semester_no: 1, academic_year_label: "2025 - 2026", status: "LOCKED" },
+        { batch_no: "86TCS25", department: "CSE", semester_no: 2, academic_year_label: "2025 - 2026", status: "LOCKED" },
+        { batch_no: "86TCS25", department: "CSE", semester_no: 3, academic_year_label: "2026 - 2027", status: "LOCKED" },
+        { batch_no: "86TCS25", department: "CSE", semester_no: 4, academic_year_label: "2026 - 2027", status: "OPEN" },
+      ],
+      "86TCS25",
+      "CSE"
+    );
+    expect(picked).toEqual({ semesterNo: 4, academicYearLabel: "2026 - 2027" });
+  });
+
+  it("auto-finalizes reopened legacy FINAL_CA_GRADES approvals from verified historical_snapshots in Migration 0036", () => {
+    const sql0036 = fs.readFileSync(
+      path.join(
+        ROOT_DIR,
+        "supabase/migrations/202612060036_legacy_final_ca_auto_finalize_with_sgi_snapshot.sql"
+      ),
+      "utf8"
+    );
+
+    expect(sql0036).toContain("CREATE OR REPLACE FUNCTION public.decide_academic_approval");
+    expect(sql0036).toContain("SECURITY DEFINER");
+    expect(sql0036).toContain("SET search_path = pg_catalog, public, pg_temp");
+    expect(sql0036).toContain("v_wf.student_id = auth.uid()");
+    expect(sql0036).toContain("v_submitted_subjects");
+    expect(sql0036).toContain("v_acad.is_historical_legacy IS TRUE");
+    expect(sql0036).toContain("COALESCE(v_last_hist->>'reopened_step', '') = 'FINAL_CA_GRADES'");
+    expect(sql0036).toContain("COALESCE(v_last_hist->>'approval_status', '') = 'VERIFIED'");
+    expect(sql0036).toContain("v_restored_legacy_sgi := TRUE");
+    expect(sql0036).toContain("sgi_submitted = TRUE");
+    expect(sql0036).toContain("sgi_approved = TRUE");
+    expect(sql0036).toContain("workflow_status = 'FINALIZED'");
+    expect(sql0036).toContain("GRANT EXECUTE ON FUNCTION public.decide_academic_approval(uuid, text, text) TO authenticated;");
+  });
 });

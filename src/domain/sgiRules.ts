@@ -874,3 +874,47 @@ export function validateFinalCaSubjectEntries(
 
   return { ok: true, validated };
 }
+
+export interface SortableSubjectItem {
+  isInternal?: boolean | null;
+  is_internal?: boolean | null;
+  credits?: number | null;
+  code?: string | null;
+  name?: string | null;
+  fullName?: string | null;
+  full_name?: string | null;
+}
+
+/**
+ * Canonical display order for subjects across all portals, modals, attendance summaries, and reports:
+ * 1) Internal subjects first (isInternal !== false)
+ * 2) Highest credits to lowest credits
+ * 3) Subject code A-Z, then subject name A-Z
+ */
+export function compareSubjectsDefaultOrder(
+  a: SortableSubjectItem,
+  b: SortableSubjectItem
+): number {
+  const aRawInt = a.isInternal !== undefined && a.isInternal !== null ? a.isInternal : a.is_internal;
+  const bRawInt = b.isInternal !== undefined && b.isInternal !== null ? b.isInternal : b.is_internal;
+  const aInt = aRawInt !== false ? 1 : 0;
+  const bInt = bRawInt !== false ? 1 : 0;
+  if (aInt !== bInt) return bInt - aInt;
+
+  const aCr = Number.isFinite(Number(a.credits)) ? Number(a.credits) : 0;
+  const bCr = Number.isFinite(Number(b.credits)) ? Number(b.credits) : 0;
+  if (aCr !== bCr) return bCr - aCr;
+
+  const aCode = String(a.code ?? "").trim().toUpperCase();
+  const bCode = String(b.code ?? "").trim().toUpperCase();
+  const codeCmp = aCode.localeCompare(bCode);
+  if (codeCmp !== 0) return codeCmp;
+
+  const aName = String(a.fullName ?? a.full_name ?? a.name ?? "").trim();
+  const bName = String(b.fullName ?? b.full_name ?? b.name ?? "").trim();
+  return aName.localeCompare(bName);
+}
+
+export function sortSubjectsDefaultOrder<T extends SortableSubjectItem>(items: readonly T[]): T[] {
+  return [...items].sort(compareSubjectsDefaultOrder);
+}

@@ -1078,7 +1078,7 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
 
       expect(overview.semesters).toHaveLength(1);
       const subjects = overview.semesters[0].subjects;
-      expect(subjects.map((s) => s.code)).toEqual(["CS3501", "CS3511", "OE3591", "CS3551"]);
+      expect(subjects.map((s) => s.code)).toEqual(["CS3501", "CS3551", "OE3591", "CS3511"]);
 
       expect(subjects[0]).toMatchObject({
         code: "CS3501",
@@ -1092,12 +1092,12 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
         grade: "A+",
       });
       expect(subjects[1]).toMatchObject({
-        code: "CS3511",
-        name: "Compiler Lab",
-        category: "Lab / Practical",
-        facultyName: "Pending Removal Approval",
-        finalCa: { state: "not_published" },
-        grade: null,
+        code: "CS3551",
+        name: "Distributed Systems",
+        category: "Professional Elective",
+        facultyName: "Faculty Assigned",
+        finalCa: { state: "published", score: 0, maxScore: 100 },
+        grade: "B+",
       });
       expect(subjects[2]).toMatchObject({
         code: "OE3591",
@@ -1109,12 +1109,12 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
         grade: null,
       });
       expect(subjects[3]).toMatchObject({
-        code: "CS3551",
-        name: "Distributed Systems",
-        category: "Professional Elective",
-        facultyName: "Faculty Assigned",
-        finalCa: { state: "published", score: 0, maxScore: 100 },
-        grade: "B+",
+        code: "CS3511",
+        name: "Compiler Lab",
+        category: "Lab / Practical",
+        facultyName: "Pending Removal Approval",
+        finalCa: { state: "not_published" },
+        grade: null,
       });
     } finally {
       vi.doUnmock("@/lib/supabase");

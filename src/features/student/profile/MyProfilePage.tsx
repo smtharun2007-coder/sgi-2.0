@@ -42,6 +42,17 @@ import {
   persistStudentSignatureUpload,
 } from "@/services/profileMediaService";
 
+export function parseAcademicYearRange(raw: string): { from: string; to: string } {
+  const matches = String(raw ?? "").match(/\b\d{4}\b/g) ?? [];
+  if (matches.length >= 2) {
+    return { from: matches[0] ?? "", to: matches[1] ?? "" };
+  }
+  if (matches.length === 1) {
+    return { from: matches[0] ?? "", to: "" };
+  }
+  return { from: "", to: "" };
+}
+
 export function MyProfilePage() {
   const { session, updateSessionProfile, changePassword, signOutMock } = useMockAuth();
   const { theme } = useTheme();
@@ -123,6 +134,9 @@ export function MyProfilePage() {
     if (s.department) setDepartment(s.department);
     if (s.batchNo) setBatchNo(s.batchNo);
     if (s.classSection) setClassSection(s.classSection);
+    const parsedRange = parseAcademicYearRange(s.academicYears);
+    if (parsedRange.from) setYearFrom(parsedRange.from);
+    if (parsedRange.to) setYearTo(parsedRange.to);
     if (s.email) setEmail(s.email);
     if (s.phone) setPhone(s.phone);
     setPhotoPreview(s.photoUrl);

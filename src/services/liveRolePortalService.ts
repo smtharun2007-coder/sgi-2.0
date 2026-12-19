@@ -17,8 +17,9 @@ import {
   SAP_CATEGORIES,
   computeStudentSapSemesterSummary,
 } from "@/domain/sapRules";
-import { getSgiGradeLabel } from "@/domain/sgiRules";
+import { getSgiGradeLabel, sortSubjectsDefaultOrder } from "@/domain/sgiRules";
 import type { LiveMonthlyAttendanceReport } from "@/services/liveStudentPortalService";
+import { pickActiveBatchSemesterRow, type BatchSemesterRow } from "@/services/profileMediaService";
 import {
   resolveAcademicResultState,
   supabaseSemesterWorkflowApi,
@@ -185,7 +186,7 @@ export async function fetchLiveMentorDashboardBundle(
   const mentorId = session.userId;
   if (!mentorId) throw new Error("Authenticated mentor session required.");
 
-  const [ownProf, cohortRes, approvals, leapRes, odRes, regRes] = await Promise.all([
+  const [ownProf, cohortRes, openSemRes, approvals, leapRes, odRes, regRes] = await Promise.all([
     fetchLiveOwnProfileDetails(session),
     client
       .from("profiles")
@@ -195,6 +196,10 @@ export async function fetchLiveMentorDashboardBundle(
       .eq("role", "student")
       .eq("assigned_mentor_id", mentorId)
       .order("identifier", { ascending: true }),
+    client
+      .from("semesters")
+      .select("semester_no, academic_year_label, batch_no, department, status")
+      .eq("status", "OPEN"),
     supabaseSemesterWorkflowApi.fetchMentorApprovalQueue(),
     client
       .from("leap_applications")
@@ -213,6 +218,7 @@ export async function fetchLiveMentorDashboardBundle(
 
   if (cohortRes.error) throw new Error(cohortRes.error.message);
 
+  const openSemRows = (openSemRes.error ? [] : (openSemRes.data ?? [])) as BatchSemesterRow[];
   const studentRows = (cohortRes.data ?? []) as Array<Record<string, any>>;
   const studentIds = studentRows.map((s) => String(s.id));
 
@@ -252,16 +258,19 @@ export async function fetchLiveMentorDashboardBundle(
 
   const students: MentorAssignedStudent[] = studentRows.map((s) => {
     const metrics = acadByStudent.get(String(s.id));
+    const dept = String(s.department ?? ownProf.department);
+    const batch = String(s.batch_no ?? "");
+    const activeBatchSem = pickActiveBatchSemesterRow(openSemRows, batch, dept);
     return {
       id: String(s.id),
       rollNo: String(s.roll_no || s.identifier || ""),
       regNo: String(s.reg_no ?? "—"),
       name: String(s.name ?? ""),
-      department: String(s.department ?? ownProf.department),
+      department: dept,
       classSection: String(s.class_section || `${s.year_label ?? ""} ${s.section ?? ""}`.trim() || "—"),
-      batchNo: String(s.batch_no ?? "—"),
+      batchNo: batch || "—",
       academicYears: String(s.academic_years ?? "—"),
-      currentSemester: Number(s.current_semester ?? 1),
+      currentSemester: activeBatchSem?.semesterNo ?? Number(s.current_semester ?? 1),
       email: String(s.email ?? ""),
       phone: String(s.phone ?? ""),
       latestGpa: metrics?.gpa ?? 0,
@@ -474,7 +483,7 @@ export async function fetchLiveRoleAttendanceBundle(
     studentsQuery,
     client
       .from("subjects")
-      .select("code, full_name, short_name, subject_type, credits, department, faculty_name, batch_no, semester_no, attendance_only")
+      .select("code, full_name, short_name, subject_type, credits, is_internal, department, faculty_name, batch_no, semester_no, attendance_only")
       .eq("is_active", true),
     client.from("attendance_sessions").select("*").order("session_date", { ascending: false }).limit(250),
     client.from("attendance_records").select("id, session_id, student_id, roll_no, mark_status").limit(2000),
@@ -511,14 +520,21 @@ export async function fetchLiveRoleAttendanceBundle(
   if (recRes.error) throw new Error(recRes.error.message);
   if (odRes.error) throw new Error(odRes.error.message);
 
-  const students = ((stuRes.data ?? []) as Array<Record<string, any>>).map((s) => ({
-    id: String(s.id),
-    rollNo: String(s.roll_no || s.identifier || ""),
-    name: String(s.name ?? ""),
-    batchNo: String(s.batch_no ?? ""),
-    department: String(s.department ?? ""),
-    currentSemester: Number(s.current_semester ?? 1),
-  }));
+  const semRowsRaw = (semRes.error ? [] : (semRes.data ?? [])) as Array<Record<string, any>>;
+  const openSemRowsForAtt = semRowsRaw as BatchSemesterRow[];
+  const students = ((stuRes.data ?? []) as Array<Record<string, any>>).map((s) => {
+    const batch = String(s.batch_no ?? "");
+    const dept = String(s.department ?? "");
+    const activeBatchSem = pickActiveBatchSemesterRow(openSemRowsForAtt, batch, dept);
+    return {
+      id: String(s.id),
+      rollNo: String(s.roll_no || s.identifier || ""),
+      name: String(s.name ?? ""),
+      batchNo: batch,
+      department: dept,
+      currentSemester: activeBatchSem?.semesterNo ?? Number(s.current_semester ?? 1),
+    };
+  });
   const studentNameMap = new Map(students.map((s) => [s.id, s.name]));
 
   return {
@@ -546,18 +562,24 @@ export async function fetchLiveRoleAttendanceBundle(
       updatedAt: s.updated_at ? String(s.updated_at) : "",
     })),
     students,
-    subjects: ((subjRes.data ?? []) as Array<Record<string, any>>).map((s) => ({
-      code: String(s.code),
-      fullName: String(s.full_name),
-      shortName: String(s.short_name ?? s.full_name ?? s.code),
-      subjectType: (String(s.subject_type ?? "Theory") as "Theory" | "Lab" | "Integrated" | "Elective"),
-      credits: Number(s.credits ?? 0),
-      department: String(s.department ?? ""),
-      facultyName: String(s.faculty_name ?? ""),
-      batchNo: String(s.batch_no),
-      semesterNo: Number(s.semester_no),
-      attendanceOnly: Boolean(s.attendance_only),
-    })),
+    subjects: sortSubjectsDefaultOrder(
+      ((subjRes.data ?? []) as Array<Record<string, any>>).map((s) => ({
+        code: String(s.code),
+        fullName: String(s.full_name),
+        shortName: String(s.short_name ?? s.full_name ?? s.code),
+        subjectType: (String(s.subject_type ?? "Theory") as "Theory" | "Lab" | "Integrated" | "Elective"),
+        credits: Number(s.credits ?? 0),
+        isInternal:
+          typeof s.is_internal === "boolean"
+            ? s.is_internal
+            : String(s.subject_type ?? "") !== "Lab",
+        department: String(s.department ?? ""),
+        facultyName: String(s.faculty_name ?? ""),
+        batchNo: String(s.batch_no),
+        semesterNo: Number(s.semester_no),
+        attendanceOnly: Boolean(s.attendance_only),
+      }))
+    ),
     sessions: ((sessRes.data ?? []) as Array<Record<string, any>>).map((s) => ({
       id: String(s.id),
       batchNo: String(s.batch_no),
@@ -1624,6 +1646,7 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
   const [
     stuRes,
     tierRes,
+    openSemRes,
     acadRes,
     codingRes,
     batchRes,
@@ -1642,6 +1665,10 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
   ] = await Promise.all([
     stuQ,
     Promise.resolve(tierQ).catch(() => ({ data: null, error: { code: "42703", message: "missing" } })),
+    client
+      .from("semesters")
+      .select("semester_no, academic_year_label, batch_no, department, status")
+      .eq("status", "OPEN"),
     client
       .from("student_academics")
       .select("student_id, semester_no, cgpa, attendance_pct, final_sgi, sgi_grade, approval_status, projects_approval_status, is_current, invalidated_at")
@@ -1726,20 +1753,24 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
     }
   }
 
+  const openLeapSemRows = (openSemRes.error ? [] : (openSemRes.data ?? [])) as BatchSemesterRow[];
   const students = (stuRes.error ? [] : (stuRes.data ?? [])) as Array<Record<string, any>>;
   const stuMap = new Map(students.map((s) => [String(s.id), s]));
   const cohortStudents: LiveLeapCohortStudent[] = students.map((s) => {
     const sid = String(s.id);
     const acad = acadByStudentId.get(sid);
+    const dept = String(s.department ?? "");
+    const batch = String(s.batch_no ?? "");
+    const activeBatchSem = pickActiveBatchSemesterRow(openLeapSemRows, batch, dept);
     return {
       id: sid,
       rollNo: String(s.roll_no || s.identifier || ""),
       name: String(s.name ?? ""),
       email: String(s.email ?? ""),
-      department: String(s.department ?? ""),
+      department: dept,
       classSection: String(s.class_section ?? s.section ?? "A"),
-      batchNo: String(s.batch_no ?? ""),
-      currentSemester: Number(s.current_semester ?? 1) || 1,
+      batchNo: batch,
+      currentSemester: activeBatchSem?.semesterNo ?? (Number(s.current_semester ?? 1) || 1),
       leapTier: tierByStudentId.get(sid) ?? null,
       latestSgi: acad?.latestSgi ?? null,
       latestCgpa: acad?.latestCgpa ?? null,
