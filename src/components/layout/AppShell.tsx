@@ -470,7 +470,7 @@ export function AppShell({
             <span>
               &copy; {new Date().getFullYear()}{" "}
               <strong className="font-semibold text-foreground">TH GROUPS</strong> &middot;
-              Student Growth Index (SGI)
+              Student Growth Index (SGI) V2.2.2
             </span>
             <Link to="/legal" className="text-xs underline-offset-4 hover:text-foreground hover:underline">
               Legal &amp; Copyright

@@ -175,6 +175,9 @@ export function AboutContactPage() {
               <CardTitle className="flex items-center gap-2 text-base">
                 <BookOpen className="h-4 w-4 text-primary" />
                 About Student Growth Index (SGI)
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  V2.2.2
+                </Badge>
               </CardTitle>
               <div className="flex flex-wrap items-center gap-2">
                 <Button

@@ -14,7 +14,7 @@ export function LegalPage() {
         </CardHeader>
         <CardContent className="space-y-3 text-xs leading-relaxed text-muted-foreground">
           <p className="text-foreground">
-            <strong>SGI 2.0</strong> (Student Growth Index) &copy; {new Date().getFullYear()}{" "}
+            <strong>SGI V2.2.2</strong> (Student Growth Index) &copy; {new Date().getFullYear()}{" "}
             <strong>TH GROUPS</strong>. All rights reserved.
           </p>
           <p>

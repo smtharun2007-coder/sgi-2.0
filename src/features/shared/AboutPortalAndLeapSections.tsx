@@ -44,10 +44,10 @@ export function AboutPortalAndLeapSections() {
       <div className="space-y-2 border-t border-border pt-4">
         <h3 className="flex items-center gap-1.5 text-sm font-bold text-foreground">
           <Layers className="h-4 w-4 text-primary" />
-          About the SGI 2.0 Portal
+          About the SGI Portal (V2.2.2)
         </h3>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          <strong className="text-foreground">SGI 2.0</strong> connects Students, Faculty Mentors,
+          <strong className="text-foreground">SGI V2.2.2</strong> connects Students, Faculty Mentors,
           and Administrators on one institutional platform for academic tracking, approvals, and
           career readiness.
         </p>

@@ -567,8 +567,11 @@ export function MentorProfileSupportPage() {
         <div className="space-y-6 xl:col-span-6">
           {/* About SGI + Analysis + Grade Scale (mentor_about.php) */}
           <Card>
-            <CardHeader className="pb-3">
+            <CardHeader className="flex flex-row items-center justify-between pb-3">
               <CardTitle className="text-base">About SGI &amp; Grading Scale</CardTitle>
+              <Badge variant="outline" className="font-mono text-[10px]">
+                V2.2.2
+              </Badge>
             </CardHeader>
             <CardContent className="space-y-4 text-xs text-muted-foreground">
               <ul className="list-disc space-y-1 pl-4">
