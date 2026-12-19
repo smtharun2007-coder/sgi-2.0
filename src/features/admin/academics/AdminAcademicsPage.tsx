@@ -94,7 +94,8 @@ export function AdminAcademicsPage() {
   const [ayEnd, setAyEnd] = React.useState("2028-05-30");
   const [ayStatus, setAyStatus] = React.useState<AcademicYearConfig["status"]>("UPCOMING");
 
-  // Semester Form (Batch linked -> Academic Year & Start/End Dates fetched automatically)
+  // Semester Form (Batch defaults Academic Year -> Admin can pick any Academic Year)
+  const [semAyId, setSemAyId] = React.useState("");
   const [semAy, setSemAy] = React.useState("");
   const [semNo, setSemNo] = React.useState(1);
   const [semDept, setSemDept] = React.useState("");
@@ -184,13 +185,20 @@ export function AdminAcademicsPage() {
           next.batches.find((b) => b.batchNo === semBatch) ?? next.batches[0];
         setSemBatch(selectedBatchObj.batchNo);
         setSemDept(selectedBatchObj.department);
-        setSemAy(selectedBatchObj.academicYearLabel);
         const linkedYear =
           next.academicYears.find((y) => y.id === selectedBatchObj.academicYearId) ??
-          next.academicYears.find((y) => y.label === selectedBatchObj.academicYearLabel);
+          next.academicYears.find((y) => y.label === selectedBatchObj.academicYearLabel) ??
+          next.academicYears.find((y) => y.status === "ACTIVE") ??
+          next.academicYears[0];
         if (linkedYear) {
-          setSemStart(linkedYear.startDate);
-          setSemEnd(linkedYear.endDate);
+          setSemAyId((prev) =>
+            prev && next.academicYears.some((y) => y.id === prev) ? prev : linkedYear.id
+          );
+          setSemAy((prev) =>
+            prev && next.academicYears.some((y) => y.label === prev) ? prev : linkedYear.label
+          );
+          setSemStart((prev) => prev || linkedYear.startDate);
+          setSemEnd((prev) => prev || linkedYear.endDate);
         }
       } else {
         setSemBatch("");
@@ -198,12 +206,16 @@ export function AdminAcademicsPage() {
         if (next.academicYears.length > 0) {
           const preferredAy =
             next.academicYears.find((y) => y.status === "ACTIVE") ?? next.academicYears[0];
+          setSemAyId((prev) =>
+            prev && next.academicYears.some((y) => y.id === prev) ? prev : preferredAy.id
+          );
           setSemAy((prev) =>
             prev && next.academicYears.some((y) => y.label === prev) ? prev : preferredAy.label
           );
-          setSemStart(preferredAy.startDate);
-          setSemEnd(preferredAy.endDate);
+          setSemStart((prev) => prev || preferredAy.startDate);
+          setSemEnd((prev) => prev || preferredAy.endDate);
         } else {
+          setSemAyId("");
           setSemAy("");
         }
       }
@@ -269,14 +281,27 @@ export function AdminAcademicsPage() {
     const matchedBatch = bundle.batches.find((b) => b.batchNo === nextBatchNo);
     if (!matchedBatch) return;
     setSemDept(matchedBatch.department);
-    setSemAy(matchedBatch.academicYearLabel);
     const matchedYear =
       bundle.academicYears.find((y) => y.id === matchedBatch.academicYearId) ??
       bundle.academicYears.find((y) => y.label === matchedBatch.academicYearLabel);
     if (matchedYear) {
+      setSemAyId(matchedYear.id);
+      setSemAy(matchedYear.label);
       setSemStart(matchedYear.startDate);
       setSemEnd(matchedYear.endDate);
+    } else {
+      setSemAy(matchedBatch.academicYearLabel);
     }
+  };
+
+  const handleSelectSemAcademicYear = (nextAyId: string) => {
+    setSemAyId(nextAyId);
+    if (!bundle) return;
+    const matchedYear = bundle.academicYears.find((y) => y.id === nextAyId);
+    if (!matchedYear) return;
+    setSemAy(matchedYear.label);
+    setSemStart(matchedYear.startDate);
+    setSemEnd(matchedYear.endDate);
   };
 
   const handleCreateSemester = async (e: React.FormEvent) => {
@@ -293,10 +318,12 @@ export function AdminAcademicsPage() {
         );
       }
       const matchedYear =
+        bundle.academicYears.find((y) => y.id === semAyId) ??
+        bundle.academicYears.find((y) => y.label === semAy) ??
         bundle.academicYears.find((y) => y.id === matchedBatch.academicYearId) ??
         bundle.academicYears.find((y) => y.label === matchedBatch.academicYearLabel);
       if (!matchedYear) {
-        throw new Error("Create or link an Academic Year for this batch before provisioning a semester.");
+        throw new Error("Select or create an Academic Year before provisioning a semester.");
       }
       const created = await createSemesterInDb({
         academicYearId: matchedYear.id,
@@ -970,13 +997,23 @@ export function AdminAcademicsPage() {
                       </option>
                     ))}
                   </select>
-                  <Input
-                    aria-label="Linked academic year"
-                    title="Academic Year fetched from selected Batch"
-                    value={semAy || "Auto from Batch"}
-                    readOnly
-                    className="bg-muted/40 text-xs"
-                  />
+                  <select
+                    aria-label="Academic year for semester"
+                    title="Select the Academic Year for this semester (defaults from Batch)"
+                    value={semAyId}
+                    onChange={(e) => handleSelectSemAcademicYear(e.target.value)}
+                    className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                    required
+                  >
+                    {bundle.academicYears.length === 0 && (
+                      <option value="">Create Academic Year first</option>
+                    )}
+                    {bundle.academicYears.map((y) => (
+                      <option key={y.id} value={y.id}>
+                        {y.label} ({y.status})
+                      </option>
+                    ))}
+                  </select>
                   <Input
                     aria-label="Linked department"
                     title="Department fetched from selected Batch"

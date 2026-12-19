@@ -19,6 +19,7 @@ import {
   saveSystemGovernanceSettingsInDb,
   setUserAccountStatus,
   updateAcademicYearStatusInDb,
+  updateBatchInDb,
   updateSemesterStatusInDb,
   updateSubjectInDb,
   updateUserAccount,
@@ -817,6 +818,61 @@ describe("Phase 1 Admin live Supabase integration & security controls", () => {
     expect(autoDateSem.academicYearLabel).toBe(ay.label);
     expect(autoDateSem.startDate).toBe("2027-07-10");
     expect(autoDateSem.endDate).toBe("2028-05-25");
+
+    const ayNext = await createAcademicYearInDb(
+      { label: "2028 – 2029", startDate: "2028-06-15", endDate: "2029-05-15", status: "UPCOMING" },
+      fake.client
+    );
+
+    const explicitAySem = await createSemesterInDb(
+      {
+        academicYearId: ayNext.id,
+        academicYearLabel: ayNext.label,
+        semesterNo: 3,
+        batchNo: "14TCS02",
+        status: "OPEN",
+      },
+      fake.client
+    );
+    expect(explicitAySem.academicYearLabel).toBe("2028 – 2029");
+    expect(
+      fake.tables.semesters.find((s) => s.id === explicitAySem.id)?.academic_year_id
+    ).toBe(ayNext.id);
+    expect(explicitAySem.startDate).toBe("2028-06-15");
+    expect(explicitAySem.endDate).toBe("2029-05-15");
+
+    const relinkedBatch = await updateBatchInDb(
+      noSemBatch,
+      {
+        academicYearId: ayNext.id,
+        academicYearLabel: ayNext.label,
+        yearLabel: "II Year",
+        semesterNo: 3,
+        section: "All",
+        reason: "Promoted cohort to II Year",
+      },
+      fake.client
+    );
+    expect(relinkedBatch.batchNo).toBe("14TCS02");
+    expect(relinkedBatch.academicYearId).toBe(ayNext.id);
+    expect(relinkedBatch.academicYearLabel).toBe("2028 – 2029");
+    expect(relinkedBatch.yearLabel).toBe("II Year");
+    expect(relinkedBatch.semesterNo).toBe(3);
+    expect(relinkedBatch.section).toBe("All");
+
+    const batchAudit = fake.rpcCalls.filter(
+      (c) =>
+        c.fn === "admin_create_audit_log" &&
+        (c.args as Record<string, unknown>).p_action === "BATCH_UPDATED"
+    );
+    expect(batchAudit.length).toBe(1);
+
+    await expect(
+      updateBatchInDb(relinkedBatch, { academicYearId: "missing-ay" }, fake.client)
+    ).rejects.toThrow(/does not exist/i);
+    await expect(
+      updateBatchInDb(relinkedBatch, { semesterNo: 9 }, fake.client)
+    ).rejects.toThrow(/between 1 and 8/i);
   });
 
   it("never swallows audit RPC failures and queries public.audit_logs with normalized filters", async () => {

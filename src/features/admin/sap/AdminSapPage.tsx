@@ -154,8 +154,9 @@ export function AdminSapPage() {
   >("All");
   const [searchQuery, setSearchQuery] = React.useState("");
 
-  // Create Semester Form (linked to Admin Batch -> fetches AY + dates automatically)
+  // Create Semester Form (Batch defaults AY -> Admin can pick any Academic Year)
   const [liveBatchNo, setLiveBatchNo] = React.useState("");
+  const [newAcademicYearId, setNewAcademicYearId] = React.useState("");
   const [newYear, setNewYear] = React.useState("2026 – 2027");
   const [newSemNo, setNewSemNo] = React.useState("1");
   const [newStart, setNewStart] = React.useState("2027-07-01");
@@ -169,13 +170,18 @@ export function AdminSapPage() {
       liveAdminConfig.batches.find((b) => b.batchNo === liveBatchNo) ??
       liveAdminConfig.batches[0];
     setLiveBatchNo(chosen.batchNo);
-    setNewYear(chosen.academicYearLabel);
     const matchedAy =
       liveAdminConfig.academicYears.find((y) => y.id === chosen.academicYearId) ??
-      liveAdminConfig.academicYears.find((y) => y.label === chosen.academicYearLabel);
+      liveAdminConfig.academicYears.find((y) => y.label === chosen.academicYearLabel) ??
+      liveAdminConfig.academicYears.find((y) => y.status === "ACTIVE") ??
+      liveAdminConfig.academicYears[0];
     if (matchedAy) {
+      setNewAcademicYearId(matchedAy.id);
+      setNewYear(matchedAy.label);
       setNewStart(matchedAy.startDate);
       setNewEnd(matchedAy.endDate);
+    } else {
+      setNewYear(chosen.academicYearLabel);
     }
   }, [isLiveSupabase, liveAdminConfig?.batches, liveAdminConfig?.academicYears, liveBatchNo]);
 
@@ -352,9 +358,12 @@ export function AdminSapPage() {
       }
       setLiveBusy(true);
       try {
+        const selectedAy =
+          (liveAdminConfig?.academicYears ?? []).find((y) => y.id === newAcademicYearId) ??
+          (liveAdminConfig?.academicYears ?? []).find((y) => y.id === batchObj.academicYearId);
         const created = await createSemesterInDb({
-          academicYearId: batchObj.academicYearId,
-          academicYearLabel: batchObj.academicYearLabel,
+          academicYearId: selectedAy?.id ?? batchObj.academicYearId,
+          academicYearLabel: selectedAy?.label ?? batchObj.academicYearLabel,
           semesterNo: Number(newSemNo),
           department: batchObj.department,
           batchNo: batchObj.batchNo,
@@ -642,8 +651,34 @@ export function AdminSapPage() {
                           </select>
                         </div>
                         <div>
-                          <Label className="text-xs">Academic Year (Fetched from Batch)</Label>
-                          <Input value={newYear} readOnly className="mt-1 h-8 bg-muted/40 text-xs" />
+                          <Label className="text-xs">Academic Year *</Label>
+                          <select
+                            aria-label="SAP semester academic year"
+                            value={newAcademicYearId}
+                            onChange={(e) => {
+                              const ayId = e.target.value;
+                              setNewAcademicYearId(ayId);
+                              const matched = (liveAdminConfig?.academicYears ?? []).find(
+                                (y) => y.id === ayId
+                              );
+                              if (matched) {
+                                setNewYear(matched.label);
+                                setNewStart(matched.startDate);
+                                setNewEnd(matched.endDate);
+                              }
+                            }}
+                            className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+                            required
+                          >
+                            {(liveAdminConfig?.academicYears ?? []).length === 0 && (
+                              <option value="">Create Academic Year first</option>
+                            )}
+                            {(liveAdminConfig?.academicYears ?? []).map((y) => (
+                              <option key={y.id} value={y.id}>
+                                {y.label} ({y.status})
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       </>
                     ) : (

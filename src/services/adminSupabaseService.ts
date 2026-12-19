@@ -907,6 +907,126 @@ export async function createBatchInDb(
   return mapBatchRow(inserted as Record<string, any>);
 }
 
+export async function updateBatchInDb(
+  batch: InstitutionalBatchConfig,
+  updates: Partial<
+    Pick<
+      InstitutionalBatchConfig,
+      | "academicYearId"
+      | "academicYearLabel"
+      | "department"
+      | "yearLabel"
+      | "section"
+      | "semesterNo"
+      | "assignedMentorCode"
+      | "status"
+    >
+  > & { reason?: string },
+  clientOverride?: SupabaseClient | null
+): Promise<InstitutionalBatchConfig> {
+  const { client } = await requireAuthenticatedAdminClient(clientOverride);
+  if (!batch.id?.trim()) {
+    throw new Error("Target batch ID is required.");
+  }
+
+  const payload: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+
+  if (updates.academicYearId !== undefined || updates.academicYearLabel !== undefined) {
+    const requestedAyId = updates.academicYearId?.trim() ?? "";
+    const requestedAyLabel = updates.academicYearLabel?.trim() ?? "";
+    if (!requestedAyId && !requestedAyLabel) {
+      throw new Error("Select a valid Academic Year to link this batch.");
+    }
+    const ayLookup = requestedAyId
+      ? client.from("academic_years").select("id, label").eq("id", requestedAyId).maybeSingle()
+      : client.from("academic_years").select("id, label").eq("label", requestedAyLabel).maybeSingle();
+    const { data: ayRow, error: ayErr } = await ayLookup;
+    if (ayErr) {
+      throw new Error(`Unable to verify Academic Year: ${ayErr.message}`);
+    }
+    if (!ayRow) {
+      throw new Error("Referenced Academic Year does not exist.");
+    }
+    payload.academic_year_id = ayRow.id;
+    payload.academic_year_label = String(ayRow.label ?? requestedAyLabel);
+  }
+
+  if (updates.department !== undefined) {
+    const cleanDept = updates.department.trim();
+    if (!cleanDept) throw new Error("Department is required.");
+    payload.department = cleanDept;
+  }
+  if (updates.yearLabel !== undefined) {
+    const cleanYear = updates.yearLabel.trim();
+    if (!cleanYear) throw new Error("Year label is required.");
+    payload.year_label = cleanYear;
+  }
+  if (updates.section !== undefined) {
+    const cleanSec = updates.section.trim();
+    if (!cleanSec) throw new Error("Section is required.");
+    payload.section = cleanSec;
+  }
+  if (updates.semesterNo !== undefined) {
+    if (!Number.isInteger(updates.semesterNo) || updates.semesterNo < 1 || updates.semesterNo > 8) {
+      throw new Error("Semester number must be between 1 and 8.");
+    }
+    payload.semester_no = updates.semesterNo;
+  }
+  if (updates.assignedMentorCode !== undefined) {
+    const cleanMentor = updates.assignedMentorCode.trim().toUpperCase();
+    if (!cleanMentor) throw new Error("Assigned Mentor is required.");
+    const { data: mentor, error: mentorErr } = await client
+      .from("profiles")
+      .select("id, identifier, account_status")
+      .eq("role", "mentor")
+      .eq("identifier", cleanMentor)
+      .maybeSingle();
+    if (mentorErr) {
+      throw new Error(`Unable to verify mentor "${cleanMentor}": ${mentorErr.message}`);
+    }
+    if (!mentor || mentor.account_status !== "Active") {
+      throw new Error(`Select an active registered Mentor (invalid code "${cleanMentor}").`);
+    }
+    payload.assigned_mentor_code = mentor.identifier;
+  }
+  if (updates.status !== undefined) {
+    payload.status = updates.status;
+  }
+
+  const { data: updated, error: updateErr } = await client
+    .from("batches")
+    .update(payload)
+    .eq("id", batch.id)
+    .select()
+    .single();
+
+  if (updateErr || !updated) {
+    throw new Error(updateErr?.message ?? "Failed to update institutional batch.");
+  }
+
+  await requireAdminAuditLog(client, {
+    action: "BATCH_UPDATED",
+    entityType: "BATCH",
+    entityId: batch.batchNo,
+    previousValue: {
+      academic_year_id: batch.academicYearId,
+      academic_year: batch.academicYearLabel,
+      department: batch.department,
+      year_label: batch.yearLabel,
+      section: batch.section,
+      semester_no: batch.semesterNo,
+      assigned_mentor_code: batch.assignedMentorCode,
+      status: batch.status,
+    },
+    updatedValue: payload,
+    reason: updates.reason?.trim() || "Institutional batch updated / linked to academic year",
+  });
+
+  return mapBatchRow(updated as Record<string, any>);
+}
+
 function parseCodingSnapshotObject(raw: unknown): Record<string, unknown> | null {
   let candidate: unknown = raw;
   if (typeof raw === "string") {
@@ -1256,13 +1376,17 @@ export async function createSemesterInDb(
     );
   }
 
-  const targetAyId = String(batchRow.academic_year_id ?? input.academicYearId ?? "").trim();
+  const explicitAyId = input.academicYearId?.trim() ?? "";
+  const explicitAyLabel = input.academicYearLabel?.trim() ?? "";
+  const targetAyId = explicitAyId || (explicitAyLabel ? "" : String(batchRow.academic_year_id ?? "").trim());
+  const targetAyLabel = explicitAyLabel || String(batchRow.academic_year_label ?? "").trim();
+
   const ayQuery = targetAyId
     ? client.from("academic_years").select("id, label, start_date, end_date").eq("id", targetAyId).maybeSingle()
     : client
         .from("academic_years")
         .select("id, label, start_date, end_date")
-        .eq("label", String(batchRow.academic_year_label ?? input.academicYearLabel ?? ""))
+        .eq("label", targetAyLabel)
         .maybeSingle();
 
   const { data: ayRow, error: ayErr } = await ayQuery;

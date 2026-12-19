@@ -66,6 +66,7 @@ import {
   listProfilesPage,
   reassignStudentMentorInDb,
   setUserAccountStatus,
+  updateBatchInDb,
   updateUserAccount,
   type Student360Snapshot,
 } from "@/services/adminSupabaseService";
@@ -181,14 +182,18 @@ export function AdminUsersPage() {
   } | null>(null);
   const [reassignReason, setReassignReason] = React.useState("");
 
-  // Create Batch Form State
+  // Create / Edit & Link Batch Form State
   const [batchOpen, setBatchOpen] = React.useState(false);
+  const [editingBatch, setEditingBatch] = React.useState<InstitutionalBatchConfig | null>(null);
   const [newBatchNo, setNewBatchNo] = React.useState("");
   const [newBatchAyId, setNewBatchAyId] = React.useState("");
   const [newBatchDept, setNewBatchDept] = React.useState("CSE");
   const [newBatchYear, setNewBatchYear] = React.useState("III Year");
   const [newBatchSec, setNewBatchSec] = React.useState("A");
   const [newBatchMentor, setNewBatchMentor] = React.useState("");
+  const [newBatchStatus, setNewBatchStatus] =
+    React.useState<InstitutionalBatchConfig["status"]>("ACTIVE");
+  const [batchEditReason, setBatchEditReason] = React.useState("");
 
   React.useEffect(() => {
     setPage(1);
@@ -451,7 +456,42 @@ export function AdminUsersPage() {
     }
   };
 
-  const handleCreateBatch = async (e: React.FormEvent) => {
+  const openCreateBatchModal = () => {
+    setEditingBatch(null);
+    setActionError("");
+    setNewBatchNo("");
+    const preferredAy =
+      academicYears.find((y) => y.status === "ACTIVE") ?? academicYears[0];
+    setNewBatchAyId(preferredAy?.id ?? "");
+    setNewBatchDept("CSE");
+    setNewBatchYear("I Year");
+    setNewBatchSec("All");
+    setNewBatchMentor(mentors[0]?.identifier ?? "");
+    setNewBatchStatus("ACTIVE");
+    setBatchEditReason("");
+    setBatchOpen(true);
+  };
+
+  const openEditBatchModal = (batch: InstitutionalBatchConfig) => {
+    setEditingBatch(batch);
+    setActionError("");
+    setNewBatchNo(batch.batchNo);
+    const matchedAy =
+      academicYears.find((y) => y.id === batch.academicYearId) ??
+      academicYears.find((y) => y.label === batch.academicYearLabel) ??
+      academicYears.find((y) => y.status === "ACTIVE") ??
+      academicYears[0];
+    setNewBatchAyId(matchedAy?.id ?? "");
+    setNewBatchDept(batch.department);
+    setNewBatchYear(batch.yearLabel);
+    setNewBatchSec(batch.section);
+    setNewBatchMentor(batch.assignedMentorCode || mentors[0]?.identifier || "");
+    setNewBatchStatus(batch.status);
+    setBatchEditReason("");
+    setBatchOpen(true);
+  };
+
+  const handleSaveBatch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitLockRef.current || submitting) return;
     submitLockRef.current = true;
@@ -461,24 +501,44 @@ export function AdminUsersPage() {
     try {
       const ay = academicYears.find((y) => y.id === newBatchAyId);
       if (!ay) {
-        throw new Error("Create an Academic Year in Academics & Rules before creating a batch.");
+        throw new Error("Create an Academic Year in Academics & Rules before linking a batch.");
       }
-      const created = await createBatchInDb({
-        batchNo: newBatchNo,
-        academicYearId: ay.id,
-        academicYearLabel: ay.label,
-        department: newBatchDept,
-        yearLabel: newBatchYear,
-        section: newBatchSec,
-        assignedMentorCode: newBatchMentor,
-        status: "ACTIVE",
-      });
-      setNewBatchNo("");
-      setBatchOpen(false);
-      await loadCatalog();
-      setFeedback(`Batch ${created.batchNo} created in public.batches and audited.`);
+      if (editingBatch) {
+        const updated = await updateBatchInDb(editingBatch, {
+          academicYearId: ay.id,
+          academicYearLabel: ay.label,
+          department: newBatchDept,
+          yearLabel: newBatchYear,
+          section: newBatchSec,
+          assignedMentorCode: newBatchMentor,
+          status: newBatchStatus,
+          reason: batchEditReason,
+        });
+        setEditingBatch(null);
+        setBatchEditReason("");
+        setBatchOpen(false);
+        await loadCatalog();
+        setFeedback(
+          `Batch ${updated.batchNo} linked to ${updated.academicYearLabel} (${updated.yearLabel}) and audited.`
+        );
+      } else {
+        const created = await createBatchInDb({
+          batchNo: newBatchNo,
+          academicYearId: ay.id,
+          academicYearLabel: ay.label,
+          department: newBatchDept,
+          yearLabel: newBatchYear,
+          section: newBatchSec,
+          assignedMentorCode: newBatchMentor,
+          status: "ACTIVE",
+        });
+        setNewBatchNo("");
+        setBatchOpen(false);
+        await loadCatalog();
+        setFeedback(`Batch ${created.batchNo} created in public.batches and audited.`);
+      }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to create batch.");
+      setActionError(err instanceof Error ? err.message : "Failed to save batch.");
     } finally {
       submitLockRef.current = false;
       setSubmitting(false);
@@ -855,7 +915,7 @@ export function AdminUsersPage() {
                   type="button"
                   size="sm"
                   disabled={academicYears.length === 0 || mentors.length === 0}
-                  onClick={() => setBatchOpen(true)}
+                  onClick={openCreateBatchModal}
                   className="h-8 gap-1.5 text-xs"
                 >
                   <PlusCircle className="h-3.5 w-3.5" />
@@ -891,6 +951,7 @@ export function AdminUsersPage() {
                         <TableHead className="text-center">Semester</TableHead>
                         <TableHead>Assigned Mentor</TableHead>
                         <TableHead>Status</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -911,6 +972,18 @@ export function AdminUsersPage() {
                             <Badge variant={b.status === "ACTIVE" ? "success" : "outline"} className="text-[10px]">
                               {b.status}
                             </Badge>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={academicYears.length === 0 || mentors.length === 0}
+                              onClick={() => openEditBatchModal(b)}
+                              className="h-7 px-2 text-xs"
+                            >
+                              Link Year / Edit
+                            </Button>
                           </TableCell>
                         </TableRow>
                       ))}
@@ -1620,9 +1693,20 @@ export function AdminUsersPage() {
         </div>
       </Dialog>
 
-      {/* Create Batch Dialog */}
-      <Dialog open={batchOpen} onOpenChange={setBatchOpen} title="Create Institutional Batch">
-        <form onSubmit={(e) => void handleCreateBatch(e)} className="space-y-3 text-xs">
+      {/* Create / Link Academic Year & Edit Batch Dialog */}
+      <Dialog
+        open={batchOpen}
+        onOpenChange={(open) => {
+          setBatchOpen(open);
+          if (!open) setEditingBatch(null);
+        }}
+        title={
+          editingBatch
+            ? `Link Academic Year & Update · ${editingBatch.batchNo}`
+            : "Create Institutional Batch"
+        }
+      >
+        <form onSubmit={(e) => void handleSaveBatch(e)} className="space-y-3 text-xs">
           {actionError && (
             <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
               {actionError}
@@ -1631,13 +1715,14 @@ export function AdminUsersPage() {
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <Label htmlFor="batch-no" className="text-xs">
-                Batch Identifier
+                Batch Identifier {editingBatch ? "(Protected)" : ""}
               </Label>
               <Input
                 id="batch-no"
                 value={newBatchNo}
+                disabled={Boolean(editingBatch)}
                 onChange={(e) => setNewBatchNo(e.target.value)}
-                placeholder="e.g. 12TCS21"
+                placeholder="e.g. 86TCS25"
                 required
               />
             </div>
@@ -1657,7 +1742,7 @@ export function AdminUsersPage() {
                 )}
                 {academicYears.map((y) => (
                   <option key={y.id} value={y.id}>
-                    {y.label}
+                    {y.label} ({y.status})
                   </option>
                 ))}
               </select>
@@ -1677,6 +1762,24 @@ export function AdminUsersPage() {
               <Input value={newBatchSec} onChange={(e) => setNewBatchSec(e.target.value)} required />
             </div>
           </div>
+          {editingBatch && (
+            <div className="space-y-1">
+              <Label htmlFor="batch-status" className="text-xs">
+                Status
+              </Label>
+              <select
+                id="batch-status"
+                value={newBatchStatus}
+                onChange={(e) =>
+                  setNewBatchStatus(e.target.value as InstitutionalBatchConfig["status"])
+                }
+                className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+              >
+                <option value="ACTIVE">ACTIVE</option>
+                <option value="ARCHIVED">ARCHIVED</option>
+              </select>
+            </div>
+          )}
           <div className="space-y-1">
             <Label className="text-xs">Assigned Mentor</Label>
             <select
@@ -1693,11 +1796,33 @@ export function AdminUsersPage() {
               ))}
             </select>
             <p className="text-[11px] text-muted-foreground">
-              Semester numbers are linked separately when creating a Semester in Academics &amp; Rules.
+              Semester numbers and Academic Years can also be linked per semester in Academics &amp; Rules.
             </p>
           </div>
+          {editingBatch && (
+            <div className="space-y-1">
+              <Label htmlFor="batch-reason" className="text-xs">
+                Update Reason (Optional)
+              </Label>
+              <Input
+                id="batch-reason"
+                value={batchEditReason}
+                onChange={(e) => setBatchEditReason(e.target.value)}
+                placeholder="e.g. Promoted 86TCS25 to II Year for 2026 - 2027"
+              />
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" size="sm" disabled={submitting} onClick={() => setBatchOpen(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={submitting}
+              onClick={() => {
+                setBatchOpen(false);
+                setEditingBatch(null);
+              }}
+            >
               Cancel
             </Button>
             <Button
@@ -1705,7 +1830,13 @@ export function AdminUsersPage() {
               size="sm"
               disabled={submitting || academicYears.length === 0 || mentors.length === 0}
             >
-              {submitting ? "Creating..." : "Create Batch"}
+              {editingBatch
+                ? submitting
+                  ? "Saving..."
+                  : "Save Batch Changes"
+                : submitting
+                  ? "Creating..."
+                  : "Create Batch"}
             </Button>
           </div>
         </form>
