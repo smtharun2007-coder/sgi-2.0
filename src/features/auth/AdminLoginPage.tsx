@@ -24,8 +24,8 @@ import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AuthBrokerError, useMockAuth } from "@/context/MockAuthContext";
-import { getHomeRouteForRole } from "@/features/shared/RolePortalGuard";
-import { isPreviewAuthEnabled } from "@/lib/supabase";
+import { getHomeRouteForRole, isActiveAuthenticatedSession } from "@/features/shared/RolePortalGuard";
+import { getAuthPersistencePreference } from "@/lib/authPersistence";
 import { requestPasswordRecoveryEmail } from "@/services/supportEmailService";
 
 export function AdminLoginPage() {
@@ -35,7 +35,7 @@ export function AdminLoginPage() {
   const [identifier, setIdentifier] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [showPassword, setShowPassword] = React.useState(false);
-  const [rememberMe, setRememberMe] = React.useState(false);
+  const [rememberMe, setRememberMe] = React.useState(() => getAuthPersistencePreference());
   const [error, setError] = React.useState("");
   const [successMsg, setSuccessMsg] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
@@ -93,10 +93,7 @@ export function AdminLoginPage() {
     dispatchChallenge(token ? { type: "TOKEN_UPDATED", token } : { type: "TOKEN_EXPIRED" });
   }, []);
 
-  const hasValidAuthSession =
-    Boolean(session) &&
-    (isPreviewAuthEnabled() || session?.authMode === "supabase") &&
-    (!session?.accountStatus || session.accountStatus === "Active");
+  const hasValidAuthSession = isActiveAuthenticatedSession(session);
 
   if (!authLoading && hasValidAuthSession && session?.role === "admin") {
     return <Navigate to="/admin/dashboard" replace />;
@@ -127,7 +124,8 @@ export function AdminLoginPage() {
         identifier,
         password,
         "admin",
-        submittedToken || undefined
+        submittedToken || undefined,
+        { keepSignedIn: rememberMe }
       );
 
       if (authenticated.role !== "admin") {

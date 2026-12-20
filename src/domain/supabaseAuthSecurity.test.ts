@@ -6,8 +6,15 @@ import {
   authenticateWithSupabaseCredentials,
   buildProfileLookupErrorMessage,
   createAuthFlowController,
+  isTransientProfileLookupError,
 } from "@/context/MockAuthContext";
-import { checkSupabaseConnectivity, isPreviewAuthEnabled } from "@/lib/supabase";
+import {
+  checkSupabaseConnectivity,
+  createAdaptiveSupabaseStorage,
+  getAuthPersistencePreference,
+  isPreviewAuthEnabled,
+  setAuthPersistencePreference,
+} from "@/lib/supabase";
 
 function makeAuthTestClient(overrides?: {
   sessionUser?: { id: string; email?: string } | null;
@@ -713,5 +720,70 @@ describe("Supabase connectivity & production authentication security", () => {
   it("gates mock and demo authentication strictly behind DEV mode", () => {
     expect(isPreviewAuthEnabled(true)).toBe(true);
     expect(isPreviewAuthEnabled(false)).toBe(false);
+  });
+
+  it("persists Supabase session in localStorage when Keep me signed in is enabled and sessionStorage otherwise", () => {
+    const makeMemoryStorage = () => {
+      const map = new Map<string, string>();
+      return {
+        get length() {
+          return map.size;
+        },
+        key: (i: number) => Array.from(map.keys())[i] ?? null,
+        getItem: (k: string) => map.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          map.set(k, v);
+        },
+        removeItem: (k: string) => {
+          map.delete(k);
+        },
+        clear: () => map.clear(),
+      };
+    };
+
+    const localMock = makeMemoryStorage();
+    const sessionMock = makeMemoryStorage();
+    const origWindow = globalThis.window;
+    vi.stubGlobal("window", {
+      localStorage: localMock,
+      sessionStorage: sessionMock,
+    });
+
+    try {
+      const storage = createAdaptiveSupabaseStorage();
+
+      // Default (unchecked) uses sessionStorage so closing browser logs out
+      expect(getAuthPersistencePreference()).toBe(false);
+      storage.setItem("sb-test-auth-token", "session-tok");
+      expect(sessionMock.getItem("sb-test-auth-token")).toBe("session-tok");
+      expect(localMock.getItem("sb-test-auth-token")).toBeNull();
+      expect(storage.getItem("sb-test-auth-token")).toBe("session-tok");
+
+      // Keep me signed in enabled -> moves token to localStorage for restart survival
+      setAuthPersistencePreference(true);
+      expect(getAuthPersistencePreference()).toBe(true);
+      storage.setItem("sb-test-auth-token", "persisted-tok");
+      expect(localMock.getItem("sb-test-auth-token")).toBe("persisted-tok");
+      expect(sessionMock.getItem("sb-test-auth-token")).toBeNull();
+      expect(storage.getItem("sb-test-auth-token")).toBe("persisted-tok");
+
+      // Explicit sign-out removes from both storages
+      storage.removeItem("sb-test-auth-token");
+      expect(localMock.getItem("sb-test-auth-token")).toBeNull();
+      expect(sessionMock.getItem("sb-test-auth-token")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      if (origWindow !== undefined) {
+        vi.stubGlobal("window", origWindow);
+      }
+    }
+  });
+
+  it("classifies transient network/5xx profile lookup errors separately from auth rejections so refresh tokens survive wakeups", () => {
+    expect(isTransientProfileLookupError({ message: "Failed to fetch", status: 0 })).toBe(true);
+    expect(isTransientProfileLookupError({ message: "upstream timeout", status: 503 })).toBe(true);
+    expect(isTransientProfileLookupError({ code: "PGRST301", message: "JWT expired", status: 401 })).toBe(false);
+    expect(isTransientProfileLookupError({ code: "42501", message: "permission denied", status: 403 })).toBe(false);
+    expect(isTransientProfileLookupError({ code: "PGRST116", message: "0 rows" })).toBe(false);
   });
 });

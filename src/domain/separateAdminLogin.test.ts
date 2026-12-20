@@ -369,5 +369,60 @@ describe("SGI 2.0 — Separate Admin Login & Portal Separation", () => {
     const { createAuthFlowController } = await import("@/context/MockAuthContext");
     const ctrl = createAuthFlowController();
     expect(ctrl.shouldProcessAuthEvent("SIGNED_OUT", false)).toBe("clear");
+
+    // Root redirect honors active authenticated session home route while keeping recovery precedence
+    const { resolveRootRedirectTarget } = await import("@/App");
+    expect(resolveRootRedirectTarget("", "", "/dashboard")).toBe("/dashboard");
+    expect(resolveRootRedirectTarget("", "", "/mentor/dashboard")).toBe("/mentor/dashboard");
+    expect(
+      resolveRootRedirectTarget("", "#access_token=abc&type=recovery", "/dashboard")
+    ).toBe("/reset-password#access_token=abc&type=recovery");
+
+    // Authenticated Student visiting /login redirects straight to /dashboard instead of asking to sign in again
+    vi.resetModules();
+    const studentSession: MockUserSession = {
+      userId: "stu-1",
+      identifier: "22CSE048",
+      name: "Aarav Karthik",
+      role: "student",
+      department: "CSE",
+      batch: "2022-2026",
+      authMode: "supabase",
+      accountStatus: "Active",
+    };
+    vi.doMock("@/context/MockAuthContext", () =>
+      makeMockAuthHook({ session: studentSession, authLoading: false })
+    );
+    vi.doMock("react-router-dom", async () => {
+      const actual = await vi.importActual<typeof import("react-router-dom")>("react-router-dom");
+      return {
+        ...actual,
+        Navigate: ({ to }: { to: string }) =>
+          React.createElement("div", { "data-testid": "navigate-target" }, `NAVIGATE:${to}`),
+      };
+    });
+    const { ThemeProvider } = await import("@/context/ThemeContext");
+    const { LoginPage } = await import("@/features/auth/LoginPage");
+
+    const loginRendered = renderToStaticMarkup(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: ["/login"] },
+          React.createElement(
+            Routes,
+            null,
+            React.createElement(Route, {
+              path: "/login",
+              element: React.createElement(LoginPage),
+            })
+          )
+        )
+      )
+    );
+    vi.doUnmock("react-router-dom");
+    expect(loginRendered).toContain("NAVIGATE:/dashboard");
   });
 });

@@ -5,7 +5,7 @@ import { NotificationProvider, useNotifications } from "@/context/NotificationCo
 import { ThemeProvider } from "@/context/ThemeContext";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getSupabaseClient, isPreviewAuthEnabled } from "@/lib/supabase";
-import { RolePortalGuard } from "@/features/shared/RolePortalGuard";
+import { RolePortalGuard, getHomeRouteForRole, isActiveAuthenticatedSession } from "@/features/shared/RolePortalGuard";
 import { AppLaunchVideoIntro } from "@/components/common/AppLaunchVideoIntro";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { SignupPage } from "@/features/auth/SignupPage";
@@ -337,7 +337,11 @@ export function PushNavigationBridge() {
   return null;
 }
 
-export function resolveRootRedirectTarget(search: string, hash: string): string {
+export function resolveRootRedirectTarget(
+  search: string,
+  hash: string,
+  authenticatedHomeRoute?: string | null
+): string {
   const searchParams = new URLSearchParams(search);
   const hashParams = new URLSearchParams(hash.replace(/^#/, ""));
   const isRecovery =
@@ -351,16 +355,35 @@ export function resolveRootRedirectTarget(search: string, hash: string): string 
   if (isRecovery) {
     return `/reset-password${search}${hash}`;
   }
+  if (authenticatedHomeRoute) {
+    return authenticatedHomeRoute;
+  }
   return "/login";
 }
 
 function RootEntryRedirect() {
+  const { session, authLoading } = useMockAuth();
   const location = useLocation();
   const effectiveSearch =
     location.search || (typeof window !== "undefined" ? window.location.search : "");
   const effectiveHash =
     location.hash || (typeof window !== "undefined" ? window.location.hash : "");
-  const target = resolveRootRedirectTarget(effectiveSearch, effectiveHash);
+  const recoveryTarget = resolveRootRedirectTarget(effectiveSearch, effectiveHash);
+  if (recoveryTarget.startsWith("/reset-password")) {
+    return <Navigate to={recoveryTarget} replace />;
+  }
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
+        Verifying institutional session...
+      </div>
+    );
+  }
+  const homeRoute =
+    isActiveAuthenticatedSession(session) && session
+      ? getHomeRouteForRole(session.role)
+      : null;
+  const target = resolveRootRedirectTarget(effectiveSearch, effectiveHash, homeRoute);
   return <Navigate to={target} replace />;
 }
 

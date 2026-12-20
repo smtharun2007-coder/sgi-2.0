@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
   ArrowRight,
@@ -15,7 +15,8 @@ import {
 } from "lucide-react";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { Dialog } from "@/components/ui/dialog";
-import { getHomeRouteForRole } from "@/features/shared/RolePortalGuard";
+import { getHomeRouteForRole, isActiveAuthenticatedSession } from "@/features/shared/RolePortalGuard";
+import { getAuthPersistencePreference } from "@/lib/authPersistence";
 import { requestPasswordRecoveryEmail } from "@/services/supportEmailService";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -71,7 +72,7 @@ const FEATURE_HIGHLIGHTS = [
 
 export function LoginPage({ defaultRole = "student" }: { defaultRole?: StudentMentorRole }) {
   const navigate = useNavigate();
-  const { signInWithCredentials, signInWithGoogle } = useMockAuth();
+  const { session, authLoading, signInWithCredentials, signInWithGoogle } = useMockAuth();
   const [googleSubmitting, setGoogleSubmitting] = React.useState(false);
 
   const [role, setRole] = React.useState<StudentMentorRole>(() =>
@@ -80,7 +81,7 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: StudentMe
   const [identifier, setIdentifier] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [showPassword, setShowPassword] = React.useState(false);
-  const [rememberMe, setRememberMe] = React.useState(false);
+  const [rememberMe, setRememberMe] = React.useState(() => getAuthPersistencePreference());
   const [error, setError] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
   const submitLockRef = React.useRef(false);
@@ -148,6 +149,18 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: StudentMe
     dispatchChallenge(token ? { type: "TOKEN_UPDATED", token } : { type: "TOKEN_EXPIRED" });
   }, []);
 
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
+        Verifying institutional session...
+      </div>
+    );
+  }
+
+  if (isActiveAuthenticatedSession(session) && session) {
+    return <Navigate to={getHomeRouteForRole(session.role)} replace />;
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitLockRef.current || submitting) {
@@ -170,7 +183,8 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: StudentMe
         identifier,
         password,
         role,
-        submittedToken || undefined
+        submittedToken || undefined,
+        { keepSignedIn: rememberMe }
       );
       dispatchChallenge({ type: "LOGIN_SUCCEEDED" });
       document.documentElement.setAttribute("data-portal", authenticated.role);
@@ -200,7 +214,7 @@ export function LoginPage({ defaultRole = "student" }: { defaultRole?: StudentMe
     }
     setGoogleSubmitting(true);
     try {
-      await signInWithGoogle();
+      await signInWithGoogle({ keepSignedIn: rememberMe });
     } catch (err) {
       setError(
         err instanceof Error

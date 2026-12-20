@@ -536,4 +536,64 @@ describe("Stage 5.1C — Mentor & Admin Academic Workflow Reopen UI", () => {
     expect(studentSemTsx).not.toContain("ReopenWorkflowDialog");
     expect(studentSemTsx).not.toContain("reopenStep");
   });
+
+  it("refreshes preserved verification & Final CA snapshot hashes on FINAL_CA_GRADES and SGI_CALCULATION reopens", () => {
+    const engineFinalCa = buildFinalizedEngine();
+    const reopenCaRes = engineFinalCa.reopenStep({
+      actorId: "admin-1",
+      actorRole: "admin",
+      step: "FINAL_CA_GRADES",
+      reason: "Legacy grade entry for old semester",
+    });
+    expect(reopenCaRes).toEqual({ reopenedStep: "FINAL_CA_GRADES", reopenedCount: 1 });
+    expect(engineFinalCa.getState().workflow.verificationApproved).toBe(true);
+    expect(engineFinalCa.getState().workflow.verifiedSnapshotHash).toBeTruthy();
+
+    const activeSubs = engineFinalCa
+      .getState()
+      .subjects.filter((s) => s.creditStatus === "ACTIVE");
+    const caReq = engineFinalCa.submitFinalCaAndGrades({
+      actorId: "stu-1",
+      entries: activeSubs.map((s) => ({
+        subjectRecordId: s.id,
+        finalCaMarks: 88,
+        grade: "A+",
+      })),
+    });
+    expect(caReq.approvalType).toBe("FINAL_CA_GRADES");
+
+    engineFinalCa.decideApproval({
+      actorId: "men-1",
+      actorRole: "mentor",
+      requestId: caReq.id,
+      decision: "APPROVE",
+    });
+    expect(engineFinalCa.getState().workflow.finalCaApproved).toBe(true);
+
+    // Reopening SGI_CALCULATION preserves Verification & Final CA approvals with synced hashes
+    const reopenSgiRes = engineFinalCa.reopenStep({
+      actorId: "men-1",
+      actorRole: "mentor",
+      step: "SGI_CALCULATION",
+      reason: "Update project counts for SGI",
+    });
+    expect(reopenSgiRes).toEqual({ reopenedStep: "SGI_CALCULATION", reopenedCount: 2 });
+    const sgiReq = engineFinalCa.submitSgiCalculation({
+      actorId: "stu-1",
+      gpa: 8.6,
+      prevGpa: 8.2,
+      cgpa: 8.5,
+      attendancePct: 92,
+      miniProjects: 1,
+      mainProjects: 1,
+    });
+    expect(sgiReq.approvalType).toBe("SGI_CALCULATION");
+    engineFinalCa.decideApproval({
+      actorId: "men-1",
+      actorRole: "mentor",
+      requestId: sgiReq.id,
+      decision: "APPROVE",
+    });
+    expect(engineFinalCa.getState().workflow.status).toBe("FINALIZED");
+  });
 });

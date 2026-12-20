@@ -18,6 +18,25 @@ export function getLoginRouteForRole(role: UserRole): string {
   return role === "admin" ? "/admin/login" : "/login";
 }
 
+export function isActiveAuthenticatedSession(
+  session: Pick<MockUserSession, "role" | "authMode" | "accountStatus"> | null | undefined,
+  previewAuthEnabled?: boolean
+): boolean {
+  if (!session) return false;
+  const allowPreview = previewAuthEnabled ?? isPreviewAuthEnabled();
+  if (!allowPreview && session.authMode !== "supabase") {
+    return false;
+  }
+  if (
+    session.authMode === "supabase" &&
+    session.accountStatus &&
+    session.accountStatus !== "Active"
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function resolveRolePortalDecision(params: {
   allowedRole: UserRole;
   session: Pick<MockUserSession, "role" | "authMode" | "accountStatus"> | null | undefined;

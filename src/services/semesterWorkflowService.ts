@@ -1471,6 +1471,12 @@ export function createSemesterWorkflowEngine(initial: {
         wf.finalCaApproved = false;
         wf.finalCaSnapshotHash = null;
       }
+      if ((step === "FINAL_CA_GRADES" || step === "SGI_CALCULATION") && wf.verificationApproved) {
+        wf.verifiedSnapshotHash = buildVerificationSnapshot().snapshotHash;
+      }
+      if (step === "SGI_CALCULATION" && wf.finalCaApproved) {
+        wf.finalCaSnapshotHash = buildFinalCaHash();
+      }
       wf.sgiSubmitted = false;
       wf.sgiApproved = false;
       wf.sgiSnapshotHash = null;

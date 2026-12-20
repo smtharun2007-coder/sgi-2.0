@@ -1,5 +1,9 @@
 import * as React from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  getAuthPersistencePreference,
+  setAuthPersistencePreference,
+} from "@/lib/authPersistence";
 import { getSupabaseClient, isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   advancePushAuthTransitionEpoch,
@@ -48,9 +52,10 @@ interface MockAuthContextValue {
     identifier: string,
     password: string,
     requestedRole?: UserRole,
-    turnstileToken?: string
+    turnstileToken?: string,
+    options?: { keepSignedIn?: boolean }
   ) => Promise<MockUserSession>;
-  signInWithGoogle?: () => Promise<void>;
+  signInWithGoogle?: (options?: { keepSignedIn?: boolean }) => Promise<void>;
   resolveGoogleOAuthCallback?: (callbackUrl?: string) => Promise<GoogleOAuthResolutionResult>;
   signInMock: (identifier: string, requestedRole?: UserRole) => MockUserSession;
   updateSessionProfile: (patch: Partial<MockUserSession>) => void;
@@ -61,6 +66,75 @@ interface MockAuthContextValue {
 export const MockAuthContext = React.createContext<MockAuthContextValue | undefined>(undefined);
 
 const SESSION_KEY = "sgi-2-mock-session";
+
+function clearDevPreviewSessionStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    window.localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function writeDevPreviewSessionStorage(session: MockUserSession): void {
+  if (!isPreviewAuthEnabled() || typeof window === "undefined") return;
+  const serialized = JSON.stringify(session);
+  const keepSignedIn = getAuthPersistencePreference();
+  try {
+    if (keepSignedIn) {
+      window.localStorage.setItem(SESSION_KEY, serialized);
+      window.sessionStorage.removeItem(SESSION_KEY);
+    } else {
+      window.sessionStorage.setItem(SESSION_KEY, serialized);
+      window.localStorage.removeItem(SESSION_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readDevPreviewSessionStorage(): MockUserSession | null {
+  if (!isPreviewAuthEnabled() || typeof window === "undefined") return null;
+  try {
+    const raw =
+      window.sessionStorage.getItem(SESSION_KEY) ??
+      (getAuthPersistencePreference() ? window.localStorage.getItem(SESSION_KEY) : null);
+    return raw ? (JSON.parse(raw) as MockUserSession) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isTransientProfileLookupError(
+  err: SupabaseProfileQueryError | null | undefined
+): boolean {
+  if (!err) return false;
+  const code = String(err.code ?? "").trim();
+  const status = typeof err.status === "number" ? err.status : null;
+  const msg = String(err.message ?? "").toLowerCase();
+  if (
+    code === "PGRST301" ||
+    code === "42501" ||
+    code === "PGRST116" ||
+    status === 401 ||
+    status === 403
+  ) {
+    return false;
+  }
+  return (
+    (status !== null && (status === 0 || status >= 500)) ||
+    msg.includes("failed to fetch") ||
+    msg.includes("network") ||
+    msg.includes("fetcherror") ||
+    msg.includes("timeout") ||
+    msg.includes("load failed")
+  );
+}
 
 const DEFAULT_PROFILES: Record<UserRole, Omit<MockUserSession, "identifier">> = {
   student: {
@@ -868,23 +942,12 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
   const hasSupabaseClient = Boolean(getSupabaseClient());
 
   const [session, setSession] = React.useState<MockUserSession | null>(() => {
-    // Production builds NEVER bootstrap sessions or roles from sessionStorage
+    // Production builds NEVER bootstrap sessions or roles from browser storage
     if (!previewAuthEnabled || typeof window === "undefined") {
-      if (typeof window !== "undefined") {
-        try {
-          window.sessionStorage.removeItem(SESSION_KEY);
-        } catch {
-          // ignore storage cleanup errors
-        }
-      }
+      clearDevPreviewSessionStorage();
       return null;
     }
-    try {
-      const raw = window.sessionStorage.getItem(SESSION_KEY);
-      return raw ? (JSON.parse(raw) as MockUserSession) : null;
-    } catch {
-      return null;
-    }
+    return readDevPreviewSessionStorage();
   });
 
   const [authLoading, setAuthLoading] = React.useState<boolean>(() => hasSupabaseClient);
@@ -912,14 +975,39 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
         if (typeof window !== "undefined" && window.location.pathname === "/auth/callback") {
           return;
         }
-        const { data: profile, error } = await client
+        let { data: profile, error } = await client
           .from("profiles")
           .select(PROFILE_SELECT_COLUMNS)
           .eq("id", userId)
           .maybeSingle();
 
+        if (
+          mounted &&
+          error &&
+          isTransientProfileLookupError(error as SupabaseProfileQueryError)
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          if (!mounted || authFlowRef.current.isLoginInFlight()) return;
+          const retryRes = await client
+            .from("profiles")
+            .select(PROFILE_SELECT_COLUMNS)
+            .eq("id", userId)
+            .maybeSingle();
+          profile = retryRes.data;
+          error = retryRes.error;
+        }
+
         if (!mounted || authFlowRef.current.isLoginInFlight()) return;
-        if (error || !profile) {
+        if (error) {
+          if (isTransientProfileLookupError(error as SupabaseProfileQueryError)) {
+            // Preserve persisted refresh token on transient network/5xx blips during app reopen
+            return;
+          }
+          await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+          if (mounted) setSession(null);
+          return;
+        }
+        if (!profile) {
           await client.auth.signOut({ scope: "local" }).catch(() => undefined);
           if (mounted) setSession(null);
           return;
@@ -938,8 +1026,14 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         setSession(mapProfileRowToSession(profile as Record<string, any>, email));
-      } catch {
+      } catch (err) {
         if (!mounted || authFlowRef.current.isLoginInFlight()) return;
+        const transient =
+          err instanceof Error &&
+          isTransientProfileLookupError({ message: err.message, status: 0 });
+        if (transient) {
+          return;
+        }
         activeAccessTokenRef.current = null;
         await client.auth.signOut({ scope: "local" }).catch(() => undefined);
         if (mounted) setSession(null);
@@ -993,7 +1087,7 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
         authMode: "local_preview",
       };
       setSession(next);
-      window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(next));
+      writeDevPreviewSessionStorage(next);
       return next;
     },
     []
@@ -1004,8 +1098,12 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
       identifier: string,
       password: string,
       requestedRole: UserRole = "student",
-      turnstileToken?: string
+      turnstileToken?: string,
+      options?: { keepSignedIn?: boolean }
     ): Promise<MockUserSession> => {
+      if (typeof options?.keepSignedIn === "boolean") {
+        setAuthPersistencePreference(options.keepSignedIn);
+      }
       const cleanedId = identifier.trim();
       const client = getSupabaseClient();
       if (client) {
@@ -1026,9 +1124,7 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
               },
             });
             setSession(authenticated);
-            if (isPreviewAuthEnabled() && typeof window !== "undefined") {
-              window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(authenticated));
-            }
+            writeDevPreviewSessionStorage(authenticated);
             return authenticated;
           } catch (err) {
             setSession(null);
@@ -1046,10 +1142,16 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
     [signInMock]
   );
 
-  const signInWithGoogle = React.useCallback(async (): Promise<void> => {
-    const client = getSupabaseClient();
-    await initiateGoogleOAuthSignIn({ client });
-  }, []);
+  const signInWithGoogle = React.useCallback(
+    async (options?: { keepSignedIn?: boolean }): Promise<void> => {
+      if (typeof options?.keepSignedIn === "boolean") {
+        setAuthPersistencePreference(options.keepSignedIn);
+      }
+      const client = getSupabaseClient();
+      await initiateGoogleOAuthSignIn({ client });
+    },
+    []
+  );
 
   const resolveGoogleOAuthCallback = React.useCallback(
     async (callbackUrl?: string): Promise<GoogleOAuthResolutionResult> => {
@@ -1072,9 +1174,7 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
         });
         if (result.outcome === "APPROVED" && result.session) {
           setSession(result.session);
-          if (isPreviewAuthEnabled() && typeof window !== "undefined") {
-            window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(result.session));
-          }
+          writeDevPreviewSessionStorage(result.session);
         } else {
           setSession(null);
           if (result.outcome !== "NEEDS_REGISTRATION") {
@@ -1094,9 +1194,7 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
       const { role: _ignoredRole, authMode: _ignoredMode, userId: _ignoredId, ...safePatch } =
         patch;
       const updated: MockUserSession = { ...prev, ...safePatch };
-      if (isPreviewAuthEnabled() && typeof window !== "undefined") {
-        window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(updated));
-      }
+      writeDevPreviewSessionStorage(updated);
       return updated;
     });
   }, []);
@@ -1134,9 +1232,7 @@ export function MockAuthProvider({ children }: { children: React.ReactNode }) {
       advanceAuthEpoch: advancePushAuthTransitionEpoch,
       clearReactSession: () => setSession(null),
       clearStorage: () => {
-        if (typeof window !== "undefined") {
-          window.sessionStorage.removeItem(SESSION_KEY);
-        }
+        clearDevPreviewSessionStorage();
       },
     });
     void runSignOut();

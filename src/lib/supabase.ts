@@ -1,4 +1,15 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import {
+  createAdaptiveSupabaseStorage,
+  getAuthPersistencePreference,
+  setAuthPersistencePreference,
+} from "@/lib/authPersistence";
+
+export {
+  createAdaptiveSupabaseStorage,
+  getAuthPersistencePreference,
+  setAuthPersistencePreference,
+};
 
 const rawEnv = (import.meta as { env?: Record<string, string | undefined> }).env ?? {};
 
@@ -37,6 +48,7 @@ export function getSupabaseClient(): SupabaseClient | null {
         autoRefreshToken: true,
         persistSession: true,
         detectSessionInUrl: true,
+        storage: createAdaptiveSupabaseStorage(),
       },
     });
   }

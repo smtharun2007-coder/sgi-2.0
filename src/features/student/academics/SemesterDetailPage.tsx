@@ -559,6 +559,14 @@ export function SemesterDetailPage() {
           setWorkshop(0);
         }
       } else {
+        const lastVerifiedSnap = [...(liveBundle.academics?.historicalSnapshots ?? [])]
+          .reverse()
+          .find((snap) => snap.wasVerifiedAtArchive || snap.approvalStatus === "VERIFIED");
+        const preservedGpa = liveBundle.academics?.gpa ?? lastVerifiedSnap?.gpa ?? null;
+        const preservedCgpa = liveBundle.academics?.cgpa ?? lastVerifiedSnap?.cgpa ?? null;
+        const canPrefillFinalCaMetrics =
+          liveBundle.verificationApproved && !liveBundle.finalCaApproved;
+
         setPrevGpa("");
         setAttendanceInput(
           liveBundle.linkAttendanceWithSgi &&
@@ -567,8 +575,16 @@ export function SemesterDetailPage() {
             ? String(liveBundle.linkedAttendancePct)
             : ""
         );
-        setCaGpa("");
-        setCaCgpa("");
+        setCaGpa(
+          canPrefillFinalCaMetrics && preservedGpa !== null && preservedGpa !== undefined
+            ? String(preservedGpa)
+            : ""
+        );
+        setCaCgpa(
+          canPrefillFinalCaMetrics && preservedCgpa !== null && preservedCgpa !== undefined
+            ? String(preservedCgpa)
+            : ""
+        );
         setCreditCourses(0);
         setCodingPlatforms(0);
         setNormalCourses(0);

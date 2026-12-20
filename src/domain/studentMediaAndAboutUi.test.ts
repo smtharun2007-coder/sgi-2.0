@@ -282,4 +282,26 @@ describe("Student Dashboard, Profile Media & About/Support UI Enhancements", () 
     expect(sql0036).toContain("workflow_status = 'FINALIZED'");
     expect(sql0036).toContain("GRANT EXECUTE ON FUNCTION public.decide_academic_approval(uuid, text, text) TO authenticated;");
   });
+
+  it("fixes reopened verification/final_ca snapshot hash sync and legacy REJECTED/INVALIDATED auto-finalization in Migration 0039", () => {
+    const sql0039 = fs.readFileSync(
+      path.join(
+        ROOT_DIR,
+        "supabase/migrations/202612060039_fix_reopened_legacy_verification_snapshot_and_auto_finalize.sql"
+      ),
+      "utf8"
+    );
+
+    expect(sql0039).toContain("CREATE OR REPLACE FUNCTION public.reopen_student_semester_step");
+    expect(sql0039).toContain("IF v_step IN ('FINAL_CA_GRADES', 'SGI_CALCULATION') THEN");
+    expect(sql0039).toContain("verified_snapshot_hash = public.compute_workflow_verification_snapshot(v_wf)->>'snapshot_hash'");
+    expect(sql0039).toContain("final_ca_snapshot_hash = public.compute_workflow_final_ca_hash(v_wf)");
+    expect(sql0039).toContain("GRANT EXECUTE ON FUNCTION public.reopen_student_semester_step(uuid, text, text) TO authenticated;");
+
+    expect(sql0039).toContain("CREATE OR REPLACE FUNCTION public.decide_academic_approval");
+    expect(sql0039).toContain("AND v_acad.approval_status IN ('REJECTED', 'PENDING')");
+    expect(sql0039).toContain("AND v_acad.sgi_grade IN ('INVALIDATED', 'PENDING')");
+    expect(sql0039).toContain("v_restored_legacy_sgi := TRUE");
+    expect(sql0039).toContain("GRANT EXECUTE ON FUNCTION public.decide_academic_approval(uuid, text, text) TO authenticated;");
+  });
 });
