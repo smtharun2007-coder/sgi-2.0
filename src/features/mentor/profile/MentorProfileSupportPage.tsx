@@ -262,6 +262,7 @@ export function MentorProfileSupportPage() {
           name,
           phone,
           avatarFile,
+          ownerIdentifier: session.identifier,
         });
         updateSessionProfile({ name: res.name });
         if (res.avatarUrl) setPhotoPreview(res.avatarUrl);

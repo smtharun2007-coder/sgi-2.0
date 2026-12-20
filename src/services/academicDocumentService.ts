@@ -1,5 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  buildAcademicDocumentDisplayFileName,
+  sanitizeRollOrIdSlug,
+} from "@/lib/uploadFileName";
+import {
   getSupabaseClient,
   isSupabaseConfigured,
   SUPABASE_PUBLISHABLE_KEY,
@@ -46,7 +50,7 @@ export const ACADEMIC_DOCUMENT_ACCEPT_ATTR =
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACADEMIC_STORAGE_PATH_RE =
-  /^[0-9a-f-]{36}\/academics\/sem-[1-8]\/[a-zA-Z0-9._-]+\/(ca-mark-sheet|result-copy)\/[0-9]{13}_[0-9a-f-]{12,36}\.(pdf|jpg|jpeg|png)$/i;
+  /^[0-9a-f-]{36}\/academics\/sem-[1-8]\/[a-zA-Z0-9._-]+\/(ca-mark-sheet|result-copy)\/([a-z0-9][a-z0-9._-]{1,64}_)?[0-9]{13}_[0-9a-f-]{8,36}\.(pdf|jpg|jpeg|png)$/i;
 
 export function sanitizeAcademicYearSlug(academicYearLabel: string): string {
   const slug = academicYearLabel
@@ -255,6 +259,7 @@ export const validateAcademicPdfFile = validateAcademicDocumentFile;
  */
 export function buildAcademicDocumentStoragePath(params: {
   studentId: string;
+  rollNo?: string | null;
   semesterNo: number;
   academicYearLabel: string;
   documentType: AcademicDocumentType;
@@ -273,6 +278,8 @@ export function buildAcademicDocumentStoragePath(params: {
   }
   const aySlug = sanitizeAcademicYearSlug(params.academicYearLabel);
   const typeSlug = getAcademicDocumentTypeSlug(params.documentType);
+  const rollSlug = sanitizeRollOrIdSlug(params.rollNo);
+  const objectPrefix = rollSlug ? `${rollSlug}_sem${params.semesterNo}_${typeSlug}_` : "";
   const randomId =
     typeof globalThis.crypto?.randomUUID === "function"
       ? globalThis.crypto.randomUUID().toLowerCase()
@@ -281,7 +288,7 @@ export function buildAcademicDocumentStoragePath(params: {
           .slice(2, 14)
           .padEnd(12, "0")}`;
   const timestamp = String(Date.now()).padStart(13, "0").slice(0, 13);
-  return `${studentId}/academics/sem-${params.semesterNo}/${aySlug}/${typeSlug}/${timestamp}_${randomId}.${ext}`;
+  return `${studentId}/academics/sem-${params.semesterNo}/${aySlug}/${typeSlug}/${objectPrefix}${timestamp}_${randomId}.${ext}`;
 }
 
 export function assertValidAcademicStoragePath(
@@ -390,6 +397,7 @@ export async function uploadAndRegisterAcademicDocument(params: {
   edgeFetch?: typeof fetch;
   workflowId: string;
   studentId: string;
+  rollNo?: string | null;
   semesterNo: number;
   academicYearLabel: string;
   documentType: AcademicDocumentType;
@@ -407,6 +415,13 @@ export async function uploadAndRegisterAcademicDocument(params: {
   }
 
   const validated = await validateAcademicDocumentFile(params.file);
+  const displayFileName = buildAcademicDocumentDisplayFileName({
+    rollNo: params.rollNo,
+    semesterNo: params.semesterNo,
+    documentType: params.documentType,
+    extension: validated.extension,
+    originalFileName: validated.cleanFileName,
+  });
 
   const duplicateCurrent = (params.existingDocuments ?? []).find(
     (doc) =>
@@ -482,6 +497,7 @@ export async function uploadAndRegisterAcademicDocument(params: {
 
   const storagePath = buildAcademicDocumentStoragePath({
     studentId: params.studentId,
+    rollNo: params.rollNo,
     semesterNo: params.semesterNo,
     academicYearLabel: params.academicYearLabel,
     documentType: params.documentType,
@@ -505,7 +521,7 @@ export async function uploadAndRegisterAcademicDocument(params: {
       p_workflow_id: params.workflowId,
       p_document_type: params.documentType,
       p_storage_path: storagePath,
-      p_file_name: validated.cleanFileName,
+      p_file_name: displayFileName,
       p_mime_type: validated.mimeType,
       p_file_size_bytes: validated.sizeBytes,
       p_sha256_digest: validated.sha256Digest,
@@ -545,7 +561,7 @@ export async function uploadAndRegisterAcademicDocument(params: {
     documentType: (rec.document_type as AcademicDocumentType) ?? params.documentType,
     storageBucket: "sgi-attachments",
     storagePath: String(rec.storage_path ?? storagePath),
-    fileName: String(rec.file_name ?? validated.cleanFileName),
+    fileName: String(rec.file_name ?? displayFileName),
     mimeType: normalizedMime,
     fileSizeBytes: Number(rec.file_size_bytes ?? validated.sizeBytes),
     sha256Digest: String(rec.sha256_digest ?? validated.sha256Digest),

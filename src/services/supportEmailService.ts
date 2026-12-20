@@ -364,10 +364,12 @@ export async function submitSupportRequest(params: {
       file: params.attachmentFile,
       bucket: "sgi-support-attachments",
       folderPrefix: ownerFolder,
+      ownerIdentifier: params.rollNumber,
+      fileCategory: "support-attachment",
     });
     attachmentPath = stored.storagePath;
     attachmentUrl = stored.previewUrl;
-    attachmentName = params.attachmentFile.name;
+    attachmentName = stored.fileName || params.attachmentFile.name;
   }
 
   const nowIso = new Date().toISOString();

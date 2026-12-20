@@ -84,6 +84,7 @@ export function AdminProfilePage() {
           userId: session.userId,
           name,
           avatarFile,
+          ownerIdentifier: session.identifier,
         });
         updateSessionProfile({ name: res.name, ...(res.avatarUrl ? { avatarUrl: res.avatarUrl } : {}) });
         if (res.avatarUrl) setAvatarUrl(res.avatarUrl);

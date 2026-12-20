@@ -12,7 +12,15 @@ export const MAX_ACADEMIC_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_MULTIPART_CONTENT_LENGTH = 6 * 1024 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACADEMIC_PATH_RE =
-  /^[0-9a-f-]{36}\/academics\/sem-[1-8]\/[a-zA-Z0-9._-]+\/(ca-mark-sheet|result-copy)\/[0-9]{13}_[0-9a-f-]{12,36}\.(pdf|jpg|jpeg|png)$/i;
+  /^[0-9a-f-]{36}\/academics\/sem-[1-8]\/[a-zA-Z0-9._-]+\/(ca-mark-sheet|result-copy)\/([a-z0-9][a-z0-9._-]{1,64}_)?[0-9]{13}_[0-9a-f-]{8,36}\.(pdf|jpg|jpeg|png)$/i;
+
+function sanitizeRollSlug(raw: unknown): string {
+  return String(raw ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
 
 export type AllowedAcademicMime = "application/pdf" | "image/jpeg" | "image/png";
 
@@ -434,7 +442,7 @@ export async function handleUploadAcademicDocument(
     // Authorize workflow ownership & workflow gate server-side before uploading to Storage
     const { data: wf, error: wfErr } = await deps.adminClient
       .from("student_semester_workflows")
-      .select("id, student_id, semester_no, academic_year_label, workflow_status, verification_approved, final_ca_approved")
+      .select("id, student_id, roll_no, semester_no, academic_year_label, workflow_status, verification_approved, final_ca_approved")
       .eq("id", workflowId)
       .single();
 
@@ -484,9 +492,14 @@ export async function handleUploadAcademicDocument(
     const cleanFileName = rawName.replace(/[^a-zA-Z0-9._ -]/g, "_");
     const aySlug = sanitizeAySlug(String(wf.academic_year_label ?? "ay"));
     const typeSlug = documentType === "CA_MARK_SHEET" ? "ca-mark-sheet" : "result-copy";
+    const rollSlug = sanitizeRollSlug((wf as { roll_no?: unknown }).roll_no);
+    const displayFileName = rollSlug
+      ? `${rollSlug}_sem${wf.semester_no}_${typeSlug}.${ext}`
+      : cleanFileName;
+    const objectPrefix = rollSlug ? `${rollSlug}_sem${wf.semester_no}_${typeSlug}_` : "";
     const ts = String(Date.now()).padStart(13, "0").slice(0, 13);
     const uuid = crypto.randomUUID().toLowerCase();
-    const storagePath = `${caller.id.toLowerCase()}/academics/sem-${wf.semester_no}/${aySlug}/${typeSlug}/${ts}_${uuid}.${ext}`;
+    const storagePath = `${caller.id.toLowerCase()}/academics/sem-${wf.semester_no}/${aySlug}/${typeSlug}/${objectPrefix}${ts}_${uuid}.${ext}`;
 
     if (!ACADEMIC_PATH_RE.test(storagePath) || storagePath.includes("..")) {
       return jsonResponse({ error: "Generated storage path rejected." }, 400, req, allowedOriginsRaw);
@@ -521,7 +534,7 @@ export async function handleUploadAcademicDocument(
         p_workflow_id: wf.id,
         p_document_type: documentType,
         p_storage_path: storagePath,
-        p_file_name: cleanFileName,
+        p_file_name: displayFileName,
         p_mime_type: detectedMime,
         p_file_size_bytes: bytes.byteLength,
         p_sha256_digest: serverSha256,

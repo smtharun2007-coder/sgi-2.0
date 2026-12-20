@@ -458,4 +458,65 @@ describe("Stage 5.1D.1 — CA & Result Photo Uploads (JPG, JPEG, PNG & PDF)", ()
     expect(sql0017).toContain("CREATE OR REPLACE FUNCTION public.register_student_semester_document");
     expect(cardTsx).toContain("createAcademicDocumentSignedUrl");
   });
+
+  it("uses roll-scoped filenames across academic and general uploads while preserving UUID root folders and Migration 0040 backfill", async () => {
+    const {
+      buildAcademicDocumentDisplayFileName,
+      buildRollScopedStorageObjectName,
+      buildRollScopedUploadFileName,
+    } = await import("@/lib/uploadFileName");
+
+    expect(
+      buildAcademicDocumentDisplayFileName({
+        rollNo: "25CSR326",
+        semesterNo: 1,
+        documentType: "RESULT_COPY",
+        extension: "png",
+      })
+    ).toBe("25csr326_sem1_result-copy.png");
+
+    expect(
+      buildRollScopedUploadFileName({
+        ownerIdentifier: "25CSR326",
+        category: "profile-photo",
+        originalFileName: "IMG_20261220_1830.JPEG",
+      })
+    ).toBe("25csr326_profile-photo.jpeg");
+
+    expect(
+      buildRollScopedStorageObjectName({
+        ownerIdentifier: "25CSR326",
+        category: "od-proof",
+        originalFileName: "letter.pdf",
+        timestampMs: 1766235000123,
+      })
+    ).toBe("25csr326_od-proof_1766235000123.pdf");
+
+    const rollPath = buildAcademicDocumentStoragePath({
+      studentId: STU_A,
+      rollNo: "25CSR326",
+      semesterNo: 1,
+      academicYearLabel: "2025-2026",
+      documentType: "RESULT_COPY",
+      fileExtension: "png",
+    });
+    expect(rollPath).toMatch(
+      new RegExp(
+        `^${STU_A}/academics/sem-1/2025-2026/result-copy/25csr326_sem1_result-copy_[0-9]{13}_[0-9a-f-]+\\.png$`
+      )
+    );
+    expect(
+      assertValidAcademicStoragePath(rollPath, { studentId: STU_A, semesterNo: 1 })
+    ).toBe(rollPath);
+
+    const sql0040 = fs.readFileSync(
+      path.join(ROOT_DIR, "supabase/migrations/202612060040_roll_scoped_upload_filenames.sql"),
+      "utf8"
+    );
+    expect(sql0040).toContain("CREATE OR REPLACE FUNCTION public.register_verified_academic_document_server");
+    expect(sql0040).toContain("SECURITY DEFINER");
+    expect(sql0040).toContain("SET search_path = pg_catalog, public, pg_temp");
+    expect(sql0040).toContain("GRANT EXECUTE ON FUNCTION public.register_verified_academic_document_server(uuid, uuid, text, text, text, text, integer, text) TO service_role;");
+    expect(sql0040).toContain("UPDATE public.student_semester_documents");
+  });
 });

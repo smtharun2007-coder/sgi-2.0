@@ -416,6 +416,8 @@ export async function persistStudentPhotoUpload(params: {
       file,
       bucket: "sgi-avatars",
       folderPrefix: session.userId,
+      ownerIdentifier: rollNo,
+      fileCategory: "profile-photo",
       maxBytes: 2 * 1024 * 1024,
     });
     if (!uploaded.storedInSupabase) {
@@ -442,6 +444,8 @@ export async function persistStudentPhotoUpload(params: {
     file,
     bucket: "sgi-avatars",
     folderPrefix: rollNo,
+    ownerIdentifier: rollNo,
+    fileCategory: "profile-photo",
     maxBytes: 2 * 1024 * 1024,
   });
   saveStudentMedia(rollNo, { photoUrl: uploaded.previewUrl });
@@ -475,6 +479,8 @@ export async function persistStudentSignatureUpload(params: {
       file,
       bucket: "sgi-avatars",
       folderPrefix: `${session.userId}/signatures`,
+      ownerIdentifier: rollNo,
+      fileCategory: "signature",
       maxBytes: 1 * 1024 * 1024,
     });
     if (!uploaded.storedInSupabase) {
@@ -502,6 +508,8 @@ export async function persistStudentSignatureUpload(params: {
     file,
     bucket: "sgi-avatars",
     folderPrefix: `${rollNo}/signatures`,
+    ownerIdentifier: rollNo,
+    fileCategory: "signature",
     maxBytes: 1 * 1024 * 1024,
   });
   saveStudentMedia(rollNo, {

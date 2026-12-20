@@ -1400,6 +1400,7 @@ export function SemesterDetailPage() {
       const savedDoc = await uploadAndRegisterAcademicDocument({
         workflowId: liveBundle.workflowId,
         studentId: session.userId,
+        rollNo: session.identifier,
         semesterNo: semesterNumber,
         academicYearLabel: liveBundle.academicYearLabel,
         documentType,

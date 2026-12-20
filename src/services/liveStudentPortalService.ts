@@ -1091,12 +1091,17 @@ export async function submitLiveOdRequest(params: {
     );
   }
 
+  const rollNo = String(prof.roll_no || prof.identifier || params.session.identifier).trim();
+  const assignedMentor = String(prof.assigned_mentor_code || params.session.mentorCode || "UNASSIGNED");
+
   let proofUrl: string | null = null;
   if (params.proofFile) {
     const uploaded = await uploadPrivateStorageFile({
       file: params.proofFile,
       bucket: "sgi-attachments",
       folderPrefix: `${studentId}/od`,
+      ownerIdentifier: rollNo,
+      fileCategory: "od-proof",
       maxBytes: 5 * 1024 * 1024,
       previewEnabled: false,
     });
@@ -1105,9 +1110,6 @@ export async function submitLiveOdRequest(params: {
     }
     proofUrl = uploaded.storagePath;
   }
-
-  const rollNo = String(prof.roll_no || prof.identifier || params.session.identifier).trim();
-  const assignedMentor = String(prof.assigned_mentor_code || params.session.mentorCode || "UNASSIGNED");
 
   const { error } = await client.from("od_requests").insert({
     student_id: studentId,
@@ -1337,10 +1339,13 @@ export async function submitLiveCodingManualClaim(params: {
     .single();
   if (profErr || !prof) throw new Error(profErr?.message ?? "Unable to load student profile.");
 
+  const studentRoll = String(prof.roll_no || prof.identifier || params.session.identifier).trim();
   const uploaded = await uploadPrivateStorageFile({
     file: params.evidenceFile,
     bucket: "sgi-attachments",
     folderPrefix: `${studentId}/coding-claims`,
+    ownerIdentifier: studentRoll,
+    fileCategory: "coding-evidence",
     maxBytes: 5 * 1024 * 1024,
     previewEnabled: false,
   });
@@ -1350,7 +1355,7 @@ export async function submitLiveCodingManualClaim(params: {
 
   const { error } = await client.from("coding_manual_claims").insert({
     student_id: studentId,
-    student_roll: String(prof.roll_no || prof.identifier || params.session.identifier),
+    student_roll: studentRoll,
     assigned_mentor: String(prof.assigned_mentor_code || params.session.mentorCode || "UNASSIGNED"),
     platform: params.platform,
     profile_url: params.profileUrl.trim(),

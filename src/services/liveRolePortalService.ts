@@ -128,16 +128,28 @@ export async function updateLiveOwnProfileFields(params: {
   name: string;
   phone?: string;
   avatarFile?: File | null;
+  ownerIdentifier?: string | null;
 }): Promise<{ name: string; phone: string; avatarUrl: string | null; avatarPath: string | null }> {
   const client = requireLiveClient();
   let nextAvatarPath: string | undefined;
   let nextAvatarUrl: string | null = null;
 
   if (params.avatarFile) {
+    let ownerId = params.ownerIdentifier?.trim() || "";
+    if (!ownerId) {
+      const { data: profRow } = await client
+        .from("profiles")
+        .select("identifier")
+        .eq("id", params.userId)
+        .maybeSingle();
+      ownerId = String((profRow as { identifier?: string } | null)?.identifier ?? "").trim();
+    }
     const uploaded = await uploadPrivateStorageFile({
       file: params.avatarFile,
       bucket: "sgi-avatars",
       folderPrefix: params.userId,
+      ownerIdentifier: ownerId || null,
+      fileCategory: "profile-photo",
       maxBytes: 2 * 1024 * 1024,
       previewEnabled: false,
     });

@@ -447,12 +447,14 @@ export function AnnouncementManager({ portalRole }: AnnouncementManagerProps) {
               file,
               bucket: "sgi-attachments",
               folderPrefix: `${session.userId}/announcements`,
+              ownerIdentifier: session.identifier,
+              fileCategory: "announcement",
               maxBytes: 5 * 1024 * 1024,
               previewEnabled: false,
             });
             added.push({
               id: `ATT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-              name: file.name,
+              name: stored.fileName || file.name,
               type: file.type.startsWith("image/") ? "image" : "document",
               storagePath: stored.storagePath,
               previewUrl: stored.previewUrl,

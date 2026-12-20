@@ -3,12 +3,17 @@ import {
   validateAnnouncementImageFile,
 } from "@/domain/announcementSanitizer";
 import { getSupabaseClient, isPreviewAuthEnabled, isSupabaseConfigured } from "@/lib/supabase";
+import {
+  buildRollScopedStorageObjectName,
+  buildRollScopedUploadFileName,
+} from "@/lib/uploadFileName";
 
 export type PrivateBucketName = "sgi-avatars" | "sgi-attachments" | "sgi-support-attachments";
 
 export interface StoredFileResult {
   bucket: PrivateBucketName;
   storagePath: string;
+  fileName: string;
   previewUrl: string;
   storedInSupabase: boolean;
   mimeType: string;
@@ -38,10 +43,12 @@ export async function uploadPrivateStorageFile(params: {
   file: File;
   bucket: PrivateBucketName;
   folderPrefix: string;
+  ownerIdentifier?: string | null;
+  fileCategory?: string;
   maxBytes?: number;
   previewEnabled?: boolean;
 }): Promise<StoredFileResult> {
-  const { file, bucket, folderPrefix, maxBytes } = params;
+  const { file, bucket, folderPrefix, maxBytes, ownerIdentifier, fileCategory } = params;
 
   if (bucket === "sgi-avatars") {
     validateAnnouncementImageFile(file);
@@ -54,8 +61,21 @@ export async function uploadPrivateStorageFile(params: {
     validateAnnouncementAttachmentFile(file);
   }
 
-  const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-  const storagePath = `${folderPrefix}/${Date.now()}_${cleanFileName}`;
+  const fileName = ownerIdentifier
+    ? buildRollScopedUploadFileName({
+        ownerIdentifier,
+        category: fileCategory ?? "upload",
+        originalFileName: file.name,
+      })
+    : file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const objectName = ownerIdentifier
+    ? buildRollScopedStorageObjectName({
+        ownerIdentifier,
+        category: fileCategory ?? "upload",
+        originalFileName: file.name,
+      })
+    : `${Date.now()}_${fileName}`;
+  const storagePath = `${folderPrefix}/${objectName}`;
   const previewAllowed =
     !isSupabaseConfigured() && (params.previewEnabled ?? isPreviewAuthEnabled());
   const client = isSupabaseConfigured() ? getSupabaseClient() : null;
@@ -89,6 +109,7 @@ export async function uploadPrivateStorageFile(params: {
     return {
       bucket,
       storagePath,
+      fileName,
       previewUrl: signed.signedUrl,
       storedInSupabase: true,
       mimeType: file.type,
@@ -105,6 +126,7 @@ export async function uploadPrivateStorageFile(params: {
   return {
     bucket,
     storagePath,
+    fileName,
     previewUrl: await fileToDataUrl(file),
     storedInSupabase: false,
     mimeType: file.type,
