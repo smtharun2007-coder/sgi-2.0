@@ -13,7 +13,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   DEFAULT_LEETCODE_EVENING_TIME,
@@ -56,12 +55,6 @@ export function LeetCodeStreakGuardianCard({
   onSaveSettings,
 }: LeetCodeStreakGuardianCardProps) {
   const [remindersEnabled, setRemindersEnabled] = React.useState(settings.remindersEnabled);
-  const [morningTime, setMorningTime] = React.useState(
-    settings.morningReminderTime || DEFAULT_LEETCODE_MORNING_TIME
-  );
-  const [eveningTime, setEveningTime] = React.useState(
-    settings.eveningReminderTime || DEFAULT_LEETCODE_EVENING_TIME
-  );
   const [timezone, setTimezone] = React.useState(
     settings.timezone || DEFAULT_LEETCODE_GUARDIAN_TIMEZONE
   );
@@ -70,15 +63,8 @@ export function LeetCodeStreakGuardianCard({
 
   React.useEffect(() => {
     setRemindersEnabled(settings.remindersEnabled);
-    setMorningTime(settings.morningReminderTime || DEFAULT_LEETCODE_MORNING_TIME);
-    setEveningTime(settings.eveningReminderTime || DEFAULT_LEETCODE_EVENING_TIME);
     setTimezone(settings.timezone || DEFAULT_LEETCODE_GUARDIAN_TIMEZONE);
-  }, [
-    settings.remindersEnabled,
-    settings.morningReminderTime,
-    settings.eveningReminderTime,
-    settings.timezone,
-  ]);
+  }, [settings.remindersEnabled, settings.timezone]);
 
   const isLeetCodeConnected = Boolean(leetcodeRecord?.profileUrl && leetcodeRecord?.username);
 
@@ -89,8 +75,6 @@ export function LeetCodeStreakGuardianCard({
 
   const isDirty =
     remindersEnabled !== settings.remindersEnabled ||
-    morningTime !== settings.morningReminderTime ||
-    eveningTime !== settings.eveningReminderTime ||
     timezone !== settings.timezone;
 
   const handleSave = async (e: React.FormEvent) => {
@@ -100,8 +84,8 @@ export function LeetCodeStreakGuardianCard({
     try {
       await onSaveSettings({
         remindersEnabled,
-        morningReminderTime: morningTime,
-        eveningReminderTime: eveningTime,
+        morningReminderTime: DEFAULT_LEETCODE_MORNING_TIME,
+        eveningReminderTime: DEFAULT_LEETCODE_EVENING_TIME,
         timezone,
       });
       setFeedback("LeetCode Streak Guardian reminder settings saved.");
@@ -250,8 +234,8 @@ export function LeetCodeStreakGuardianCard({
                 : "Not verified yet"}
             </div>
             <div className="mt-0.5 text-[11px] text-muted-foreground">
-              Schedule: {formatReminderTime12Hour(morningTime)} &amp;{" "}
-              {formatReminderTime12Hour(eveningTime)}
+              Fixed Schedule: {formatReminderTime12Hour(DEFAULT_LEETCODE_MORNING_TIME)} &amp;{" "}
+              {formatReminderTime12Hour(DEFAULT_LEETCODE_EVENING_TIME)} IST
             </div>
           </div>
         </div>
@@ -318,31 +302,29 @@ export function LeetCodeStreakGuardianCard({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="space-y-1">
-              <Label htmlFor="guardian-morning-time" className="text-xs">
-                Morning Reminder Time ({formatReminderTime12Hour(morningTime)})
-              </Label>
-              <Input
+              <div className="text-xs font-medium text-foreground">
+                Morning Reminder (Fixed)
+              </div>
+              <div
                 id="guardian-morning-time"
-                type="time"
-                value={morningTime}
-                disabled={!editable || saving}
-                onChange={(e) => setMorningTime(e.target.value)}
-                className="font-mono text-xs"
-              />
+                className="flex h-9 items-center justify-between rounded-md border border-input bg-muted/50 px-3 font-mono text-xs text-foreground"
+              >
+                <span>{formatReminderTime12Hour(DEFAULT_LEETCODE_MORNING_TIME)} IST</span>
+                <span className="text-[10px] font-sans text-muted-foreground">08:00</span>
+              </div>
             </div>
 
             <div className="space-y-1">
-              <Label htmlFor="guardian-evening-time" className="text-xs">
-                Evening Reminder Time ({formatReminderTime12Hour(eveningTime)})
-              </Label>
-              <Input
+              <div className="text-xs font-medium text-foreground">
+                Evening Reminder (Fixed)
+              </div>
+              <div
                 id="guardian-evening-time"
-                type="time"
-                value={eveningTime}
-                disabled={!editable || saving}
-                onChange={(e) => setEveningTime(e.target.value)}
-                className="font-mono text-xs"
-              />
+                className="flex h-9 items-center justify-between rounded-md border border-input bg-muted/50 px-3 font-mono text-xs text-foreground"
+              >
+                <span>{formatReminderTime12Hour(DEFAULT_LEETCODE_EVENING_TIME)} IST</span>
+                <span className="text-[10px] font-sans text-muted-foreground">19:00</span>
+              </div>
             </div>
 
             <div className="space-y-1">
