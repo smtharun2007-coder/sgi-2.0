@@ -6,7 +6,10 @@ import {
   formatDatesInTextDDMMYYYY,
 } from "@/lib/dateTimeFormat";
 import { validateAndParseCodingProfileUrl } from "@/domain/codingProfileRules";
-import { doesLeapSessionMatchProgramme } from "@/domain/leapRules";
+import {
+  doesLeapSessionMatchProgramme,
+  extractActivityDateBounds,
+} from "@/domain/leapRules";
 import {
   SAP_CATEGORIES,
   computeStudentSapSemesterSummary,
@@ -1805,6 +1808,8 @@ export interface LiveStudentLeapActivityItem {
   activityType: "TRAINING" | "MEETING" | "WORKSHOP" | "OTHER";
   batchNo: string;
   dateLabel: string;
+  startDate: string | null;
+  endDate: string | null;
   venue: string;
   description: string;
   registered: boolean;
@@ -2063,6 +2068,7 @@ export async function fetchLiveStudentLeapBundle(
       title: pTitle,
       category: String(p.category ?? "Technical"),
       batchNo: pBatch,
+      activityId: p.activity_id ? String(p.activity_id) : null,
       coordinator: String(p.coordinator_name ?? assignedMentorName),
       sessionsCount,
       status: p.status === "COMPLETED" ? "Completed" : application?.enrollmentDecision === "ACCEPTED" ? "Enrolled" : "Available",
@@ -2072,18 +2078,28 @@ export async function fetchLiveStudentLeapBundle(
 
   const activities: LiveStudentLeapActivityItem[] = (
     (actMetaRes.error ? [] : (actMetaRes.data ?? [])) as Array<Record<string, any>>
-  ).map((a) => ({
-    id: String(a.id),
-    windowId: String(a.window_id),
-    activityCode: String(a.activity_code),
-    title: String(a.title ?? ""),
-    activityType: (a.activity_type as LiveStudentLeapActivityItem["activityType"]) ?? "TRAINING",
-    batchNo: String(a.batch_no ?? ""),
-    dateLabel: formatDatesInTextDDMMYYYY(String(a.event_date_label ?? "")),
-    venue: String(a.venue ?? ""),
-    description: String(a.description ?? ""),
-    registered: registeredSet.has(String(a.activity_code)),
-  }));
+  ).map((a) => {
+    const rawLabel = String(a.event_date_label ?? "");
+    const bounds = extractActivityDateBounds(
+      rawLabel,
+      a.start_date ? String(a.start_date) : null,
+      a.end_date ? String(a.end_date) : null
+    );
+    return {
+      id: String(a.id),
+      windowId: String(a.window_id),
+      activityCode: String(a.activity_code),
+      title: String(a.title ?? ""),
+      activityType: (a.activity_type as LiveStudentLeapActivityItem["activityType"]) ?? "TRAINING",
+      batchNo: String(a.batch_no ?? ""),
+      dateLabel: formatDatesInTextDDMMYYYY(rawLabel),
+      startDate: bounds.startDate,
+      endDate: bounds.endDate,
+      venue: String(a.venue ?? ""),
+      description: String(a.description ?? ""),
+      registered: registeredSet.has(String(a.activity_code)),
+    };
+  });
 
   const testResultById = new Map<
     string,

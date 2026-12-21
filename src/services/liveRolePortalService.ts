@@ -8,7 +8,10 @@ import {
   mapLiveWeeklyTimetableRow,
   type AttendanceDateFilterConfig,
 } from "@/domain/attendanceRules";
-import { doesLeapSessionMatchProgramme } from "@/domain/leapRules";
+import {
+  doesLeapSessionMatchProgramme,
+  extractActivityDateBounds,
+} from "@/domain/leapRules";
 import type {
   DailyTimetableAlteration,
   WeeklyTimetableEntry,
@@ -1569,6 +1572,7 @@ export interface LiveLeapProgrammeItem {
   title: string;
   category: string;
   batchNo: string;
+  activityId: string | null;
   coordinatorName: string;
   eligibility: string;
   status: string;
@@ -1601,6 +1605,8 @@ export interface LiveLeapActivityItem {
   activityType: "TRAINING" | "MEETING" | "WORKSHOP" | "OTHER";
   batchNo: string;
   dateLabel: string;
+  startDate: string | null;
+  endDate: string | null;
   venue: string;
   description: string;
   registeredStudents: Array<{
@@ -1957,6 +1963,7 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
       title: pTitle,
       category: String(p.category ?? "Technical"),
       batchNo: pBatch,
+      activityId: p.activity_id ? String(p.activity_id) : null,
       coordinatorName: String(p.coordinator_name ?? "Coordinator"),
       eligibility: String(p.eligibility ?? "All Enrolled LEAP Students"),
       status: String(p.status ?? "ACTIVE"),
@@ -1980,18 +1987,28 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
 
   const activities: LiveLeapActivityItem[] = (
     (actRes.error ? [] : (actRes.data ?? [])) as Array<Record<string, any>>
-  ).map((a) => ({
-    id: String(a.id),
-    windowId: String(a.window_id),
-    activityCode: String(a.activity_code),
-    title: String(a.title ?? ""),
-    activityType: (a.activity_type as LiveLeapActivityItem["activityType"]) ?? "TRAINING",
-    batchNo: String(a.batch_no ?? ""),
-    dateLabel: formatDatesInTextDDMMYYYY(String(a.event_date_label ?? "")),
-    venue: String(a.venue ?? ""),
-    description: String(a.description ?? ""),
-    registeredStudents: regsByActCode.get(String(a.activity_code)) ?? [],
-  }));
+  ).map((a) => {
+    const rawLabel = String(a.event_date_label ?? "");
+    const bounds = extractActivityDateBounds(
+      rawLabel,
+      a.start_date ? String(a.start_date) : null,
+      a.end_date ? String(a.end_date) : null
+    );
+    return {
+      id: String(a.id),
+      windowId: String(a.window_id),
+      activityCode: String(a.activity_code),
+      title: String(a.title ?? ""),
+      activityType: (a.activity_type as LiveLeapActivityItem["activityType"]) ?? "TRAINING",
+      batchNo: String(a.batch_no ?? ""),
+      dateLabel: formatDatesInTextDDMMYYYY(rawLabel),
+      startDate: bounds.startDate,
+      endDate: bounds.endDate,
+      venue: String(a.venue ?? ""),
+      description: String(a.description ?? ""),
+      registeredStudents: regsByActCode.get(String(a.activity_code)) ?? [],
+    };
+  });
 
   const resultsByTestId = new Map<
     string,
@@ -2055,13 +2072,15 @@ export async function createLiveLeapProgrammeRpc(params: {
   category: string;
   batchNo: string;
   eligibility?: string;
-}): Promise<{ id: string; title: string; batchNo: string } | null> {
+  activityId?: string | null;
+}): Promise<{ id: string; title: string; batchNo: string; activityId: string | null } | null> {
   const client = requireLiveClient();
   const { data, error } = await client.rpc("create_leap_programme", {
     p_title: params.title,
     p_category: params.category,
     p_batch_no: params.batchNo,
     p_eligibility: params.eligibility ?? null,
+    p_activity_id: params.activityId ?? null,
   });
   if (error) throw new Error(error.message);
   if (data && typeof data === "object" && "id" in data) {
@@ -2070,9 +2089,22 @@ export async function createLiveLeapProgrammeRpc(params: {
       id: String(row.id),
       title: String(row.title ?? params.title),
       batchNo: String(row.batch_no ?? params.batchNo),
+      activityId: row.activity_id ? String(row.activity_id) : params.activityId ?? null,
     };
   }
   return null;
+}
+
+export async function linkLiveLeapProgrammeActivityRpc(
+  programmeId: string,
+  activityId: string | null
+): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("link_leap_programme_activity", {
+    p_programme_id: programmeId,
+    p_activity_id: activityId,
+  });
+  if (error) throw new Error(error.message);
 }
 
 export async function createLiveLeapTrainingSessionRpc(params: {
@@ -2135,6 +2167,9 @@ export async function createLiveLeapActivityWithWindowRpc(params: {
   description: string;
   openingAt: string;
   closingAt: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  programmeId?: string | null;
 }): Promise<void> {
   const client = requireLiveClient();
   const { error } = await client.rpc("create_leap_activity_with_window", {
@@ -2146,6 +2181,9 @@ export async function createLiveLeapActivityWithWindowRpc(params: {
     p_description: params.description,
     p_opening_at: params.openingAt,
     p_closing_at: params.closingAt,
+    p_start_date: params.startDate ?? null,
+    p_end_date: params.endDate ?? null,
+    p_programme_id: params.programmeId ?? null,
   });
   if (error) throw new Error(error.message);
 }

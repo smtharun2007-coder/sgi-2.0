@@ -61,6 +61,7 @@ import { useMockAuth } from "@/context/MockAuthContext";
 import {
   computeRegistrationWindowStatus,
   groupLeapSessionsByProgramme,
+  isStudentEnrolledInLeap,
   validateCodingUrlStrict,
 } from "@/domain/leapRules";
 import {
@@ -87,6 +88,24 @@ import type {
   LeapEditableField,
   LeapStudentApplicationRecord,
 } from "@/types/sgi";
+
+function getLeapEnrollmentGateReason(
+  app: LeapStudentApplicationRecord | null | undefined
+): string {
+  if (!app || app.enrollmentDecision === "NOT_SUBMITTED") {
+    return "You are not enrolled in LEAP yet. Submit your LEAP Enrollment application (Willing: Yes) when an enrollment window is open to unlock activities, training sessions, and mock tests.";
+  }
+  if (app.fields.willing !== "YES" || app.enrollmentDecision === "NOT_WILLING") {
+    return "You opted out of LEAP (Willing: No). Only enrolled LEAP students can apply for activities, join training sessions, or take mock tests. Use Request Modification under Enrollment & Governance to switch to Willing: Yes.";
+  }
+  if (app.enrollmentDecision === "REJECTED") {
+    return "Your LEAP enrollment application was not accepted, so LEAP activities, training sessions, and mock tests are locked.";
+  }
+  if (app.enrollmentDecision !== "ACCEPTED") {
+    return "Your LEAP enrollment application is pending Mentor approval. Activities, training sessions, and mock tests unlock once Accepted.";
+  }
+  return "";
+}
 
 const EMPTY_LIVE_LEAP_SNAPSHOT: LeapGovernanceSnapshot = {
   serverOffsetMs: 0,
@@ -343,6 +362,9 @@ export function LeapPlacementPage() {
         liveApp.lifecycleState === "DRAFT" ||
         (liveApp.lifecycleState === "APPROVED" && liveEditableUnlocked.length > 0));
 
+    const isEnrolledInLeap = isStudentEnrolledInLeap(liveApp);
+    const enrollmentGateReason = getLeapEnrollmentGateReason(liveApp);
+
     const handleLiveSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
       if (!activeEnrollmentWin) {
@@ -354,17 +376,19 @@ export function LeapPlacementPage() {
         showToast("No assigned Mentor UUID is linked to your profile.", "err");
         return;
       }
-      if (!applyDeclaration) {
-        showToast("Accept the student declaration before submitting.", "err");
-        return;
-      }
-      if (!validateCodingUrlStrict(leetcodeUrl, "leetcode.com", true)) {
-        showToast("Enter a valid https://leetcode.com/... URL.", "err");
-        return;
-      }
-      if (!validateCodingUrlStrict(hackerrankUrl, "hackerrank.com", true)) {
-        showToast("Enter a valid https://www.hackerrank.com/... URL.", "err");
-        return;
+      if (willing === "YES") {
+        if (!applyDeclaration) {
+          showToast("Accept the student declaration before submitting.", "err");
+          return;
+        }
+        if (!validateCodingUrlStrict(leetcodeUrl, "leetcode.com", true)) {
+          showToast("Enter a valid https://leetcode.com/... URL.", "err");
+          return;
+        }
+        if (!validateCodingUrlStrict(hackerrankUrl, "hackerrank.com", true)) {
+          showToast("Enter a valid https://www.hackerrank.com/... URL.", "err");
+          return;
+        }
       }
       setLiveSubmitting(true);
       try {
@@ -372,9 +396,9 @@ export function LeapPlacementPage() {
           windowId: activeEnrollmentWin.id,
           willing,
           mentorId: mentorUuid,
-          leetcodeUrl: leetcodeUrl.trim(),
-          hackerrankUrl: hackerrankUrl.trim(),
-          declaration: applyDeclaration,
+          leetcodeUrl: willing === "YES" ? leetcodeUrl.trim() : "",
+          hackerrankUrl: willing === "YES" ? hackerrankUrl.trim() : "",
+          declaration: willing === "YES" ? applyDeclaration : false,
         });
         await reloadLiveLeap();
         showToast("LEAP application submitted and persisted to Supabase.");
@@ -386,6 +410,10 @@ export function LeapPlacementPage() {
     };
 
     const handleLiveRegisterActivity = async (windowId: string, activityCode: string, title: string) => {
+      if (!isEnrolledInLeap) {
+        showToast(enrollmentGateReason, "err");
+        return;
+      }
       setLiveSubmitting(true);
       try {
         await registerLiveLeapActivityRpc(windowId, activityCode);
@@ -550,41 +578,50 @@ export function LeapPlacementPage() {
                         />
                       </div>
 
-                      <div>
-                        <Label className="text-xs">LeetCode Profile URL *</Label>
-                        <Input
-                          value={leetcodeUrl}
-                          disabled={!canSubmitLiveForm}
-                          onChange={(e) => setLeetcodeUrl(e.target.value)}
-                          placeholder="https://leetcode.com/u/username"
-                          className="mt-1 h-9 font-mono text-xs"
-                        />
-                      </div>
+                      {willing === "YES" ? (
+                        <>
+                          <div>
+                            <Label className="text-xs">LeetCode Profile URL *</Label>
+                            <Input
+                              value={leetcodeUrl}
+                              disabled={!canSubmitLiveForm}
+                              onChange={(e) => setLeetcodeUrl(e.target.value)}
+                              placeholder="https://leetcode.com/u/username"
+                              className="mt-1 h-9 font-mono text-xs"
+                            />
+                          </div>
 
-                      <div>
-                        <Label className="text-xs">HackerRank Profile URL *</Label>
-                        <Input
-                          value={hackerrankUrl}
-                          disabled={!canSubmitLiveForm}
-                          onChange={(e) => setHackerrankUrl(e.target.value)}
-                          placeholder="https://www.hackerrank.com/profile/username"
-                          className="mt-1 h-9 font-mono text-xs"
-                        />
-                      </div>
+                          <div>
+                            <Label className="text-xs">HackerRank Profile URL *</Label>
+                            <Input
+                              value={hackerrankUrl}
+                              disabled={!canSubmitLiveForm}
+                              onChange={(e) => setHackerrankUrl(e.target.value)}
+                              placeholder="https://www.hackerrank.com/profile/username"
+                              className="mt-1 h-9 font-mono text-xs"
+                            />
+                          </div>
 
-                      <label className="flex items-start gap-2 rounded-lg border border-border bg-muted/20 p-2.5">
-                        <input
-                          type="checkbox"
-                          checked={applyDeclaration}
-                          disabled={!canSubmitLiveForm}
-                          onChange={(e) => setApplyDeclaration(e.target.checked)}
-                          className="mt-0.5"
-                        />
-                        <span className="text-[11px] text-muted-foreground">
-                          I confirm that the above coding profile URLs belong to me and understand the
-                          submission locks upon confirmation.
-                        </span>
-                      </label>
+                          <label className="flex items-start gap-2 rounded-lg border border-border bg-muted/20 p-2.5">
+                            <input
+                              type="checkbox"
+                              checked={applyDeclaration}
+                              disabled={!canSubmitLiveForm}
+                              onChange={(e) => setApplyDeclaration(e.target.checked)}
+                              className="mt-0.5"
+                            />
+                            <span className="text-[11px] text-muted-foreground">
+                              I confirm that the above coding profile URLs belong to me and understand the
+                              submission locks upon confirmation.
+                            </span>
+                          </label>
+                        </>
+                      ) : (
+                        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-[11px] text-amber-800 dark:text-amber-300">
+                          Submitting <strong>No, Opt Out</strong> marks your LEAP status as{" "}
+                          <strong>NOT_WILLING</strong> and locks LEAP activities, training programmes, and mock tests.
+                        </div>
+                      )}
 
                       <div className="flex flex-wrap gap-2">
                         <Button
@@ -647,6 +684,15 @@ export function LeapPlacementPage() {
             </TabsContent>
 
             <TabsContent value="activities" className="space-y-4">
+              {!isEnrolledInLeap && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <div className="space-y-1">
+                    <div className="font-semibold text-foreground">Enrolled LEAP Students Only</div>
+                    <p className="text-muted-foreground">{enrollmentGateReason}</p>
+                  </div>
+                </div>
+              )}
               {liveActivities.length === 0 ? (
                 <EmptyState
                   icon={Calendar}
@@ -685,6 +731,17 @@ export function LeapPlacementPage() {
                                 <CheckCircle2 className="h-3 w-3" />
                                 Registered
                               </Badge>
+                            ) : !isEnrolledInLeap ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled
+                                className="h-8 gap-1 text-xs"
+                              >
+                                <Lock className="h-3 w-3" />
+                                Enrolled LEAP Students Only
+                              </Button>
                             ) : (
                               <Button
                                 type="button"
@@ -718,7 +775,19 @@ export function LeapPlacementPage() {
             </TabsContent>
 
             <TabsContent value="programmes" className="space-y-5">
-              {!liveModulesAvailable ? (
+              {!isEnrolledInLeap ? (
+                <Card>
+                  <CardContent className="p-6">
+                    <EmptyState
+                      icon={Lock}
+                      title="LEAP Training & Mock Tests Locked"
+                      description={enrollmentGateReason}
+                      actionLabel="Go to Enrollment & Governance"
+                      onAction={() => setActiveTab("overview")}
+                    />
+                  </CardContent>
+                </Card>
+              ) : !liveModulesAvailable ? (
                 <EmptyState
                   icon={BookMarked}
                   title="LEAP Programmes, Sessions & Mock Tests Unavailable"
@@ -1036,6 +1105,24 @@ export function LeapPlacementPage() {
                   </label>
                 ))}
               </div>
+              {modFieldsSelected.includes("willing") && (
+                <div>
+                  <Label className="text-xs">Requested LEAP Willingness</Label>
+                  <div className="mt-1.5 flex gap-3">
+                    {(["YES", "NO"] as const).map((opt) => (
+                      <label key={opt} className="inline-flex items-center gap-1.5">
+                        <input
+                          type="radio"
+                          name="live-mod-willing"
+                          checked={modWilling === opt}
+                          onChange={() => setModWilling(opt)}
+                        />
+                        <span>{opt === "YES" ? "Yes, Willing" : "No, Opt Out"}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
               {modFieldsSelected.includes("leetcodeUrl") && (
                 <div>
                   <Label className="text-xs">New LeetCode URL</Label>
@@ -1109,11 +1196,16 @@ export function LeapPlacementPage() {
     (!appRecord.isLocked && appRecord.lifecycleState === "DRAFT") ||
     isApprovedModificationMode;
 
-  const isMemberActive = appRecord.enrollmentDecision === "ACCEPTED";
+  const isMemberActive = isStudentEnrolledInLeap(appRecord);
+  const previewGateReason = getLeapEnrollmentGateReason(appRecord);
 
   const handleApplyProgramme = (id: string, title: string) => {
     if (!canMutate) {
       showToast("LEAP programme actions are disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (!isMemberActive) {
+      showToast(previewGateReason, "err");
       return;
     }
     if (registeredProgIds.includes(id)) return;
@@ -1275,6 +1367,10 @@ export function LeapPlacementPage() {
   const handleRegisterActivity = (id: string) => {
     if (!canMutate) {
       showToast("LEAP activity registrations are disabled in Read-only Preview.", "err");
+      return;
+    }
+    if (!isMemberActive) {
+      showToast(previewGateReason, "err");
       return;
     }
     try {
@@ -1833,7 +1929,18 @@ export function LeapPlacementPage() {
                         </div>
                       )}
                     </div>
-                    {act.registered ? (
+                    {!isMemberActive ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled
+                        className="w-full gap-1.5 text-xs"
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                        Enrolled LEAP Students Only
+                      </Button>
+                    ) : act.registered ? (
                       <Button
                         type="button"
                         size="sm"
@@ -1930,7 +2037,7 @@ export function LeapPlacementPage() {
                         >
                           {isPicked ? "Showing Sessions" : "View Sessions"}
                         </Button>
-                        {prog.status === "Available" && !pendingReg && (
+                        {isMemberActive && prog.status === "Available" && !pendingReg && (
                           <Button
                             type="button"
                             size="sm"
@@ -2095,13 +2202,18 @@ export function LeapPlacementPage() {
                         <Button
                           type="button"
                           size="sm"
+                          disabled={!isMemberActive}
                           className="w-full text-xs"
                           onClick={() => {
+                            if (!isMemberActive) {
+                              showToast(previewGateReason, "err");
+                              return;
+                            }
                             setRegisteredTestIds((p) => [...p, test.id]);
                             showToast(`Registered for test "${test.title}".`);
                           }}
                         >
-                          Register for Mock Test
+                          {isMemberActive ? "Register for Mock Test" : "Enrolled LEAP Students Only"}
                         </Button>
                       )}
                     </div>

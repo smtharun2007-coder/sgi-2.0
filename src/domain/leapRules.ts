@@ -782,3 +782,86 @@ export function groupLeapSessionsByProgramme<
     unlinkedSessions,
   };
 }
+
+/**
+ * Checks whether a student has an active, accepted LEAP enrollment (`willing === "YES"` and `ACCEPTED`).
+ * Students who opted out (`NO` / `NOT_WILLING`), pending, rejected, or unsubmitted are NOT enrolled.
+ */
+export function isStudentEnrolledInLeap(
+  app: Pick<LeapStudentApplicationRecord, "enrollmentDecision" | "fields"> | null | undefined
+): boolean {
+  return Boolean(
+    app &&
+      app.fields?.willing === "YES" &&
+      app.enrollmentDecision === "ACCEPTED"
+  );
+}
+
+function normalizeDateTokenToIso(token: string): string | null {
+  const trimmed = token.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const dmy = trimmed.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  }
+  return null;
+}
+
+function formatIsoToDDMMYYYY(iso: string): string {
+  const parts = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return parts ? `${parts[3]}-${parts[2]}-${parts[1]}` : iso;
+}
+
+export function extractActivityDateBounds(
+  dateLabel?: string | null,
+  explicitStart?: string | null,
+  explicitEnd?: string | null
+): { startDate: string | null; endDate: string | null } {
+  const startFromExplicit = explicitStart ? normalizeDateTokenToIso(explicitStart) : null;
+  const endFromExplicit = explicitEnd ? normalizeDateTokenToIso(explicitEnd) : null;
+  if (startFromExplicit) {
+    const endResolved = endFromExplicit && endFromExplicit >= startFromExplicit ? endFromExplicit : startFromExplicit;
+    return { startDate: startFromExplicit, endDate: endResolved };
+  }
+  const tokens = (dateLabel ?? "").match(/\b(?:\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})\b/g) ?? [];
+  const first = tokens[0] ? normalizeDateTokenToIso(tokens[0]) : null;
+  const second = tokens[1] ? normalizeDateTokenToIso(tokens[1]) : null;
+  if (!first) return { startDate: null, endDate: null };
+  return {
+    startDate: first,
+    endDate: second && second >= first ? second : first,
+  };
+}
+
+export function isSessionDateWithinActivityRange(
+  sessionDate: string,
+  startDate: string | null | undefined,
+  endDate: string | null | undefined
+): boolean {
+  const isoSession = normalizeDateTokenToIso(sessionDate);
+  const isoStart = startDate ? normalizeDateTokenToIso(startDate) : null;
+  if (!isoSession || !isoStart) return true;
+  const isoEnd = endDate ? normalizeDateTokenToIso(endDate) ?? isoStart : isoStart;
+  return isoSession >= isoStart && isoSession <= isoEnd;
+}
+
+export function assertSessionDateWithinActivityDates(
+  sessionDate: string,
+  activityTitle: string,
+  startDate: string | null | undefined,
+  endDate: string | null | undefined
+): void {
+  const isoSession = normalizeDateTokenToIso(sessionDate);
+  const isoStart = startDate ? normalizeDateTokenToIso(startDate) : null;
+  if (!isoSession || !isoStart) return;
+  const isoEnd = endDate ? normalizeDateTokenToIso(endDate) ?? isoStart : isoStart;
+  if (isoSession < isoStart || isoSession > isoEnd) {
+    const rangeLabel =
+      isoStart === isoEnd
+        ? formatIsoToDDMMYYYY(isoStart)
+        : `${formatIsoToDDMMYYYY(isoStart)} to ${formatIsoToDDMMYYYY(isoEnd)}`;
+    throw new Error(
+      `Session date (${formatIsoToDDMMYYYY(isoSession)}) must fall within linked activity "${activityTitle}" dates (${rangeLabel}).`
+    );
+  }
+}

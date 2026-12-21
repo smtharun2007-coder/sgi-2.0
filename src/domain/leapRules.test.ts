@@ -3,13 +3,16 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   assertRegistrationPermitted,
+  assertSessionDateWithinActivityDates,
   closeRegistrationWindowManually,
   computeRegistrationWindowStatus,
   createRegistrationWindow,
   decideModificationRequest,
   doesLeapSessionMatchProgramme,
+  extractActivityDateBounds,
   formatCountdownRemaining,
   groupLeapSessionsByProgramme,
+  isStudentEnrolledInLeap,
   reopenRegistrationWindow,
   requestApplicationModification,
   submitAndLockApplication,
@@ -919,5 +922,131 @@ describe("Migration 0024 — Active Batch Semester, LEAP Notifications, PACC All
     expect(mentorUi).toContain("deleteLiveLeapWindowRpc");
     expect(mentorUi).toContain("Multiple Days");
     expect(mentorUi).toContain("buildActivityDateLabel");
+  });
+});
+
+describe("Migration 0042 — Activity-Programme Linking, Session Date Constraints & Enrollment Gate", () => {
+  it("extracts activity date bounds and restricts linked session dates strictly to activity dates", () => {
+    expect(extractActivityDateBounds("21-12-2026 to 23-12-2026 (3 days) · 10:00 AM")).toEqual({
+      startDate: "2026-12-21",
+      endDate: "2026-12-23",
+    });
+    expect(extractActivityDateBounds("25-12-2026 · 11:00 AM")).toEqual({
+      startDate: "2026-12-25",
+      endDate: "2026-12-25",
+    });
+
+    expect(() =>
+      assertSessionDateWithinActivityDates(
+        "2026-12-22",
+        "Winter Bootcamp",
+        "2026-12-21",
+        "2026-12-23"
+      )
+    ).not.toThrow();
+
+    expect(() =>
+      assertSessionDateWithinActivityDates(
+        "2026-12-24",
+        "Winter Bootcamp",
+        "2026-12-21",
+        "2026-12-23"
+      )
+    ).toThrow(/21-12-2026 to 23-12-2026/i);
+
+    expect(() =>
+      assertSessionDateWithinActivityDates(
+        "2026-12-20",
+        "Single Day Workshop",
+        "2026-12-25",
+        "2026-12-25"
+      )
+    ).toThrow(/25-12-2026/i);
+  });
+
+  it("blocks Willing: NO and unaccepted students from LEAP activity registration while permitting enrolled students", () => {
+    resetLeapStoreForTests(Date.now());
+
+    expect(
+      isStudentEnrolledInLeap({
+        enrollmentDecision: "ACCEPTED",
+        fields: { willing: "YES", mentorId: "M1", mentorName: "M", leetcodeUrl: "", hackerrankUrl: "" },
+      })
+    ).toBe(true);
+    expect(
+      isStudentEnrolledInLeap({
+        enrollmentDecision: "NOT_WILLING",
+        fields: { willing: "NO", mentorId: "M1", mentorName: "M", leetcodeUrl: "", hackerrankUrl: "" },
+      })
+    ).toBe(false);
+    expect(
+      isStudentEnrolledInLeap({
+        enrollmentDecision: "PENDING",
+        fields: { willing: "YES", mentorId: "M1", mentorName: "M", leetcodeUrl: "", hackerrankUrl: "" },
+      })
+    ).toBe(false);
+
+    const openEnrollWin = leapGovernanceService
+      .getSnapshot()
+      .windows.find((w) => w.targetType === "ENROLLMENT")!;
+    const openAct = leapGovernanceService.getSnapshot().activities[0];
+
+    // Student opts out (willing: NO) -> blocked from registering for LEAP activities
+    leapGovernanceService.submitStudentApplication({
+      studentRoll: "22CSE099",
+      studentName: "Opt Out Student",
+      batchNo: "11TCS20",
+      windowId: openEnrollWin.id,
+      fields: {
+        willing: "NO",
+        mentorId: "MTR-CSE-014",
+        mentorName: "Dr. Meenakshi",
+        leetcodeUrl: "",
+        hackerrankUrl: "",
+      },
+      declarationAccepted: false,
+    });
+    expect(() =>
+      leapGovernanceService.registerForActivity({
+        activityId: openAct.id,
+        studentRoll: "22CSE099",
+      })
+    ).toThrow(/Willing: No/i);
+
+    // Pending student -> blocked until ACCEPTED
+    expect(() =>
+      leapGovernanceService.registerForActivity({
+        activityId: openAct.id,
+        studentRoll: "22CSE064",
+      })
+    ).toThrow(/Accepted/i);
+
+    // Accepted + Willing: YES student -> allowed
+    expect(() =>
+      leapGovernanceService.registerForActivity({
+        activityId: openAct.id,
+        studentRoll: "22CSE048",
+      })
+    ).not.toThrow();
+  });
+
+  it("verifies Migration 0042 SQL constraints, linking RPC, date bounds, and enrolled-student gates", () => {
+    const sql0042 = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        "supabase/migrations/202612060042_leap_activity_programme_link_and_enrollment_gate.sql"
+      ),
+      "utf8"
+    );
+
+    expect(sql0042).toContain("ADD COLUMN IF NOT EXISTS start_date date");
+    expect(sql0042).toContain("ADD COLUMN IF NOT EXISTS end_date date");
+    expect(sql0042).toContain("ADD COLUMN IF NOT EXISTS activity_id uuid REFERENCES public.leap_activities(id)");
+    expect(sql0042).toContain("CREATE OR REPLACE FUNCTION public.link_leap_programme_activity");
+    expect(sql0042).toContain("CREATE OR REPLACE FUNCTION public.is_student_leap_enrolled");
+    expect(sql0042).toContain("p_session_date < v_act.start_date OR p_session_date > v_act_end");
+    expect(sql0042).toContain("Students who opted out of LEAP (Willing: No) cannot register for LEAP activities.");
+    expect(sql0042).toContain("NOT public.is_student_leap_enrolled(v_stu.id)");
+    expect(sql0042).toContain("GRANT EXECUTE ON FUNCTION public.link_leap_programme_activity(uuid, uuid)");
   });
 });

@@ -289,6 +289,7 @@ export interface LeapProgramme {
   title: string;
   category: string;
   batchNo?: string;
+  activityId?: string | null;
   coordinator: string;
   sessionsCount: number;
   status: "Enrolled" | "Available" | "Completed";

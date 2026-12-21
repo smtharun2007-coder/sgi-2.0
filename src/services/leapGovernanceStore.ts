@@ -5,6 +5,8 @@ import {
   createRegistrationWindow,
   decideInitialEnrollment,
   decideModificationRequest,
+  extractActivityDateBounds,
+  isStudentEnrolledInLeap,
   reopenRegistrationWindow,
   requestApplicationModification,
   saveDraftApplication,
@@ -23,6 +25,8 @@ export interface LeapActivityCatalogItem {
   title: string;
   type: "TRAINING" | "MEETING" | "WORKSHOP" | "OTHER";
   dateLabel: string;
+  startDate?: string | null;
+  endDate?: string | null;
   venue: string;
   description: string;
   windowId: string;
@@ -569,6 +573,8 @@ export const leapGovernanceService = {
     title: string;
     type: LeapActivityCatalogItem["type"];
     dateLabel: string;
+    startDate?: string | null;
+    endDate?: string | null;
     venue: string;
     description: string;
     openingAt: string;
@@ -581,6 +587,11 @@ export const leapGovernanceService = {
     const nowMs = Date.now() + snap.serverOffsetMs;
     const activityId = `MLA-${nowMs}`;
     const windowId = `LRW-ACT-${nowMs}`;
+    const bounds = extractActivityDateBounds(
+      params.dateLabel,
+      params.startDate ?? null,
+      params.endDate ?? null
+    );
     const win = createRegistrationWindow({
       id: windowId,
       title: `${params.title.trim()} Registration`,
@@ -598,6 +609,8 @@ export const leapGovernanceService = {
       title: params.title.trim(),
       type: params.type,
       dateLabel: params.dateLabel.trim(),
+      startDate: bounds.startDate,
+      endDate: bounds.endDate,
       venue: params.venue.trim(),
       description: params.description.trim(),
       windowId,
@@ -697,6 +710,23 @@ export const leapGovernanceService = {
     assertRegistrationPermitted(win, nowMs);
 
     const roll = params.studentRoll.trim().toUpperCase();
+    const app = snap.applications.find((a) => a.studentRoll.toUpperCase() === roll);
+    if (!app) {
+      throw new Error(
+        "Only enrolled LEAP students can register for LEAP activities. Submit your LEAP enrollment application first."
+      );
+    }
+    if (app.fields.willing !== "YES" || app.enrollmentDecision === "NOT_WILLING") {
+      throw new Error(
+        "Students who opted out of LEAP (Willing: No) cannot register for LEAP activities."
+      );
+    }
+    if (!isStudentEnrolledInLeap(app)) {
+      throw new Error(
+        "Your LEAP enrollment must be Accepted by your Mentor before registering for LEAP activities."
+      );
+    }
+
     if (act.registeredRolls.includes(roll)) return;
 
     persistSnapshot({

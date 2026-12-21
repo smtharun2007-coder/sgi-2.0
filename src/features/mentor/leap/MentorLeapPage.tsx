@@ -39,8 +39,10 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  assertSessionDateWithinActivityDates,
   computeRegistrationWindowStatus,
   groupLeapSessionsByProgramme,
+  isStudentEnrolledInLeap,
 } from "@/domain/leapRules";
 import { useMockAuth } from "@/context/MockAuthContext";
 import {
@@ -61,6 +63,7 @@ import {
   decideLiveLeapModificationRpc,
   deleteLiveLeapWindowRpc,
   fetchLiveRoleLeapBundle,
+  linkLiveLeapProgrammeActivityRpc,
   reopenLiveLeapWindowRpc,
   saveLiveLeapMockTestResultsRpc,
   saveLiveLeapSessionAttendanceRpc,
@@ -233,6 +236,7 @@ export function MentorLeapPage() {
   // Programme & Session forms + modals
   const [progTitle, setProgTitle] = React.useState("");
   const [progCategory, setProgCategory] = React.useState("Technical");
+  const [progActivityId, setProgActivityId] = React.useState("");
   const [sessTitle, setSessTitle] = React.useState("");
   const [sessTrack, setSessTrack] = React.useState("DSA Sprint");
   const [sessDate, setSessDate] = React.useState("2026-12-15");
@@ -261,6 +265,7 @@ export function MentorLeapPage() {
   );
   const [actOpenAt, setActOpenAt] = React.useState(() => toLocalDatetimeInput(0));
   const [actCloseAt, setActCloseAt] = React.useState(() => toLocalDatetimeInput(72));
+  const [actLinkProgId, setActLinkProgId] = React.useState("");
   const [viewRegActivity, setViewRegActivity] =
     React.useState<LeapActivityCatalogItem | null>(null);
 
@@ -306,6 +311,7 @@ export function MentorLeapPage() {
   const [liveTestDuration, setLiveTestDuration] = React.useState("90 mins");
   const [liveAttSess, setLiveAttSess] = React.useState<LiveLeapTrainingSessionItem | null>(null);
   const [liveAttRoster, setLiveAttRoster] = React.useState<Record<string, "PRESENT" | "ABSENT">>({});
+  const [liveAttOnlyRegistered, setLiveAttOnlyRegistered] = React.useState(true);
   const [liveSuspendSess, setLiveSuspendSess] = React.useState<{
     session: LiveLeapTrainingSessionItem;
     mode: "SUSPENDED" | "CANCELLED";
@@ -513,10 +519,14 @@ export function MentorLeapPage() {
       return;
     }
     if (!progTitle.trim()) return;
+    const pickedActivity = progActivityId
+      ? (govSnap?.activities ?? []).find((a) => a.id === progActivityId)
+      : undefined;
     const nextProg: LeapProgramme = {
       id: `prog-${programmes.length + 10}`,
       title: progTitle.trim(),
       category: progCategory,
+      activityId: pickedActivity?.id ?? null,
       coordinator: "Dr. Meenakshi Sundaram",
       sessionsCount: 0,
       eligibility: "Active Cohort",
@@ -526,8 +536,16 @@ export function MentorLeapPage() {
     setPreviewSessionProgId(nextProg.id);
     setPreviewSelectedProgFilter(nextProg.id);
     setSessTrack(nextProg.title);
+    if (pickedActivity?.startDate) {
+      setSessDate(pickedActivity.startDate);
+    }
     setProgTitle("");
-    showToast(`Created training programme "${nextProg.title}" and selected it for sessions.`);
+    setProgActivityId("");
+    showToast(
+      `Created training programme "${nextProg.title}"${
+        pickedActivity ? ` linked to "${pickedActivity.title}"` : ""
+      }.`
+    );
   };
 
   const handleCreateSession = (e: React.FormEvent) => {
@@ -544,6 +562,22 @@ export function MentorLeapPage() {
       effectivePreviewProgId !== "__custom"
         ? programmes.find((p) => p.id === effectivePreviewProgId)
         : undefined;
+    const linkedAct = matchedProg?.activityId
+      ? (govSnap?.activities ?? []).find((a) => a.id === matchedProg.activityId)
+      : undefined;
+    if (linkedAct) {
+      try {
+        assertSessionDateWithinActivityDates(
+          sessDate,
+          linkedAct.title,
+          linkedAct.startDate,
+          linkedAct.endDate
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Invalid session date.", "err");
+        return;
+      }
+    }
     const nextSess: LeapTrainingSessionItem = {
       id: `sess-${sessions.length + 10}`,
       programmeId: matchedProg?.id ?? null,
@@ -569,13 +603,29 @@ export function MentorLeapPage() {
     );
   };
 
+  const getPreviewEnrolledStudents = () =>
+    students.filter((st) => {
+      const app = (govSnap?.applications ?? []).find(
+        (a) => a.studentRoll.toUpperCase() === st.rollNo.toUpperCase()
+      );
+      return isStudentEnrolledInLeap(app);
+    });
+
   const openAttendanceDialog = (sess: LeapTrainingSessionItem) => {
     if (!canMutate) {
       showToast("Session attendance marking is disabled in Read-only Preview.", "err");
       return;
     }
+    const enrolled = getPreviewEnrolledStudents();
+    if (enrolled.length === 0) {
+      showToast(
+        "No enrolled LEAP students (Willing: Yes & Accepted) available to mark attendance.",
+        "err"
+      );
+      return;
+    }
     const initialRoster: Record<string, "PRESENT" | "ABSENT"> = {};
-    students.forEach((s) => {
+    enrolled.forEach((s) => {
       initialRoster[s.rollNo] = "PRESENT";
     });
     setAttendanceRoster(initialRoster);
@@ -588,6 +638,7 @@ export function MentorLeapPage() {
       showToast("Session attendance updates are disabled in Read-only Preview.", "err");
       return;
     }
+    const enrolledCount = Object.keys(attendanceRoster).length;
     setSessions((prev) =>
       prev.map((s) =>
         s.id === attendanceSess.id
@@ -599,7 +650,7 @@ export function MentorLeapPage() {
       (v) => v === "PRESENT"
     ).length;
     showToast(
-      `Saved attendance for Session #${attendanceSess.sessionNumber} (${presentCount}/${students.length} Present).`
+      `Saved attendance for Session #${attendanceSess.sessionNumber} (${presentCount}/${enrolledCount} Enrolled Present).`
     );
     setAttendanceSess(null);
   };
@@ -636,6 +687,8 @@ export function MentorLeapPage() {
         title: actTitle.trim(),
         type: actType,
         dateLabel: buildActivityDateLabel(),
+        startDate: actStartDate,
+        endDate: actIsMultiDay ? actEndDate : actStartDate,
         venue: actVenue,
         description: actDescription,
         openingAt: new Date(actOpenAt).toISOString(),
@@ -644,7 +697,15 @@ export function MentorLeapPage() {
         actorId: mentorId,
         actorRole: "mentor",
       });
+      if (actLinkProgId) {
+        setProgrammes((prev) =>
+          prev.map((p) =>
+            p.id === actLinkProgId ? { ...p, activityId: created.activity.id } : p
+          )
+        );
+      }
       setActTitle("");
+      setActLinkProgId("");
       showToast(
         `Created LEAP activity "${created.activity.title}" with enforced deadline window.`
       );
@@ -847,18 +908,56 @@ export function MentorLeapPage() {
           title: progTitle.trim(),
           category: progCategory,
           batchNo: targetBatch,
+          activityId: progActivityId || null,
         });
+        const linkedAct = progActivityId
+          ? liveActivities.find((a) => a.id === progActivityId)
+          : undefined;
         setProgTitle("");
+        setProgActivityId("");
         await reloadLiveLeap();
         if (created) {
           setLiveSessionProgId(created.id);
           setLiveSelectedProgFilter(created.id);
           setSessTrack(created.title);
           setLiveFormBatch(created.batchNo);
+          if (linkedAct?.startDate) {
+            setSessDate(linkedAct.startDate);
+          }
         }
-        showToast(`Created LEAP programme for batch ${targetBatch}. Sessions added next will link under this programme.`);
+        showToast(
+          `Created LEAP programme for batch ${targetBatch}${
+            linkedAct ? ` linked to "${linkedAct.title}"` : ""
+          }. Sessions added next will link under this programme.`
+        );
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to create LEAP programme.", "err");
+      } finally {
+        setLiveBusy(false);
+      }
+    };
+
+    const handleLiveLinkProgrammeActivity = async (
+      programmeId: string,
+      activityId: string | null
+    ) => {
+      setLiveBusy(true);
+      try {
+        await linkLiveLeapProgrammeActivityRpc(programmeId, activityId);
+        if (activityId) {
+          const pickedAct = liveActivities.find((a) => a.id === activityId);
+          if (pickedAct?.startDate) {
+            setSessDate(pickedAct.startDate);
+          }
+        }
+        await reloadLiveLeap();
+        showToast(
+          activityId
+            ? "Linked activity to LEAP training programme. Session dates are now restricted to the activity dates."
+            : "Unlinked activity from LEAP training programme."
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to update programme link.", "err");
       } finally {
         setLiveBusy(false);
       }
@@ -878,6 +977,10 @@ export function MentorLeapPage() {
         ? liveProgrammes.find((p) => p.id === resolvedSessionProgId)
         : undefined;
 
+    const linkedSessionActivity = selectedSessionProg?.activityId
+      ? liveActivities.find((a) => a.id === selectedSessionProg.activityId) ?? null
+      : null;
+
     const handleLiveCreateSession = async (e: React.FormEvent) => {
       e.preventDefault();
       const matchedProg =
@@ -888,6 +991,22 @@ export function MentorLeapPage() {
       if (!sessTitle.trim() || !targetBatch || !sessDate) {
         showToast("Enter session title, date, and programme or target batch.", "err");
         return;
+      }
+      const matchedActivity = matchedProg?.activityId
+        ? liveActivities.find((a) => a.id === matchedProg.activityId) ?? null
+        : null;
+      if (matchedActivity) {
+        try {
+          assertSessionDateWithinActivityDates(
+            sessDate,
+            matchedActivity.title,
+            matchedActivity.startDate,
+            matchedActivity.endDate
+          );
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "Session date outside linked activity range.", "err");
+          return;
+        }
       }
       setLiveBusy(true);
       try {
@@ -923,10 +1042,56 @@ export function MentorLeapPage() {
           batchNo.toUpperCase() === "ALL" || st.batchNo.toUpperCase() === batchNo.toUpperCase()
       );
 
+    const enrolledAppRollSet = new Set(
+      liveApps
+        .filter((a) => isStudentEnrolledInLeap(a))
+        .map((a) => a.studentRoll.trim().toUpperCase())
+    );
+
+    const getEnrolledCohortForTarget = (batchNo: string) =>
+      getBatchCohortForTarget(batchNo).filter((st) =>
+        enrolledAppRollSet.has(st.rollNo.trim().toUpperCase())
+      );
+
+    const getAttendanceEligibleCohort = (
+      sess: LiveLeapTrainingSessionItem,
+      onlyRegistered: boolean
+    ) => {
+      const enrolledCohort = getEnrolledCohortForTarget(sess.batchNo);
+      const prog = sess.programmeId
+        ? liveProgrammes.find((p) => p.id === sess.programmeId)
+        : undefined;
+      const linkedAct = prog?.activityId
+        ? liveActivities.find((a) => a.id === prog.activityId)
+        : undefined;
+      const registeredIds = new Set(
+        (linkedAct?.registeredStudents ?? []).map((r) => r.studentId)
+      );
+      const displayedCohort =
+        onlyRegistered && registeredIds.size > 0
+          ? enrolledCohort.filter((st) => registeredIds.has(st.id))
+          : enrolledCohort;
+      return {
+        allBatchCount: getBatchCohortForTarget(sess.batchNo).length,
+        enrolledCohort,
+        displayedCohort,
+        linkedAct,
+        registeredCount: registeredIds.size,
+      };
+    };
+
     const openLiveAttendanceDialog = (sess: LiveLeapTrainingSessionItem) => {
-      const cohort = getBatchCohortForTarget(sess.batchNo);
+      const { enrolledCohort, registeredCount } = getAttendanceEligibleCohort(sess, true);
+      if (enrolledCohort.length === 0) {
+        showToast(
+          "No enrolled LEAP students (Willing: Yes & Accepted) available in this batch. Students who opted out (Willing: No) are excluded.",
+          "err"
+        );
+        return;
+      }
+      setLiveAttOnlyRegistered(registeredCount > 0);
       const roster: Record<string, "PRESENT" | "ABSENT"> = {};
-      for (const st of cohort) {
+      for (const st of enrolledCohort) {
         roster[st.id] = sess.attendanceByStudentId[st.id] ?? "PRESENT";
       }
       setLiveAttRoster(roster);
@@ -935,16 +1100,19 @@ export function MentorLeapPage() {
 
     const handleLiveSaveAttendance = async () => {
       if (!liveAttSess) return;
-      const cohort = getBatchCohortForTarget(liveAttSess.batchNo);
-      if (cohort.length === 0) {
-        showToast("No active assigned students found in this session's batch.", "err");
+      const { displayedCohort } = getAttendanceEligibleCohort(
+        liveAttSess,
+        liveAttOnlyRegistered
+      );
+      if (displayedCohort.length === 0) {
+        showToast("No eligible enrolled LEAP students found for this session roster.", "err");
         return;
       }
       setLiveBusy(true);
       try {
         await saveLiveLeapSessionAttendanceRpc(
           liveAttSess.id,
-          cohort.map((st) => ({
+          displayedCohort.map((st) => ({
             studentId: st.id,
             markStatus: liveAttRoster[st.id] ?? "PRESENT",
           }))
@@ -1009,8 +1177,12 @@ export function MentorLeapPage() {
           description: actDescription.trim(),
           openingAt: new Date(actOpenAt).toISOString(),
           closingAt: new Date(actCloseAt).toISOString(),
+          startDate: actStartDate,
+          endDate: actIsMultiDay ? actEndDate : actStartDate,
+          programmeId: actLinkProgId || null,
         });
         setActTitle("");
+        setActLinkProgId("");
         await reloadLiveLeap();
         showToast("Published LEAP activity event and registration deadline.");
       } catch (err) {
@@ -1052,7 +1224,14 @@ export function MentorLeapPage() {
     };
 
     const openLiveGradingDialog = (t: LiveLeapMockTestItem) => {
-      const cohort = getBatchCohortForTarget(t.batchNo);
+      const cohort = getEnrolledCohortForTarget(t.batchNo);
+      if (cohort.length === 0) {
+        showToast(
+          "No enrolled LEAP students (Willing: Yes & Accepted) found in this batch.",
+          "err"
+        );
+        return;
+      }
       const draft: Record<string, { score: string; absent: boolean; remarks: string }> = {};
       for (const st of cohort) {
         const existing = t.resultsByStudentId[st.id];
@@ -1071,9 +1250,9 @@ export function MentorLeapPage() {
 
     const handleLiveSaveMockResults = async (publishState: "DRAFT" | "PUBLISHED") => {
       if (!liveGradeTest) return;
-      const cohort = getBatchCohortForTarget(liveGradeTest.batchNo);
+      const cohort = getEnrolledCohortForTarget(liveGradeTest.batchNo);
       if (cohort.length === 0) {
-        showToast("No active assigned students found in this test's batch.", "err");
+        showToast("No enrolled LEAP students found in this test's batch.", "err");
         return;
       }
       const entries: Array<{
@@ -1845,6 +2024,22 @@ export function MentorLeapPage() {
                       </div>
                     </div>
                     <div>
+                      <Label className="text-xs">Link to Training Programme (Optional)</Label>
+                      <select
+                        aria-label="Link Activity to Programme"
+                        value={actLinkProgId}
+                        onChange={(e) => setActLinkProgId(e.target.value)}
+                        className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs"
+                      >
+                        <option value="">No programme linked yet (can link after creating)</option>
+                        {liveProgrammes.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.title} · Batch {p.batchNo} ({p.category})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
                       <Label className="text-xs">Description</Label>
                       <Textarea
                         value={actDescription}
@@ -1879,12 +2074,19 @@ export function MentorLeapPage() {
                     liveActivities.map((a) => {
                       const win = liveWindows.find((w) => w.id === a.windowId);
                       const st = win ? computeRegistrationWindowStatus(win, nowMs) : "CLOSED";
+                      const linkedProgs = liveProgrammes.filter((p) => p.activityId === a.id);
+                      const compatibleProgs = liveProgrammes.filter(
+                        (p) =>
+                          a.batchNo.toUpperCase() === "ALL" ||
+                          p.batchNo.toUpperCase() === "ALL" ||
+                          p.batchNo.toUpperCase() === a.batchNo.toUpperCase()
+                      );
                       return (
                         <div
                           key={a.id}
                           className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-border/80 bg-muted/20 p-3.5 text-xs"
                         >
-                          <div className="space-y-1">
+                          <div className="space-y-1.5">
                             <div className="flex flex-wrap items-center gap-2">
                               <Badge variant="outline" className="font-mono text-[10px]">
                                 {a.activityType}
@@ -1901,6 +2103,61 @@ export function MentorLeapPage() {
                             {a.description && (
                               <p className="text-[11px] text-muted-foreground">{a.description}</p>
                             )}
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              {linkedProgs.length > 0 ? (
+                                linkedProgs.map((lp) => (
+                                  <Badge key={lp.id} variant="success" className="text-[10px]">
+                                    Linked Programme: {lp.title}
+                                  </Badge>
+                                ))
+                              ) : (
+                                <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                                  No programme linked
+                                </Badge>
+                              )}
+                              {compatibleProgs.length > 0 && (
+                                <select
+                                  aria-label={`Link programme to ${a.title}`}
+                                  disabled={liveBusy}
+                                  value=""
+                                  onChange={(e) => {
+                                    const pid = e.target.value;
+                                    if (pid) {
+                                      void handleLiveLinkProgrammeActivity(pid, a.id);
+                                    }
+                                  }}
+                                  className="h-7 rounded-md border border-input bg-background px-2 text-[11px]"
+                                >
+                                  <option value="">Link to Programme...</option>
+                                  {compatibleProgs.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.title} ({p.category})
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              {linkedProgs.length > 0 && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 text-[11px]"
+                                  onClick={() => {
+                                    const targetProg = linkedProgs[0];
+                                    setLiveSessionProgId(targetProg.id);
+                                    setLiveSelectedProgFilter(targetProg.id);
+                                    setSessTrack(targetProg.title);
+                                    setLiveFormBatch(targetProg.batchNo);
+                                    if (a.startDate) {
+                                      setSessDate(a.startDate);
+                                    }
+                                    setActiveTab("training");
+                                  }}
+                                >
+                                  Schedule Session
+                                </Button>
+                              )}
+                            </div>
                             {win && <LeapWindowTimingSummary windowItem={win} nowMs={nowMs} />}
                           </div>
                           <div className="flex flex-wrap gap-1.5">
@@ -2005,30 +2262,58 @@ export function MentorLeapPage() {
                   </CardHeader>
                   <CardContent>
                     <form onSubmit={handleLiveCreateProgramme} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-                      <Input
-                        value={progTitle}
-                        onChange={(e) => setProgTitle(e.target.value)}
-                        placeholder="Programme title (e.g. DP Sprint)"
-                        className="sm:col-span-2 h-9 text-xs"
-                        required
-                      />
-                      <select
-                        value={progCategory}
-                        onChange={(e) => setProgCategory(e.target.value)}
-                        className="h-9 rounded-lg border border-input bg-background px-2.5 text-xs"
-                      >
-                        <option value="Technical">Technical</option>
-                        <option value="Aptitude">Aptitude</option>
-                        <option value="Soft Skills">Soft Skills</option>
-                        <option value="Placement">Placement</option>
-                      </select>
-                      <Input
-                        value={defaultLiveBatch}
-                        onChange={(e) => setLiveFormBatch(e.target.value)}
-                        placeholder="Batch"
-                        className="h-9 font-mono text-xs"
-                        required
-                      />
+                      <div className="sm:col-span-2">
+                        <Label className="text-[11px] text-muted-foreground">Programme Title *</Label>
+                        <Input
+                          value={progTitle}
+                          onChange={(e) => setProgTitle(e.target.value)}
+                          placeholder="e.g. DP Sprint"
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-[11px] text-muted-foreground">Category *</Label>
+                        <select
+                          aria-label="Programme Category"
+                          value={progCategory}
+                          onChange={(e) => setProgCategory(e.target.value)}
+                          className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs"
+                        >
+                          <option value="Technical">Technical</option>
+                          <option value="Aptitude">Aptitude</option>
+                          <option value="Soft Skills">Soft Skills</option>
+                          <option value="Placement">Placement</option>
+                        </select>
+                      </div>
+                      <div>
+                        <Label className="text-[11px] text-muted-foreground">Target Batch *</Label>
+                        <Input
+                          value={defaultLiveBatch}
+                          onChange={(e) => setLiveFormBatch(e.target.value)}
+                          placeholder="e.g. 2027"
+                          className="mt-1 h-9 font-mono text-xs"
+                          required
+                        />
+                      </div>
+                      <div className="sm:col-span-4">
+                        <Label className="text-[11px] text-muted-foreground">
+                          Link to Activity / Event (Optional — restricts session dates to activity dates)
+                        </Label>
+                        <select
+                          aria-label="Link Programme to Activity"
+                          value={progActivityId}
+                          onChange={(e) => setProgActivityId(e.target.value)}
+                          className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs"
+                        >
+                          <option value="">No activity linked (unrestricted dates)</option>
+                          {liveActivities.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.title} · {formatDatesInTextDDMMYYYY(a.dateLabel)} (Batch {a.batchNo})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                       <Button
                         type="submit"
                         size="sm"
@@ -2064,6 +2349,15 @@ export function MentorLeapPage() {
                                 setSessTrack(picked.title);
                                 setLiveFormBatch(picked.batchNo);
                                 setLiveSelectedProgFilter(picked.id);
+                                const linkedAct = picked.activityId
+                                  ? liveActivities.find((a) => a.id === picked.activityId)
+                                  : undefined;
+                                if (linkedAct?.startDate) {
+                                  const endBound = linkedAct.endDate ?? linkedAct.startDate;
+                                  if (sessDate < linkedAct.startDate || sessDate > endBound) {
+                                    setSessDate(linkedAct.startDate);
+                                  }
+                                }
                               }
                             }
                           }}
@@ -2082,64 +2376,113 @@ export function MentorLeapPage() {
                         <Input
                           value={sessTitle}
                           onChange={(e) => setSessTitle(e.target.value)}
-                          placeholder="Session topic title"
+                          placeholder="e.g. Arrays & Two Pointers"
                           className="mt-1 h-9 text-xs"
                           required
                         />
                       </div>
                       {resolvedSessionProgId === "__custom" ? (
                         <>
-                          <Input
-                            value={sessTrack}
-                            onChange={(e) => setSessTrack(e.target.value)}
-                            placeholder="Custom Track"
-                            className="h-9 text-xs"
-                          />
-                          <Input
-                            value={defaultLiveBatch}
-                            onChange={(e) => setLiveFormBatch(e.target.value)}
-                            placeholder="Batch"
-                            className="h-9 font-mono text-xs"
-                            required
-                          />
+                          <div className="col-span-1">
+                            <Label className="text-[11px] text-muted-foreground">Track Name *</Label>
+                            <Input
+                              value={sessTrack}
+                              onChange={(e) => setSessTrack(e.target.value)}
+                              placeholder="e.g. Aptitude Booster"
+                              className="mt-1 h-9 text-xs"
+                              required
+                            />
+                          </div>
+                          <div className="col-span-1">
+                            <Label className="text-[11px] text-muted-foreground">Target Batch *</Label>
+                            <Input
+                              value={defaultLiveBatch}
+                              onChange={(e) => setLiveFormBatch(e.target.value)}
+                              placeholder="e.g. 2027"
+                              className="mt-1 h-9 font-mono text-xs"
+                              required
+                            />
+                          </div>
                         </>
                       ) : (
-                        <div className="col-span-2 flex h-9 items-center justify-between rounded-lg border border-border/80 bg-muted/30 px-2.5 text-[11px] text-muted-foreground">
-                          <span className="truncate font-medium text-foreground">
-                            {selectedSessionProg?.title}
-                          </span>
-                          <span className="font-mono text-[10px]">
-                            Batch {selectedSessionProg?.batchNo}
-                          </span>
+                        <div className="col-span-2">
+                          <Label className="text-[11px] text-muted-foreground">Linked Track & Batch</Label>
+                          <div className="mt-1 flex h-9 items-center justify-between rounded-lg border border-border/80 bg-muted/30 px-2.5 text-[11px] text-muted-foreground">
+                            <span className="truncate font-medium text-foreground">
+                              {selectedSessionProg?.title}
+                            </span>
+                            <span className="font-mono text-[10px]">
+                              Batch {selectedSessionProg?.batchNo}
+                            </span>
+                          </div>
                         </div>
                       )}
-                      <Input
-                        type="date"
-                        value={sessDate}
-                        onChange={(e) => setSessDate(e.target.value)}
-                        className="h-9 text-xs"
-                        required
-                      />
-                      <Input
-                        value={sessTime}
-                        onChange={(e) => setSessTime(e.target.value)}
-                        placeholder="03:30 PM"
-                        className="h-9 text-xs"
-                      />
-                      <Input
-                        value={liveSessVenue}
-                        onChange={(e) => setLiveSessVenue(e.target.value)}
-                        placeholder="Venue (e.g. Lab 302)"
-                        className="col-span-2 sm:col-span-4 h-9 text-xs"
-                      />
-                      <Button
-                        type="submit"
-                        size="sm"
-                        disabled={liveBusy || !liveModulesAvailable}
-                        className="col-span-2 h-9 text-xs"
-                      >
-                        Schedule Session
-                      </Button>
+                      <div className="col-span-1 sm:col-span-2">
+                        <Label className="text-[11px] text-muted-foreground">
+                          Session Date *{linkedSessionActivity?.startDate ? " (Activity Window)" : ""}
+                        </Label>
+                        <Input
+                          type="date"
+                          aria-label="Session Date"
+                          value={sessDate}
+                          min={linkedSessionActivity?.startDate ?? undefined}
+                          max={
+                            linkedSessionActivity?.endDate ??
+                            linkedSessionActivity?.startDate ??
+                            undefined
+                          }
+                          onChange={(e) => setSessDate(e.target.value)}
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                      <div className="col-span-1 sm:col-span-2">
+                        <Label className="text-[11px] text-muted-foreground">Time Slot</Label>
+                        <Input
+                          value={sessTime}
+                          onChange={(e) => setSessTime(e.target.value)}
+                          placeholder="e.g. 03:30 PM"
+                          className="mt-1 h-9 text-xs"
+                        />
+                      </div>
+                      <div className="col-span-2 sm:col-span-4">
+                        <Label className="text-[11px] text-muted-foreground">Venue / Room</Label>
+                        <Input
+                          value={liveSessVenue}
+                          onChange={(e) => setLiveSessVenue(e.target.value)}
+                          placeholder="e.g. Lab 302 / Seminar Hall"
+                          className="mt-1 h-9 text-xs"
+                        />
+                      </div>
+                      <div className="col-span-2 flex items-end">
+                        <Button
+                          type="submit"
+                          size="sm"
+                          disabled={liveBusy || !liveModulesAvailable}
+                          className="h-9 w-full text-xs"
+                        >
+                          Schedule Session
+                        </Button>
+                      </div>
+                      {linkedSessionActivity ? (
+                        <div className="col-span-2 sm:col-span-6 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-[11px] text-foreground">
+                          Linked Activity: <strong>{linkedSessionActivity.title}</strong> · Allowed session dates:{" "}
+                          <strong className="font-mono">
+                            {linkedSessionActivity.startDate
+                              ? linkedSessionActivity.endDate &&
+                                linkedSessionActivity.endDate !== linkedSessionActivity.startDate
+                                ? `${formatDateDDMMYYYY(linkedSessionActivity.startDate)} to ${formatDateDDMMYYYY(linkedSessionActivity.endDate)}`
+                                : formatDateDDMMYYYY(linkedSessionActivity.startDate)
+                              : formatDatesInTextDDMMYYYY(linkedSessionActivity.dateLabel)}
+                          </strong>
+                          . Attendance can only be marked after creating a session, for enrolled LEAP students.
+                        </div>
+                      ) : selectedSessionProg ? (
+                        <div className="col-span-2 sm:col-span-6 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                          Not linked to an activity yet. Link an activity to{" "}
+                          <strong className="text-foreground">{selectedSessionProg.title}</strong> below to restrict session dates to the event schedule.
+                        </div>
+                      ) : null}
                     </form>
                   </CardContent>
                 </Card>
@@ -2319,6 +2662,9 @@ export function MentorLeapPage() {
                           {liveProgrammes.map((p) => {
                             const selected = liveSelectedProgFilter === p.id;
                             const reg = getRegSummaryForBatch(p.batchNo);
+                            const linkedAct = p.activityId
+                              ? liveActivities.find((a) => a.id === p.activityId)
+                              : undefined;
                             return (
                               <button
                                 key={p.id}
@@ -2330,6 +2676,9 @@ export function MentorLeapPage() {
                                     setLiveSessionProgId(p.id);
                                     setSessTrack(p.title);
                                     setLiveFormBatch(p.batchNo);
+                                    if (linkedAct?.startDate) {
+                                      setSessDate(linkedAct.startDate);
+                                    }
                                   }
                                 }}
                                 className={`rounded-xl border p-4 text-left text-xs transition-all ${
@@ -2348,6 +2697,17 @@ export function MentorLeapPage() {
                                 </div>
                                 <div className="mt-1.5 font-semibold text-foreground">{p.title}</div>
                                 <div className="text-muted-foreground">Coordinator: {p.coordinatorName}</div>
+                                <div className="mt-1.5">
+                                  {linkedAct ? (
+                                    <Badge variant="success" className="text-[10px]">
+                                      Activity: {linkedAct.title}
+                                    </Badge>
+                                  ) : (
+                                    <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                                      No Activity Linked
+                                    </Badge>
+                                  )}
+                                </div>
                                 <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
                                   <Badge variant={reg.winStatus === "OPEN" ? "success" : "secondary"} className="text-[10px]">
                                     {reg.winStatus ? `Reg ${reg.winStatus}` : "No Window"}
@@ -2377,10 +2737,19 @@ export function MentorLeapPage() {
                       <>
                         {visibleGroups.map(({ programme, sessions: progSessions }) => {
                           const reg = getRegSummaryForBatch(programme.batchNo);
+                          const linkedAct = programme.activityId
+                            ? liveActivities.find((a) => a.id === programme.activityId)
+                            : undefined;
+                          const compatibleActs = liveActivities.filter(
+                            (a) =>
+                              programme.batchNo.toUpperCase() === "ALL" ||
+                              a.batchNo.toUpperCase() === "ALL" ||
+                              a.batchNo.toUpperCase() === programme.batchNo.toUpperCase()
+                          );
                           return (
                             <Card key={`group-${programme.id}`}>
                               <CardHeader className="flex flex-col gap-2 pb-2 sm:flex-row sm:items-center sm:justify-between">
-                                <div className="space-y-0.5">
+                                <div className="space-y-1">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <CardTitle className="text-base">{programme.title}</CardTitle>
                                     <Badge variant="outline" className="text-[10px]">
@@ -2389,29 +2758,58 @@ export function MentorLeapPage() {
                                     <Badge variant="secondary" className="font-mono text-[10px]">
                                       Batch {programme.batchNo}
                                     </Badge>
+                                    {linkedAct && (
+                                      <Badge variant="success" className="text-[10px]">
+                                        Linked: {linkedAct.title} ({formatDatesInTextDDMMYYYY(linkedAct.dateLabel)})
+                                      </Badge>
+                                    )}
                                   </div>
                                   <div className="text-[11px] text-muted-foreground">
                                     Coordinator: {programme.coordinatorName} · Registration:{" "}
-                                    {reg.winStatus ?? "No Active Window"} ({reg.accepted} Accepted, {reg.pending} Pending)
+                                    {reg.winStatus ?? "No Active Window"} ({reg.accepted} Enrolled, {reg.pending} Pending)
                                     {reg.activityCount > 0
                                       ? ` · ${reg.activityCount} Batch Event(s) (${reg.activityRegs} registered)`
                                       : ""}
                                   </div>
                                 </div>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 text-[11px]"
-                                  onClick={() => {
-                                    setLiveSessionProgId(programme.id);
-                                    setSessTrack(programme.title);
-                                    setLiveFormBatch(programme.batchNo);
-                                    setLiveSelectedProgFilter(programme.id);
-                                  }}
-                                >
-                                  Target for New Session ({progSessions.length})
-                                </Button>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <select
+                                    aria-label={`Linked activity for ${programme.title}`}
+                                    disabled={liveBusy}
+                                    value={programme.activityId ?? ""}
+                                    onChange={(e) =>
+                                      void handleLiveLinkProgrammeActivity(
+                                        programme.id,
+                                        e.target.value || null
+                                      )
+                                    }
+                                    className="h-7 rounded-md border border-input bg-background px-2 text-[11px]"
+                                  >
+                                    <option value="">No Linked Activity</option>
+                                    {compatibleActs.map((a) => (
+                                      <option key={a.id} value={a.id}>
+                                        Link: {a.title} ({formatDatesInTextDDMMYYYY(a.dateLabel)})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-[11px]"
+                                    onClick={() => {
+                                      setLiveSessionProgId(programme.id);
+                                      setSessTrack(programme.title);
+                                      setLiveFormBatch(programme.batchNo);
+                                      setLiveSelectedProgFilter(programme.id);
+                                      if (linkedAct?.startDate) {
+                                        setSessDate(linkedAct.startDate);
+                                      }
+                                    }}
+                                  >
+                                    Target for New Session ({progSessions.length})
+                                  </Button>
+                                </div>
                               </CardHeader>
                               <CardContent className="px-0 pb-2">
                                 {progSessions.length === 0 ? (
@@ -2575,36 +2973,66 @@ export function MentorLeapPage() {
             }
           >
             {liveAttSess && (() => {
-              const cohort = getBatchCohortForTarget(liveAttSess.batchNo);
+              const {
+                allBatchCount,
+                enrolledCohort,
+                displayedCohort,
+                linkedAct,
+                registeredCount,
+              } = getAttendanceEligibleCohort(liveAttSess, liveAttOnlyRegistered);
+              const excludedCount = Math.max(0, allBatchCount - enrolledCohort.length);
               return (
                 <div className="space-y-3 text-xs">
-                  <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2">
-                    <span className="text-muted-foreground">
-                      Batch <strong className="font-mono text-foreground">{liveAttSess.batchNo}</strong> ·{" "}
-                      {cohort.length} assigned student(s)
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        const allPresent: Record<string, "PRESENT" | "ABSENT"> = {};
-                        cohort.forEach((st) => {
-                          allPresent[st.id] = "PRESENT";
-                        });
-                        setLiveAttRoster(allPresent);
-                      }}
-                    >
-                      Mark All Present
-                    </Button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/40 px-3 py-2">
+                    <div className="space-y-0.5">
+                      <span className="text-muted-foreground">
+                        Batch <strong className="font-mono text-foreground">{liveAttSess.batchNo}</strong> ·{" "}
+                        {displayedCohort.length} eligible enrolled LEAP student(s)
+                      </span>
+                      {excludedCount > 0 && (
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                          {excludedCount} non-enrolled / Willing: No student(s) automatically excluded.
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {linkedAct && registeredCount > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={liveAttOnlyRegistered ? "default" : "outline"}
+                          className="h-7 text-[11px]"
+                          onClick={() => setLiveAttOnlyRegistered((prev) => !prev)}
+                        >
+                          {liveAttOnlyRegistered
+                            ? `Registered for Event (${registeredCount})`
+                            : `Showing All Enrolled (${enrolledCohort.length})`}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px]"
+                        onClick={() => {
+                          const allPresent: Record<string, "PRESENT" | "ABSENT"> = { ...liveAttRoster };
+                          displayedCohort.forEach((st) => {
+                            allPresent[st.id] = "PRESENT";
+                          });
+                          setLiveAttRoster(allPresent);
+                        }}
+                      >
+                        Mark All Present
+                      </Button>
+                    </div>
                   </div>
-                  {cohort.length === 0 ? (
+                  {displayedCohort.length === 0 ? (
                     <div className="rounded-lg border border-border p-4 text-center text-muted-foreground">
-                      No active assigned students found in batch {liveAttSess.batchNo}.
+                      No enrolled LEAP students (Willing: Yes &amp; Accepted) available for this roster.
                     </div>
                   ) : (
                     <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-                      {cohort.map((st) => {
+                      {displayedCohort.map((st) => {
                         const state = liveAttRoster[st.id] ?? "PRESENT";
                         return (
                           <div
@@ -2757,12 +3185,12 @@ export function MentorLeapPage() {
             }
           >
             {liveGradeTest && (() => {
-              const cohort = getBatchCohortForTarget(liveGradeTest.batchNo);
+              const cohort = getEnrolledCohortForTarget(liveGradeTest.batchNo);
               return (
                 <div className="max-h-80 space-y-2 overflow-y-auto pr-1 text-xs">
                   {cohort.length === 0 ? (
                     <p className="text-muted-foreground">
-                      No active assigned students found in batch {liveGradeTest.batchNo}.
+                      No enrolled LEAP students (Willing: Yes &amp; Accepted) found in batch {liveGradeTest.batchNo}.
                     </p>
                   ) : (
                     cohort.map((st) => {
@@ -3671,26 +4099,53 @@ export function MentorLeapPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <form onSubmit={handleCreateProgramme} className="flex flex-wrap gap-2">
-                    <Input
-                      value={progTitle}
-                      onChange={(e) => setProgTitle(e.target.value)}
-                      placeholder="Programme title (e.g. Dynamic Programming Sprint)"
-                      className="h-9 flex-1 text-xs"
-                      required
-                    />
-                    <select
-                      value={progCategory}
-                      onChange={(e) => setProgCategory(e.target.value)}
-                      className="h-9 rounded-lg border border-input bg-background px-2.5 text-xs"
-                    >
-                      <option value="Technical">Technical</option>
-                      <option value="Aptitude">Aptitude</option>
-                      <option value="Soft Skills">Soft Skills</option>
-                    </select>
-                    <Button type="submit" size="sm" disabled={!canMutate} className="h-9 text-xs">
-                      Create Track
-                    </Button>
+                  <form onSubmit={handleCreateProgramme} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                    <div className="sm:col-span-2">
+                      <Label className="text-[11px] text-muted-foreground">Programme Title *</Label>
+                      <Input
+                        value={progTitle}
+                        onChange={(e) => setProgTitle(e.target.value)}
+                        placeholder="e.g. Dynamic Programming Sprint"
+                        className="mt-1 h-9 text-xs"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <Label className="text-[11px] text-muted-foreground">Category *</Label>
+                      <select
+                        aria-label="Preview Programme Category"
+                        value={progCategory}
+                        onChange={(e) => setProgCategory(e.target.value)}
+                        className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs"
+                      >
+                        <option value="Technical">Technical</option>
+                        <option value="Aptitude">Aptitude</option>
+                        <option value="Soft Skills">Soft Skills</option>
+                      </select>
+                    </div>
+                    <div className="flex items-end">
+                      <Button type="submit" size="sm" disabled={!canMutate} className="h-9 w-full text-xs">
+                        Create Track
+                      </Button>
+                    </div>
+                    <div className="sm:col-span-4">
+                      <Label className="text-[11px] text-muted-foreground">
+                        Link to Activity / Event (Optional — restricts session dates to activity dates)
+                      </Label>
+                      <select
+                        aria-label="Preview Link Programme to Activity"
+                        value={progActivityId}
+                        onChange={(e) => setProgActivityId(e.target.value)}
+                        className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs"
+                      >
+                        <option value="">No activity linked</option>
+                        {(govSnap?.activities ?? []).map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.title} ({formatDatesInTextDDMMYYYY(a.dateLabel)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </form>
                 </CardContent>
               </Card>
@@ -3703,56 +4158,98 @@ export function MentorLeapPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
+                  {(() => {
+                    const effectivePreviewProgId =
+                      previewSessionProgId ||
+                      (previewSelectedProgFilter !== "ALL"
+                        ? previewSelectedProgFilter
+                        : programmes[0]?.id ?? "__custom");
+                    const selectedPreviewProg =
+                      effectivePreviewProgId !== "__custom"
+                        ? programmes.find((p) => p.id === effectivePreviewProgId)
+                        : undefined;
+                    const linkedPreviewAct = selectedPreviewProg?.activityId
+                      ? (govSnap?.activities ?? []).find(
+                          (a) => a.id === selectedPreviewProg.activityId
+                        )
+                      : undefined;
+                    return (
                   <form onSubmit={handleCreateSession} className="grid grid-cols-2 gap-2 sm:grid-cols-6">
-                    <select
-                      aria-label="Select Preview Programme"
-                      value={
-                        previewSessionProgId ||
-                        (previewSelectedProgFilter !== "ALL"
-                          ? previewSelectedProgFilter
-                          : programmes[0]?.id ?? "__custom")
-                      }
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setPreviewSessionProgId(nextId);
-                        const picked = programmes.find((p) => p.id === nextId);
-                        if (picked) {
-                          setSessTrack(picked.title);
-                          setPreviewSelectedProgFilter(picked.id);
-                        }
-                      }}
-                      className="col-span-2 h-9 rounded-lg border border-input bg-background px-2.5 text-xs"
-                    >
-                      {programmes.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.title} ({p.category})
-                        </option>
-                      ))}
-                      <option value="__custom">Custom Track</option>
-                    </select>
-                    <Input
-                      value={sessTitle}
-                      onChange={(e) => setSessTitle(e.target.value)}
-                      placeholder="Topic title"
-                      className="col-span-2 h-9 text-xs"
-                      required
-                    />
-                    <Input
-                      type="date"
-                      value={sessDate}
-                      onChange={(e) => setSessDate(e.target.value)}
-                      className="h-9 text-xs"
-                    />
-                    <Input
-                      value={sessTime}
-                      onChange={(e) => setSessTime(e.target.value)}
-                      placeholder="Time"
-                      className="h-9 text-xs"
-                    />
+                    <div className="col-span-2 sm:col-span-3">
+                      <Label className="text-[11px] text-muted-foreground">Select Programme *</Label>
+                      <select
+                        aria-label="Select Preview Programme"
+                        value={effectivePreviewProgId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setPreviewSessionProgId(nextId);
+                          const picked = programmes.find((p) => p.id === nextId);
+                          if (picked) {
+                            setSessTrack(picked.title);
+                            setPreviewSelectedProgFilter(picked.id);
+                            const linkedAct = picked.activityId
+                              ? (govSnap?.activities ?? []).find((a) => a.id === picked.activityId)
+                              : undefined;
+                            if (linkedAct?.startDate) {
+                              setSessDate(linkedAct.startDate);
+                            }
+                          }
+                        }}
+                        className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs"
+                      >
+                        {programmes.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.title} ({p.category})
+                          </option>
+                        ))}
+                        <option value="__custom">Custom Track</option>
+                      </select>
+                    </div>
+                    <div className="col-span-2 sm:col-span-3">
+                      <Label className="text-[11px] text-muted-foreground">Session Topic Title *</Label>
+                      <Input
+                        value={sessTitle}
+                        onChange={(e) => setSessTitle(e.target.value)}
+                        placeholder="e.g. Arrays & Two Pointers"
+                        className="mt-1 h-9 text-xs"
+                        required
+                      />
+                    </div>
+                    <div className="col-span-1 sm:col-span-3">
+                      <Label className="text-[11px] text-muted-foreground">
+                        Session Date *{linkedPreviewAct?.startDate ? " (Activity Window)" : ""}
+                      </Label>
+                      <Input
+                        type="date"
+                        aria-label="Preview Session Date"
+                        value={sessDate}
+                        min={linkedPreviewAct?.startDate ?? undefined}
+                        max={linkedPreviewAct?.endDate ?? linkedPreviewAct?.startDate ?? undefined}
+                        onChange={(e) => setSessDate(e.target.value)}
+                        className="mt-1 h-9 text-xs"
+                        required
+                      />
+                    </div>
+                    <div className="col-span-1 sm:col-span-3">
+                      <Label className="text-[11px] text-muted-foreground">Time Slot</Label>
+                      <Input
+                        value={sessTime}
+                        onChange={(e) => setSessTime(e.target.value)}
+                        placeholder="e.g. 03:30 PM"
+                        className="mt-1 h-9 text-xs"
+                      />
+                    </div>
+                    {linkedPreviewAct && (
+                      <div className="col-span-2 sm:col-span-6 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-[11px] text-foreground">
+                        Linked Activity: <strong>{linkedPreviewAct.title}</strong> ({formatDatesInTextDDMMYYYY(linkedPreviewAct.dateLabel)})
+                      </div>
+                    )}
                     <Button type="submit" size="sm" disabled={!canMutate} className="col-span-2 sm:col-span-6 h-9 text-xs">
                       Add Session Under Programme
                     </Button>
                   </form>
+                    );
+                  })()}
                 </CardContent>
               </Card>
             </div>
@@ -4402,7 +4899,7 @@ export function MentorLeapPage() {
                 className="h-7 text-[11px]"
                 onClick={() => {
                   const allPresent: Record<string, "PRESENT" | "ABSENT"> = {};
-                  students.forEach((s) => {
+                  getPreviewEnrolledStudents().forEach((s) => {
                     allPresent[s.rollNo] = "PRESENT";
                   });
                   setAttendanceRoster(allPresent);
@@ -4412,7 +4909,7 @@ export function MentorLeapPage() {
               </Button>
             </div>
             <div className="space-y-2">
-              {students.map((st) => {
+              {getPreviewEnrolledStudents().map((st) => {
                 const state = attendanceRoster[st.rollNo] ?? "PRESENT";
                 return (
                   <div
