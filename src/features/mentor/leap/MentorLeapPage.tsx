@@ -43,7 +43,11 @@ import {
   groupLeapSessionsByProgramme,
 } from "@/domain/leapRules";
 import { useMockAuth } from "@/context/MockAuthContext";
-import { formatDatesInTextDDMMYYYY } from "@/lib/dateTimeFormat";
+import {
+  formatDateDDMMYYYY,
+  formatDatesInTextDDMMYYYY,
+  formatLocalIsoDate,
+} from "@/lib/dateTimeFormat";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   assignLiveLeapPaccTierRpc,
@@ -247,7 +251,10 @@ export function MentorLeapPage() {
   const [actTitle, setActTitle] = React.useState("");
   const [actType, setActType] =
     React.useState<LeapActivityCatalogItem["type"]>("TRAINING");
-  const [actDate, setActDate] = React.useState("2026-12-19 · 11:00 AM");
+  const [actIsMultiDay, setActIsMultiDay] = React.useState(false);
+  const [actStartDate, setActStartDate] = React.useState(() => formatLocalIsoDate(new Date()));
+  const [actEndDate, setActEndDate] = React.useState(() => formatLocalIsoDate(new Date()));
+  const [actTimeLabel, setActTimeLabel] = React.useState("11:00 AM");
   const [actVenue, setActVenue] = React.useState("Main Auditorium");
   const [actDescription, setActDescription] = React.useState(
     "Structured cohort placement readiness session."
@@ -256,6 +263,22 @@ export function MentorLeapPage() {
   const [actCloseAt, setActCloseAt] = React.useState(() => toLocalDatetimeInput(72));
   const [viewRegActivity, setViewRegActivity] =
     React.useState<LeapActivityCatalogItem | null>(null);
+
+  const buildActivityDateLabel = (): string => {
+    const startFmt = formatDateDDMMYYYY(actStartDate);
+    const timeSuffix = actTimeLabel.trim() ? ` · ${actTimeLabel.trim()}` : "";
+    if (!actIsMultiDay || !actEndDate || actEndDate === actStartDate) {
+      return `${startFmt}${timeSuffix}`;
+    }
+    const startMs = Date.parse(`${actStartDate}T00:00:00Z`);
+    const endMs = Date.parse(`${actEndDate}T00:00:00Z`);
+    const days =
+      Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs
+        ? Math.floor((endMs - startMs) / 86_400_000) + 1
+        : 1;
+    const endFmt = formatDateDDMMYYYY(actEndDate);
+    return `${startFmt} to ${endFmt} (${days} days)${timeSuffix}`;
+  };
 
   // Mock test creation & Results Entry dialog
   const [testTitle, setTestTitle] = React.useState("");
@@ -603,12 +626,16 @@ export function MentorLeapPage() {
       showToast("Activity creation is disabled in Read-only Preview.", "err");
       return;
     }
-    if (!actTitle.trim()) return;
+    if (!actTitle.trim() || !actStartDate) return;
+    if (actIsMultiDay && (!actEndDate || actEndDate < actStartDate)) {
+      showToast("Event End Date must be on or after Start Date.", "err");
+      return;
+    }
     try {
       const created = leapGovernanceService.createActivityWithDeadline({
         title: actTitle.trim(),
         type: actType,
-        dateLabel: actDate,
+        dateLabel: buildActivityDateLabel(),
         venue: actVenue,
         description: actDescription,
         openingAt: new Date(actOpenAt).toISOString(),
@@ -959,8 +986,12 @@ export function MentorLeapPage() {
     const handleLiveCreateActivity = async (e: React.FormEvent) => {
       e.preventDefault();
       const targetBatch = resolveLiveBatchInput();
-      if (!actTitle.trim() || !targetBatch || !actOpenAt || !actCloseAt) {
-        showToast("Enter activity title, target batch, and opening/closing deadlines.", "err");
+      if (!actTitle.trim() || !targetBatch || !actStartDate || !actOpenAt || !actCloseAt) {
+        showToast("Enter activity title, target batch, event date(s), and opening/closing deadlines.", "err");
+        return;
+      }
+      if (actIsMultiDay && (!actEndDate || actEndDate < actStartDate)) {
+        showToast("Event End Date must be on or after Start Date.", "err");
         return;
       }
       if (new Date(actCloseAt).getTime() <= new Date(actOpenAt).getTime()) {
@@ -973,7 +1004,7 @@ export function MentorLeapPage() {
           title: actTitle.trim(),
           activityType: actType,
           batchNo: targetBatch,
-          eventDateLabel: actDate.trim() || "TBD",
+          eventDateLabel: buildActivityDateLabel(),
           venue: actVenue.trim() || "Main Auditorium",
           description: actDescription.trim(),
           openingAt: new Date(actOpenAt).toISOString(),
@@ -1720,14 +1751,75 @@ export function MentorLeapPage() {
                         />
                       </div>
                       <div>
-                        <Label className="text-xs">Event Date &amp; Time *</Label>
+                        <Label className="text-xs">Event Time (optional)</Label>
                         <Input
-                          value={actDate}
-                          onChange={(e) => setActDate(e.target.value)}
-                          placeholder="e.g. 2026-12-19 · 11:00 AM"
+                          value={actTimeLabel}
+                          onChange={(e) => setActTimeLabel(e.target.value)}
+                          placeholder="e.g. 11:00 AM"
                           className="mt-1 h-9 text-xs"
-                          required
                         />
+                      </div>
+                    </div>
+                    <div className="space-y-2 rounded-lg border border-border/80 bg-muted/20 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-foreground">
+                          Event Duration
+                        </span>
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-foreground">
+                          <input
+                            type="checkbox"
+                            checked={actIsMultiDay}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setActIsMultiDay(checked);
+                              if (!checked || actEndDate < actStartDate) {
+                                setActEndDate(actStartDate);
+                              }
+                            }}
+                            className="h-3.5 w-3.5 rounded border-input accent-primary"
+                          />
+                          <span>Multiple Days</span>
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <Label className="text-xs">
+                            {actIsMultiDay ? "Start Date *" : "Event Date *"}
+                          </Label>
+                          <Input
+                            type="date"
+                            value={actStartDate}
+                            onChange={(e) => {
+                              const nextStart = e.target.value;
+                              setActStartDate(nextStart);
+                              if (!actIsMultiDay || actEndDate < nextStart) {
+                                setActEndDate(nextStart);
+                              }
+                            }}
+                            className="mt-1 h-9 text-xs"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">
+                            {actIsMultiDay ? "End Date *" : "End Date (Single Day)"}
+                          </Label>
+                          <Input
+                            type="date"
+                            value={actIsMultiDay ? actEndDate : actStartDate}
+                            min={actStartDate}
+                            disabled={!actIsMultiDay}
+                            onChange={(e) => setActEndDate(e.target.value)}
+                            className="mt-1 h-9 text-xs"
+                            required={actIsMultiDay}
+                          />
+                        </div>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Schedule label:{" "}
+                        <strong className="font-mono text-foreground">
+                          {buildActivityDateLabel()}
+                        </strong>
                       </div>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
@@ -3874,13 +3966,76 @@ export function MentorLeapPage() {
                       />
                     </div>
                   </div>
-                  <div>
-                    <Label className="text-xs">Event Date &amp; Time Label</Label>
-                    <Input
-                      value={actDate}
-                      onChange={(e) => setActDate(e.target.value)}
-                      className="mt-1 h-9 text-xs"
-                    />
+                  <div className="space-y-2 rounded-lg border border-border/80 bg-muted/20 p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-foreground">
+                        Event Duration
+                      </span>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-foreground">
+                        <input
+                          type="checkbox"
+                          checked={actIsMultiDay}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setActIsMultiDay(checked);
+                            if (!checked || actEndDate < actStartDate) {
+                              setActEndDate(actStartDate);
+                            }
+                          }}
+                          className="h-3.5 w-3.5 rounded border-input accent-primary"
+                        />
+                        <span>Multiple Days</span>
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <Label className="text-xs">
+                          {actIsMultiDay ? "Start Date *" : "Event Date *"}
+                        </Label>
+                        <Input
+                          type="date"
+                          value={actStartDate}
+                          onChange={(e) => {
+                            const nextStart = e.target.value;
+                            setActStartDate(nextStart);
+                            if (!actIsMultiDay || actEndDate < nextStart) {
+                              setActEndDate(nextStart);
+                            }
+                          }}
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs">
+                          {actIsMultiDay ? "End Date *" : "End Date"}
+                        </Label>
+                        <Input
+                          type="date"
+                          value={actIsMultiDay ? actEndDate : actStartDate}
+                          min={actStartDate}
+                          disabled={!actIsMultiDay}
+                          onChange={(e) => setActEndDate(e.target.value)}
+                          className="mt-1 h-9 text-xs"
+                          required={actIsMultiDay}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs">Time (optional)</Label>
+                        <Input
+                          value={actTimeLabel}
+                          onChange={(e) => setActTimeLabel(e.target.value)}
+                          placeholder="11:00 AM"
+                          className="mt-1 h-9 text-xs"
+                        />
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Schedule label:{" "}
+                      <strong className="font-mono text-foreground">
+                        {buildActivityDateLabel()}
+                      </strong>
+                    </div>
                   </div>
                   <div>
                     <Label className="text-xs">Description</Label>

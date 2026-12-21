@@ -917,5 +917,7 @@ describe("Migration 0024 — Active Batch Semester, LEAP Notifications, PACC All
     );
     expect(adminUi).toContain("deleteLiveLeapWindowRpc");
     expect(mentorUi).toContain("deleteLiveLeapWindowRpc");
+    expect(mentorUi).toContain("Multiple Days");
+    expect(mentorUi).toContain("buildActivityDateLabel");
   });
 });
