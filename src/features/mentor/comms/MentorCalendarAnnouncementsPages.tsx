@@ -21,6 +21,7 @@ import {
 } from "@/features/shared/PreviewReadOnlyGuard";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
+import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import { fetchLiveRoleLeapBundle } from "@/services/liveRolePortalService";
 import {
@@ -703,7 +704,7 @@ export function MentorCalendarPage() {
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-mono text-[11px] font-bold text-foreground">
-                              {ev.date}
+                              {formatDateDDMMYYYY(ev.date)}
                             </span>
                             <span
                               className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-white"
@@ -757,7 +758,7 @@ export function MentorCalendarPage() {
           title="Delete Calendar Event"
           description={
             confirmDeleteEvent
-              ? `Remove "${confirmDeleteEvent.title}" on ${confirmDeleteEvent.date}?`
+              ? `Remove "${confirmDeleteEvent.title}" on ${formatDateDDMMYYYY(confirmDeleteEvent.date)}?`
               : "Delete this event?"
           }
           footer={

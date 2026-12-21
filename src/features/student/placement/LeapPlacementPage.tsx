@@ -38,6 +38,7 @@ import {
   ReadOnlyPreviewBanner,
 } from "@/features/shared/PreviewReadOnlyGuard";
 import { Label } from "@/components/ui/label";
+import { formatDateDDMMYYYY, formatDatesInTextDDMMYYYY } from "@/lib/dateTimeFormat";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   fetchLiveStudentLeapBundle,
@@ -457,7 +458,7 @@ export function LeapPlacementPage() {
                 liveLeapBundle?.leapTier
                   ? `PACC Tier: ${liveLeapBundle.leapTier}`
                   : liveApp?.submittedAt
-                    ? `Submitted ${new Date(liveApp.submittedAt).toLocaleDateString()}`
+                    ? `Submitted ${formatDateDDMMYYYY(liveApp.submittedAt)}`
                     : "Not submitted yet"
               }
               icon={Award}
@@ -672,7 +673,7 @@ export function LeapPlacementPage() {
                             {win && <LeapWindowStatusBadge windowItem={win} nowMs={nowMs} />}
                           </div>
                           <p className="text-muted-foreground">
-                            {act.dateLabel} · {act.venue}
+                            {formatDatesInTextDDMMYYYY(act.dateLabel)} · {act.venue}
                           </p>
                           {act.description && (
                             <p className="text-[11px] text-muted-foreground">{act.description}</p>
@@ -782,7 +783,7 @@ export function LeapPlacementPage() {
                                 {sess.title}
                               </TableCell>
                               <TableCell className="text-xs text-muted-foreground">
-                                {sess.dateLabel} · {sess.timeLabel}
+                                {formatDatesInTextDDMMYYYY(sess.dateLabel)} · {sess.timeLabel}
                               </TableCell>
                               <TableCell className="text-center">
                                 <Badge
@@ -983,7 +984,7 @@ export function LeapPlacementPage() {
                                 </Badge>
                               </div>
                               <div className="text-muted-foreground">
-                                {t.dateLabel} · {t.duration} · Max {t.maxMarks}
+                                {formatDatesInTextDDMMYYYY(t.dateLabel)} · {t.duration} · Max {t.maxMarks}
                               </div>
                               <div className="font-mono text-sm font-bold text-primary">
                                 {t.status === "ABSENT"
@@ -1530,7 +1531,7 @@ export function LeapPlacementPage() {
                     <p className="mt-1 text-xs text-muted-foreground">{res.topic}</p>
                     <p className="mt-1.5 text-[11px] text-primary">
                       <ShieldCheck className="mr-1 inline h-3 w-3" />
-                      Updated {res.updatedAt}
+                      Updated {formatDatesInTextDDMMYYYY(res.updatedAt)}
                     </p>
                   </div>
                 ))}

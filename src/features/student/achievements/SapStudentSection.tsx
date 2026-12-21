@@ -30,6 +30,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
+import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   fetchLiveStudentSapBundle,
@@ -630,7 +631,7 @@ export function SapStudentSection() {
               <div className="pt-4">
                 {semesterStatusBadge(activeSemester.status)}
                 <span className="ml-2 font-mono text-[11px] text-muted-foreground">
-                  Window: {activeSemester.startDate} to {activeSemester.endDate}
+                  Window: {formatDateDDMMYYYY(activeSemester.startDate)} to {formatDateDDMMYYYY(activeSemester.endDate)}
                 </span>
               </div>
             )}
@@ -863,9 +864,9 @@ export function SapStudentSection() {
                         <div className="mt-0.5 text-[11px] text-muted-foreground">
                           Dates:{" "}
                           <strong className="text-foreground">
-                            {sub.startDate}
+                            {formatDateDDMMYYYY(sub.startDate)}
                             {sub.isMultiDay && sub.endDate !== sub.startDate
-                              ? ` to ${sub.endDate} (${sub.durationDays} days)`
+                              ? ` to ${formatDateDDMMYYYY(sub.endDate)} (${sub.durationDays} days)`
                               : " (1 day)"}
                           </strong>{" "}
                           &middot; Suggested:{" "}
@@ -1301,8 +1302,8 @@ export function SapStudentSection() {
               <strong>Title:</strong> {eventTitle}
             </div>
             <div>
-              <strong>Dates:</strong> {startDate}
-              {isMultiDay && endDate !== startDate ? ` to ${endDate}` : ""} ({durationDays} day(s))
+              <strong>Dates:</strong> {formatDateDDMMYYYY(startDate)}
+              {isMultiDay && endDate !== startDate ? ` to ${formatDateDDMMYYYY(endDate)}` : ""} ({durationDays} day(s))
             </div>
             <div>
               <strong>Suggested / Claimed Points:</strong>{" "}

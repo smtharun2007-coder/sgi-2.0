@@ -16,7 +16,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { formatDateTime12h } from "@/lib/dateTimeFormat";
+import { formatDateDDMMYYYY, formatDateTime12h } from "@/lib/dateTimeFormat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -1305,8 +1305,8 @@ export function MentorAttendancePage() {
           reason:
             liveDateReason.trim() ||
             (isSelectedDateSunday
-              ? `One-off Sunday schedule for ${effectiveLiveDate}`
-              : `Extra hour ${liveDatePeriodCode} on ${effectiveLiveDate}`),
+              ? `One-off Sunday schedule for ${formatDateDDMMYYYY(effectiveLiveDate)}`
+              : `Extra hour ${liveDatePeriodCode} on ${formatDateDDMMYYYY(effectiveLiveDate)}`),
           revisedSubjectCode: chosenCode,
           revisedSubjectName: matched?.fullName || chosenCode,
           revisedFacultyName: liveDateFaculty.trim() || matched?.facultyName || session?.name || "",
@@ -1321,7 +1321,7 @@ export function MentorAttendancePage() {
         setLiveDateReason("");
         await reloadLive();
         setLiveActionNotice({
-          text: `Added ${liveDatePeriodCode} (${chosenCode}) strictly for ${effectiveLiveDate}. Weekly timetable for next week stays unchanged.`,
+          text: `Added ${liveDatePeriodCode} (${chosenCode}) strictly for ${formatDateDDMMYYYY(effectiveLiveDate)}. Weekly timetable for next week stays unchanged.`,
           tone: "ok",
         });
       } catch (err) {
@@ -1432,8 +1432,8 @@ export function MentorAttendancePage() {
         const subCode = liveSubjectCode.trim().toUpperCase();
         setLiveActionNotice({
           text: saved.locked
-            ? `Saved and locked attendance for ${activeBatchNo} · ${subCode} (${effectiveLiveDate}). Only Admin can unlock it.`
-            : `Saved attendance for ${activeBatchNo} · ${subCode} (${effectiveLiveDate}). Session will automatically lock in 14 hours${
+            ? `Saved and locked attendance for ${activeBatchNo} · ${subCode} (${formatDateDDMMYYYY(effectiveLiveDate)}). Only Admin can unlock it.`
+            : `Saved attendance for ${activeBatchNo} · ${subCode} (${formatDateDDMMYYYY(effectiveLiveDate)}). Session will automatically lock in 14 hours${
                 saved.autoLockAt ? ` (${formatDateTime12h(saved.autoLockAt)})` : ""
               }.`,
           tone: "ok",
@@ -1582,7 +1582,7 @@ export function MentorAttendancePage() {
                       role="alert"
                       className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
                     >
-                      <strong>Session Locked:</strong> Attendance for <span className="font-mono">{activeBatchNo} · {effectiveLiveDate} · P{livePeriodNo}</span>{" "}
+                      <strong>Session Locked:</strong> Attendance for <span className="font-mono">{activeBatchNo} · {formatDateDDMMYYYY(effectiveLiveDate)} · P{livePeriodNo}</span>{" "}
                       ({matchingLiveLock.lockLabel}). Mentors cannot edit locked sessions — only an Admin can unlock it.
                     </div>
                   )}
@@ -1695,7 +1695,7 @@ export function MentorAttendancePage() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <div className="font-semibold text-foreground">
-                            Hours for {effectiveLiveDate}{" "}
+                            Hours for {formatDateDDMMYYYY(effectiveLiveDate)}{" "}
                             {isSelectedDateSunday
                               ? "(Sunday — Date-Only Timetable)"
                               : "(Mon–Sat Weekly H1–H7 + Date Extra Hours)"}
@@ -2017,7 +2017,7 @@ export function MentorAttendancePage() {
                                     setMentorMonthCursor(s.sessionDate.slice(0, 7));
                                   }}
                                 >
-                                  <TableCell className="font-mono text-xs">{s.sessionDate}</TableCell>
+                                  <TableCell className="font-mono text-xs">{formatDateDDMMYYYY(s.sessionDate)}</TableCell>
                                   <TableCell className="text-xs">{s.batchNo} · Sem {s.semesterNo}</TableCell>
                                   <TableCell className="font-mono text-xs">P{s.periodNo} ({s.halfDaySlot})</TableCell>
                                   <TableCell className="font-mono text-xs">{s.subjectCode}</TableCell>
@@ -2093,7 +2093,7 @@ export function MentorAttendancePage() {
                           </Badge>
                         </div>
                         <span className="font-mono text-[11px] text-muted-foreground">
-                          {od.fromDate} → {od.toDate} · {od.sessionScope}
+                          {formatDateDDMMYYYY(od.fromDate)} → {formatDateDDMMYYYY(od.toDate)} · {od.sessionScope}
                         </span>
                       </div>
                       <p className="text-foreground">
@@ -2301,7 +2301,7 @@ export function MentorAttendancePage() {
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2.5 text-xs">
                         <div>
                           Selected Calendar Date:{" "}
-                          <strong className="font-mono text-primary">{effectiveLiveDate}</strong>
+                          <strong className="font-mono text-primary">{formatDateDDMMYYYY(effectiveLiveDate)}</strong>
                           {isSelectedDateSunday ? " (Sunday)" : ""}
                         </div>
                         <div className="flex flex-wrap gap-2">
@@ -2348,7 +2348,7 @@ export function MentorAttendancePage() {
                   <CardHeader className="pb-2">
                     <CardTitle className="flex items-center justify-between gap-2 text-base">
                       <span>
-                        Effective Resolved Schedule — {activeBatchNo} on {effectiveLiveDate}
+                        Effective Resolved Schedule — {activeBatchNo} on {formatDateDDMMYYYY(effectiveLiveDate)}
                       </span>
                       {liveResolvedSchedule.isHoliday ? (
                         <Badge variant="warning" className="text-[10px]">
@@ -2823,7 +2823,7 @@ export function MentorAttendancePage() {
                             >
                               <div>
                                 <div className="font-mono font-semibold text-primary">
-                                  {alt.effectiveDate} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
+                                  {formatDateDDMMYYYY(alt.effectiveDate)} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
                                 </div>
                                 <div className="text-muted-foreground">{alt.reason}</div>
                               </div>
@@ -2975,7 +2975,7 @@ export function MentorAttendancePage() {
                               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 p-2"
                             >
                               <div>
-                                <span className="font-mono font-semibold text-primary">{h.date}</span>{" "}
+                                <span className="font-mono font-semibold text-primary">{formatDateDDMMYYYY(h.date)}</span>{" "}
                                 — {h.name}
                                 {h.batchCodes && h.batchCodes.length > 0 ? ` (${h.batchCodes.join(", ")})` : " (All Batches)"}
                               </div>
@@ -3027,7 +3027,7 @@ export function MentorAttendancePage() {
                             >
                               <div>
                                 <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
-                                  {sw.date} → Follows {sw.templateDayOfWeek}
+                                  {formatDateDDMMYYYY(sw.date)} → Follows {sw.templateDayOfWeek}
                                 </span>{" "}
                                 — {sw.reason}
                               </div>
@@ -3151,7 +3151,7 @@ export function MentorAttendancePage() {
                             {filteredScopedSessions.map((sess) => (
                           <TableRow key={sess.id}>
                             <TableCell className="font-mono text-xs">
-                              {sess.batchNo} · {sess.sessionDate} · P{sess.periodNo}
+                              {sess.batchNo} · {formatDateDDMMYYYY(sess.sessionDate)} · P{sess.periodNo}
                             </TableCell>
                             <TableCell className="font-mono text-xs">{sess.subjectCode}</TableCell>
                             <TableCell>
@@ -3198,7 +3198,7 @@ export function MentorAttendancePage() {
                         <div key={c.id} className="rounded-lg border border-border bg-muted/20 p-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span>
-                              <strong className="font-mono text-primary">{c.studentRoll}</strong> ({c.studentName}) · {c.sessionDate} P{c.periodNo}:{" "}
+                              <strong className="font-mono text-primary">{c.studentRoll}</strong> ({c.studentName}) · {formatDateDDMMYYYY(c.sessionDate)} P{c.periodNo}:{" "}
                               <strong>{c.previousStatus} → {c.requestedStatus}</strong>
                             </span>
                             <Badge
@@ -3233,7 +3233,7 @@ export function MentorAttendancePage() {
             title="Request Attendance Correction"
             description={
               liveCorrModal
-                ? `${liveCorrModal.batchNo} · ${liveCorrModal.sessionDate} · P${liveCorrModal.periodNo} (${liveCorrModal.subjectCode})`
+                ? `${liveCorrModal.batchNo} · ${formatDateDDMMYYYY(liveCorrModal.sessionDate)} · P${liveCorrModal.periodNo} (${liveCorrModal.subjectCode})`
                 : undefined
             }
           >
@@ -3534,8 +3534,8 @@ export function MentorAttendancePage() {
             onOpenChange={setLiveDatePeriodOpen}
             title={
               isSelectedDateSunday
-                ? `Add Sunday Class Hour (${effectiveLiveDate})`
-                : `Add Extra Hour After H7 (${effectiveLiveDate})`
+                ? `Add Sunday Class Hour (${formatDateDDMMYYYY(effectiveLiveDate)})`
+                : `Add Extra Hour After H7 (${formatDateDDMMYYYY(effectiveLiveDate)})`
             }
             description="Applies ONLY to this selected date. Next week reverts automatically to your Mon–Sat H1–H7 timetable."
           >
@@ -3695,7 +3695,7 @@ export function MentorAttendancePage() {
           <KpiCard
             label="Today's Schedule"
             value={`${resolvedSchedule?.periods.length ?? 0} Periods`}
-            subtext={resolvedSchedule?.isHoliday ? "Holiday" : selectedDate}
+            subtext={resolvedSchedule?.isHoliday ? "Holiday" : formatDateDDMMYYYY(selectedDate)}
             icon={Clock}
           />
           <KpiCard
@@ -3795,7 +3795,7 @@ export function MentorAttendancePage() {
             <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-3">
                 <CardTitle className="text-base">
-                  5. Timetable for {selectedBatchCode} on {selectedDate}
+                  5. Timetable for {selectedBatchCode} on {formatDateDDMMYYYY(selectedDate)}
                 </CardTitle>
                 {resolvedSchedule?.isSpecialWorkingDay && (
                   <Badge variant="warning" className="text-[10px]">
@@ -4403,7 +4403,7 @@ export function MentorAttendancePage() {
                             {alt.type}
                           </Badge>
                           <span className="font-mono font-semibold text-primary">
-                            {alt.effectiveDate} · {alt.periodCode}
+                            {formatDateDDMMYYYY(alt.effectiveDate)} · {alt.periodCode}
                           </span>
                           <Badge variant="outline" className="font-mono text-[10px]">
                             {alt.batchCodes.join(", ")}

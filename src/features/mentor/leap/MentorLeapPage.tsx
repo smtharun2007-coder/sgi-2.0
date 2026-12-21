@@ -43,6 +43,7 @@ import {
   groupLeapSessionsByProgramme,
 } from "@/domain/leapRules";
 import { useMockAuth } from "@/context/MockAuthContext";
+import { formatDatesInTextDDMMYYYY } from "@/lib/dateTimeFormat";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   assignLiveLeapPaccTierRpc,
@@ -1803,7 +1804,7 @@ export function MentorLeapPage() {
                               {win && <LeapWindowStatusBadge windowItem={win} nowMs={nowMs} />}
                             </div>
                             <p className="text-muted-foreground">
-                              {a.dateLabel} · {a.venue}
+                              {formatDatesInTextDDMMYYYY(a.dateLabel)} · {a.venue}
                             </p>
                             {a.description && (
                               <p className="text-[11px] text-muted-foreground">{a.description}</p>
@@ -2112,7 +2113,7 @@ export function MentorLeapPage() {
                             <div className="text-[11px] text-muted-foreground">{s.venue}</div>
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
-                            {s.dateLabel} · {s.timeLabel}
+                            {formatDatesInTextDDMMYYYY(s.dateLabel)} · {s.timeLabel}
                           </TableCell>
                           <TableCell className="text-center font-mono text-xs">
                             {s.presentCount + s.absentCount > 0
@@ -2436,7 +2437,7 @@ export function MentorLeapPage() {
                         </div>
                         <div className="text-sm font-semibold text-foreground">{t.title}</div>
                         <div className="text-muted-foreground">
-                          {t.dateLabel} · {t.duration} · Max {t.maxMarks} marks
+                          {formatDatesInTextDDMMYYYY(t.dateLabel)} · {t.duration} · Max {t.maxMarks} marks
                         </div>
                         <Button
                           type="button"
@@ -3734,7 +3735,7 @@ export function MentorLeapPage() {
                         <TableCell className="text-xs text-muted-foreground">{s.track}</TableCell>
                         <TableCell className="text-xs font-medium">{s.title}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">
-                          {s.dateLabel} · {s.timeLabel}
+                          {formatDatesInTextDDMMYYYY(s.dateLabel)} · {s.timeLabel}
                         </TableCell>
                         <TableCell className="text-center">
                           <Badge
@@ -3919,7 +3920,7 @@ export function MentorLeapPage() {
                           )}
                         </div>
                         <p className="text-xs text-muted-foreground">
-                          {a.dateLabel} · {a.venue}
+                          {formatDatesInTextDDMMYYYY(a.dateLabel)} · {a.venue}
                         </p>
                         {win && <LeapWindowTimingSummary windowItem={win} nowMs={nowMs} />}
                       </div>
@@ -3997,7 +3998,7 @@ export function MentorLeapPage() {
                     </div>
                     <h3 className="font-display text-sm font-bold text-foreground">{t.title}</h3>
                     <p className="text-xs text-muted-foreground">
-                      {t.dateLabel} · {t.duration} · Max {t.maxMarks} marks
+                      {formatDatesInTextDDMMYYYY(t.dateLabel)} · {t.duration} · Max {t.maxMarks} marks
                     </p>
                     <Button
                       type="button"

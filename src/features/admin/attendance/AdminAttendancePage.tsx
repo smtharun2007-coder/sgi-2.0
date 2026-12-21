@@ -23,7 +23,7 @@ import {
   YAxis,
 } from "recharts";
 import { AppShell } from "@/components/layout/AppShell";
-import { formatDateTime12h } from "@/lib/dateTimeFormat";
+import { formatDateDDMMYYYY, formatDateTime12h } from "@/lib/dateTimeFormat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -767,8 +767,8 @@ export function AdminAttendancePage() {
         await reloadLive();
         showToast(
           updated.locked
-            ? `Session ${target.batchNo} ${target.sessionDate} P${target.periodNo} locked immediately by Admin.`
-            : `Session ${target.batchNo} ${target.sessionDate} P${target.periodNo} unlocked by Admin (14-hour editing window opened).`
+            ? `Session ${target.batchNo} ${formatDateDDMMYYYY(target.sessionDate)} P${target.periodNo} locked immediately by Admin.`
+            : `Session ${target.batchNo} ${formatDateDDMMYYYY(target.sessionDate)} P${target.periodNo} unlocked by Admin (14-hour editing window opened).`
         );
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to update session lock state.", "err");
@@ -1054,7 +1054,7 @@ export function AdminAttendancePage() {
                             s.status === "CANCELLED" || s.status === "HOLIDAY";
                           return (
                             <TableRow key={s.id}>
-                              <TableCell className="font-mono text-xs">{s.sessionDate}</TableCell>
+                              <TableCell className="font-mono text-xs">{formatDateDDMMYYYY(s.sessionDate)}</TableCell>
                               <TableCell className="text-xs">{s.batchNo} · Sem {s.semesterNo}</TableCell>
                               <TableCell className="font-mono text-xs">P{s.periodNo} ({s.halfDaySlot})</TableCell>
                               <TableCell className="font-mono text-xs">{s.subjectCode}</TableCell>
@@ -1175,7 +1175,7 @@ export function AdminAttendancePage() {
                           </Badge>
                         </div>
                         <span className="font-mono text-[11px] text-muted-foreground">
-                          {od.fromDate} → {od.toDate} · {od.sessionScope}
+                          {formatDateDDMMYYYY(od.fromDate)} → {formatDateDDMMYYYY(od.toDate)} · {od.sessionScope}
                         </span>
                       </div>
                       <p><strong>{od.category}:</strong> {od.reason}</p>
@@ -1237,7 +1237,7 @@ export function AdminAttendancePage() {
                               {s.batchNo} · Sem {s.semesterNo} ({s.department})
                             </TableCell>
                             <TableCell className="font-mono text-[11px] text-muted-foreground">
-                              {s.startDate} → {s.endDate} (Tentative)
+                              {formatDateDDMMYYYY(s.startDate)} → {formatDateDDMMYYYY(s.endDate)} (Tentative)
                             </TableCell>
                             <TableCell>
                               <Badge
@@ -1433,7 +1433,7 @@ export function AdminAttendancePage() {
                             </Badge>
                           </div>
                           <div className="text-muted-foreground">
-                            {corr.batchNo} · {corr.sessionDate} · P{corr.periodNo} ({corr.subjectCode}):{" "}
+                            {corr.batchNo} · {formatDateDDMMYYYY(corr.sessionDate)} · P{corr.periodNo} ({corr.subjectCode}):{" "}
                             <strong>{corr.previousStatus} → {corr.requestedStatus}</strong>
                           </div>
                           <div>
@@ -1675,7 +1675,7 @@ export function AdminAttendancePage() {
                       liveCalendar.holidays.map((h) => (
                         <div key={h.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
                           <div>
-                            <span className="font-mono font-semibold text-primary">{h.date}</span> — {h.name}{" "}
+                            <span className="font-mono font-semibold text-primary">{formatDateDDMMYYYY(h.date)}</span> — {h.name}{" "}
                             <span className="text-[11px] text-muted-foreground">
                               ({h.batchCodes?.[0] ?? "All Batches"})
                             </span>
@@ -1719,7 +1719,7 @@ export function AdminAttendancePage() {
                       liveCalendar.specialWorkingDays.map((sw) => (
                         <div key={sw.id} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
                           <div>
-                            <span className="font-mono font-semibold text-primary">{sw.date}</span> — {sw.reason}{" "}
+                            <span className="font-mono font-semibold text-primary">{formatDateDDMMYYYY(sw.date)}</span> — {sw.reason}{" "}
                             <Badge variant="secondary" className="ml-1 text-[10px]">
                               {sw.templateDayOfWeek} Order
                             </Badge>
@@ -1801,7 +1801,7 @@ export function AdminAttendancePage() {
                 <strong className="text-foreground">{liveSemModal?.nextStatus}</strong>.
               </p>
               <p className="rounded-lg border border-border bg-muted/30 px-2.5 py-2 text-[11px] text-muted-foreground">
-                Tentative End Date: <strong className="font-mono text-foreground">{liveSemModal?.sem.endDate}</strong>. Manual closure takes effect immediately without waiting for the tentative end date.
+                Tentative End Date: <strong className="font-mono text-foreground">{formatDateDDMMYYYY(liveSemModal?.sem.endDate)}</strong>. Manual closure takes effect immediately without waiting for the tentative end date.
               </p>
               <div className="space-y-1">
                 <Label htmlFor="live-sem-reason" className="text-xs">
@@ -1841,7 +1841,7 @@ export function AdminAttendancePage() {
               <p className="text-muted-foreground">
                 {liveLockModal?.nextLocked ? "Immediately lock" : "Unlock"}{" "}
                 <strong className="font-mono text-foreground">
-                  {liveLockModal?.batchNo} · Sem {liveLockModal?.semesterNo} · {liveLockModal?.sessionDate} · P{liveLockModal?.periodNo} ({liveLockModal?.subjectCode})
+                  {liveLockModal?.batchNo} · Sem {liveLockModal?.semesterNo} · {formatDateDDMMYYYY(liveLockModal?.sessionDate)} · P{liveLockModal?.periodNo} ({liveLockModal?.subjectCode})
                 </strong>
                 .
               </p>
@@ -2244,7 +2244,7 @@ export function AdminAttendancePage() {
                             {ms.batchCode}
                           </TableCell>
                           <TableCell className="font-mono text-xs">
-                            {ms.date} · {ms.periodCode}
+                            {formatDateDDMMYYYY(ms.date)} · {ms.periodCode}
                           </TableCell>
                           <TableCell className="text-xs">
                             {ms.subjectCode} · {ms.subjectName}
@@ -2288,7 +2288,7 @@ export function AdminAttendancePage() {
                         </TableCell>
                         <TableCell className="text-xs">
                           <span className="font-mono font-semibold">{sess.batchCode}</span> ·{" "}
-                          {sess.date} · <strong>{sess.periodCode}</strong>
+                          {formatDateDDMMYYYY(sess.date)} · <strong>{sess.periodCode}</strong>
                         </TableCell>
                         <TableCell className="text-xs">
                           {sess.subjectCode} · {sess.subjectName}
@@ -2654,8 +2654,8 @@ export function AdminAttendancePage() {
                                     {od.assignedMentorId}
                                   </div>
                                   <div className="mt-0.5 text-[11px] text-muted-foreground">
-                                    {od.dateFrom}
-                                    {od.dateTo !== od.dateFrom ? ` → ${od.dateTo}` : ""} ·{" "}
+                                    {formatDateDDMMYYYY(od.dateFrom)}
+                                    {od.dateTo !== od.dateFrom ? ` → ${formatDateDDMMYYYY(od.dateTo)}` : ""} ·{" "}
                                     {od.hoursLabel} · Mods: {od.modificationRequests.length}
                                   </div>
                                 </div>
@@ -2756,7 +2756,7 @@ export function AdminAttendancePage() {
                       </div>
                       <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
                         <span>
-                          {corr.batchCode} · {corr.date} · <strong>{corr.periodCode}</strong>:
+                          {corr.batchCode} · {formatDateDDMMYYYY(corr.date)} · <strong>{corr.periodCode}</strong>:
                         </span>
                         <MarkStatusBadge status={corr.previousStatus} />
                         <span>→</span>
@@ -2944,7 +2944,7 @@ export function AdminAttendancePage() {
                         key={h.id}
                         className="flex items-center justify-between rounded-lg border border-border/70 bg-muted/20 px-3 py-2"
                       >
-                        <span className="font-mono font-semibold text-primary">{h.date}</span>
+                        <span className="font-mono font-semibold text-primary">{formatDateDDMMYYYY(h.date)}</span>
                         <span>{h.name}</span>
                         <Badge variant="outline" className="text-[10px]">
                           {h.type}
@@ -2963,7 +2963,7 @@ export function AdminAttendancePage() {
                         key={s.id}
                         className="flex items-center justify-between rounded-lg border border-border/70 bg-muted/20 px-3 py-2"
                       >
-                        <span className="font-mono font-semibold text-primary">{s.date}</span>
+                        <span className="font-mono font-semibold text-primary">{formatDateDDMMYYYY(s.date)}</span>
                         <span>{s.reason}</span>
                         <Badge variant="warning" className="text-[10px]">
                           Follows {s.templateDayOfWeek}

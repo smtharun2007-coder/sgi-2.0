@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
 import {
   BE_BTECH_MSC_CONVERSION_TABLE,
   BSC_CONVERSION_TABLE,
@@ -32,9 +33,11 @@ interface SapPrintReportViewProps {
 }
 
 function formatDateRange(s: SapSubmission): string {
+  const start = formatDateDDMMYYYY(s.startDate);
+  const end = formatDateDDMMYYYY(s.endDate);
   return s.isMultiDay && s.endDate !== s.startDate
-    ? `${s.startDate} to ${s.endDate} (${s.durationDays}d)`
-    : s.startDate;
+    ? `${start} to ${end} (${s.durationDays}d)`
+    : start;
 }
 
 /**

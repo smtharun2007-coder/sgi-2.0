@@ -33,6 +33,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
+import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   createSemesterInDb,
@@ -795,7 +796,7 @@ export function AdminSapPage() {
                               </Badge>
                             </div>
                             <div className="mt-1 font-mono text-[11px] text-muted-foreground">
-                              Window: {sem.startDate} to {sem.endDate} (Tentative)
+                              Window: {formatDateDDMMYYYY(sem.startDate)} to {formatDateDDMMYYYY(sem.endDate)} (Tentative)
                             </div>
                           </div>
 

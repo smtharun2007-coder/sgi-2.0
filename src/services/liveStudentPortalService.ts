@@ -1,6 +1,10 @@
 import { getSupabaseClient } from "@/lib/supabase";
 import { extractEdgeInvokeErrorMessage } from "@/lib/edgeError";
-import { formatDateTime12h } from "@/lib/dateTimeFormat";
+import {
+  formatDateDDMMYYYY,
+  formatDateTime12h,
+  formatDatesInTextDDMMYYYY,
+} from "@/lib/dateTimeFormat";
 import { validateAndParseCodingProfileUrl } from "@/domain/codingProfileRules";
 import { doesLeapSessionMatchProgramme } from "@/domain/leapRules";
 import {
@@ -714,7 +718,7 @@ function mapDailyAttendanceRecords(
       return {
         id: dateIso,
         date: dateIso,
-        dateLabel: dateIso,
+        dateLabel: formatDateDDMMYYYY(dateIso),
         dayLabel,
         morningH1: d.am,
         afternoonH5: d.pm,
@@ -2038,7 +2042,7 @@ export async function fetchLiveStudentLeapBundle(
     sessionNumber: Number(s.session_number ?? 1),
     track: String(s.track ?? "General Track"),
     title: String(s.title ?? ""),
-    dateLabel: String(s.session_date ?? ""),
+    dateLabel: formatDatesInTextDDMMYYYY(String(s.session_date ?? "")),
     timeLabel: String(s.time_label ?? ""),
     venue: s.venue ? String(s.venue) : undefined,
     status: (s.status as LeapTrainingSessionItem["status"]) ?? "SCHEDULED",
@@ -2075,7 +2079,7 @@ export async function fetchLiveStudentLeapBundle(
     title: String(a.title ?? ""),
     activityType: (a.activity_type as LiveStudentLeapActivityItem["activityType"]) ?? "TRAINING",
     batchNo: String(a.batch_no ?? ""),
-    dateLabel: String(a.event_date_label ?? ""),
+    dateLabel: formatDatesInTextDDMMYYYY(String(a.event_date_label ?? "")),
     venue: String(a.venue ?? ""),
     description: String(a.description ?? ""),
     registered: registeredSet.has(String(a.activity_code)),
@@ -2101,7 +2105,7 @@ export async function fetchLiveStudentLeapBundle(
     return {
       id: String(t.id),
       title: String(t.title ?? ""),
-      dateLabel: String(t.test_date ?? ""),
+      dateLabel: formatDatesInTextDDMMYYYY(String(t.test_date ?? "")),
       duration: String(t.duration ?? "90 mins"),
       maxMarks: Number(t.max_marks ?? 100),
       scoredMarks: res?.scoredMarks ?? null,

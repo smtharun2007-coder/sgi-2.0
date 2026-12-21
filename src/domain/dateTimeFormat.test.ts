@@ -5,8 +5,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { validateLiveAnnouncementStorageAttachmentFile } from "@/domain/announcementSanitizer";
 import {
+  formatDateDDMMYYYY,
   formatDateTime12h,
   formatDateTimeCompact12h,
+  formatDatesInTextDDMMYYYY,
+  formatLocalIsoDate,
   formatTime12h,
 } from "@/lib/dateTimeFormat";
 import {
@@ -165,5 +168,21 @@ describe("12-hour date & time formatting and announcement published timestamps",
     expect(sql0038).toContain("CREATE POLICY sgi_attachments_read ON storage.objects");
     expect(sql0038).toContain("storage.foldername(storage.objects.name)");
     expect(sql0038).toContain("FROM public.announcements a");
+  });
+
+  it("formats dates cleanly in DD-MM-YYYY without UTC off-by-one drift and anchors Calendar Weekly Focus to the current week", () => {
+    expect(formatDateDDMMYYYY("2026-12-21")).toBe("21-12-2026");
+    expect(formatDateDDMMYYYY("05-01-2027")).toBe("05-01-2027");
+    expect(formatDatesInTextDDMMYYYY("2026-12-10 · 10:00 AM")).toBe("10-12-2026 · 10:00 AM");
+    expect(formatLocalIsoDate(new Date(2026, 11, 1, 0, 0, 0))).toBe("2026-12-01");
+
+    const calSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/calendar/CalendarPage.tsx"),
+      "utf8"
+    );
+    expect(calSrc).toContain("weeklyAnchorDate");
+    expect(calSrc).toContain("Current Week");
+    expect(calSrc).toContain("formatDateDDMMYYYY(weekStartIso)");
+    expect(calSrc).toContain("formatDateDDMMYYYY(weekEndIso)");
   });
 });

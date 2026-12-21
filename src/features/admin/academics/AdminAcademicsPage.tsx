@@ -34,6 +34,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useMockAuth } from "@/context/MockAuthContext";
+import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
 import { validateSgiRuleInput } from "@/domain/sgiRules";
 import {
   DocumentPreviewModal,
@@ -936,8 +937,8 @@ export function AdminAcademicsPage() {
                         return (
                           <TableRow key={y.id}>
                             <TableCell className="text-xs font-semibold">{y.label}</TableCell>
-                            <TableCell className="font-mono text-xs">{y.startDate}</TableCell>
-                            <TableCell className="font-mono text-xs">{y.endDate}</TableCell>
+                            <TableCell className="font-mono text-xs">{formatDateDDMMYYYY(y.startDate)}</TableCell>
+                            <TableCell className="font-mono text-xs">{formatDateDDMMYYYY(y.endDate)}</TableCell>
                             <TableCell className="font-mono text-xs">{count} semester(s)</TableCell>
                             <TableCell>
                               <Badge variant={y.status === "ACTIVE" ? "success" : "outline"}>
@@ -1120,7 +1121,7 @@ export function AdminAcademicsPage() {
                             Sem {s.semesterNo} · {s.department} ({s.batchNo})
                           </TableCell>
                           <TableCell className="font-mono text-[11px] text-muted-foreground">
-                            {s.startDate} → {s.endDate}
+                            {formatDateDDMMYYYY(s.startDate)} → {formatDateDDMMYYYY(s.endDate)}
                           </TableCell>
                           <TableCell>
                             <Badge
@@ -1439,7 +1440,7 @@ export function AdminAcademicsPage() {
             <strong className="text-foreground">{semModal?.nextStatus}</strong>.
           </p>
           <p className="rounded-lg border border-border bg-muted/30 px-2.5 py-2 text-[11px] text-muted-foreground">
-            Tentative End Date: <strong className="font-mono text-foreground">{semModal?.sem.endDate}</strong>.
+            Tentative End Date: <strong className="font-mono text-foreground">{formatDateDDMMYYYY(semModal?.sem.endDate)}</strong>.
             Closing takes effect immediately upon Admin confirmation and does not depend on the tentative end date.
           </p>
           <div className="space-y-1">

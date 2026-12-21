@@ -11,6 +11,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useMockAuth } from "@/context/MockAuthContext";
 import {
+  formatDateDDMMYYYY,
+  formatLocalIsoDate,
+} from "@/lib/dateTimeFormat";
+import {
   canMutatePreviewModule,
   ReadOnlyPreviewBanner,
 } from "@/features/shared/PreviewReadOnlyGuard";
@@ -80,7 +84,7 @@ export function CalendarPage() {
       }
       for (const ann of anns) {
         const rawDate = ann.publishAt || ann.expiresAt;
-        const iso = rawDate ? new Date(rawDate).toISOString().slice(0, 10) : "";
+        const iso = rawDate ? formatLocalIsoDate(new Date(rawDate)) : "";
         if (!iso) continue;
         events.push({
           id: `ann-${ann.id}`,
@@ -104,7 +108,7 @@ export function CalendarPage() {
         if (w.closingAt) {
           events.push({
             id: `leap-${w.id}`,
-            date: new Date(w.closingAt).toISOString().slice(0, 10),
+            date: formatLocalIsoDate(new Date(w.closingAt)),
             timeLabel: new Date(w.closingAt).toLocaleTimeString([], {
               hour: "2-digit",
               minute: "2-digit",
@@ -127,8 +131,9 @@ export function CalendarPage() {
 
   const [selectedCategory, setSelectedCategory] = React.useState<string>("All");
   const [viewDate, setViewDate] = React.useState(() => new Date());
+  const [weeklyAnchorDate, setWeeklyAnchorDate] = React.useState(() => new Date());
   const [selectedDate, setSelectedDate] = React.useState<string>(() =>
-    new Date().toISOString().slice(0, 10)
+    formatLocalIsoDate(new Date())
   );
   const [dayModalEvents, setDayModalEvents] = React.useState<{
     iso: string;
@@ -196,16 +201,25 @@ export function CalendarPage() {
   const usedCategories = Array.from(usedLegendMap.entries());
 
   const selectedDayEvents = filtered.filter((ev) => ev.date === selectedDate);
-  const weekStartIso = (() => {
-    const d = new Date(viewDate);
-    d.setDate(d.getDate() - d.getDay());
-    return d.toISOString().slice(0, 10);
+  const weekStartDate = new Date(
+    weeklyAnchorDate.getFullYear(),
+    weeklyAnchorDate.getMonth(),
+    weeklyAnchorDate.getDate() - weeklyAnchorDate.getDay()
+  );
+  const weekEndDate = new Date(
+    weekStartDate.getFullYear(),
+    weekStartDate.getMonth(),
+    weekStartDate.getDate() + 6
+  );
+  const weekStartIso = formatLocalIsoDate(weekStartDate);
+  const weekEndIso = formatLocalIsoDate(weekEndDate);
+  const todayCurrentWeekStartIso = (() => {
+    const now = new Date();
+    return formatLocalIsoDate(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay())
+    );
   })();
-  const weekEndIso = (() => {
-    const d = new Date(viewDate);
-    d.setDate(d.getDate() - d.getDay() + 6);
-    return d.toISOString().slice(0, 10);
-  })();
+  const isViewingCurrentWeek = weekStartIso === todayCurrentWeekStartIso;
   const weeklyEvents = filtered.filter(
     (ev) => ev.date >= weekStartIso && ev.date <= weekEndIso
   );
@@ -391,7 +405,9 @@ export function CalendarPage() {
 
             <Card className="min-w-0 xl:col-span-4">
               <CardHeader className="pb-3">
-                <CardTitle className="text-base">Events on {selectedDate}</CardTitle>
+                <CardTitle className="text-base">
+                  Events on {formatDateDDMMYYYY(selectedDate)}
+                </CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
                 {selectedDayEvents.length === 0 ? (
@@ -438,10 +454,51 @@ export function CalendarPage() {
           {/* Weekly Focus */}
           <TabsContent value="weekly">
             <Card>
-              <CardHeader className="pb-3">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
                 <CardTitle className="text-base">
-                  Week of {weekStartIso} – {weekEndIso}
+                  Week of {formatDateDDMMYYYY(weekStartIso)} – {formatDateDDMMYYYY(weekEndIso)}
                 </CardTitle>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="outline"
+                    className="h-8 w-8"
+                    onClick={() =>
+                      setWeeklyAnchorDate(
+                        (prev) =>
+                          new Date(prev.getFullYear(), prev.getMonth(), prev.getDate() - 7)
+                      )
+                    }
+                    aria-label="Previous week"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={isViewingCurrentWeek ? "secondary" : "outline"}
+                    className="h-8 text-xs"
+                    onClick={() => setWeeklyAnchorDate(new Date())}
+                  >
+                    Current Week
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="outline"
+                    className="h-8 w-8"
+                    onClick={() =>
+                      setWeeklyAnchorDate(
+                        (prev) =>
+                          new Date(prev.getFullYear(), prev.getMonth(), prev.getDate() + 7)
+                      )
+                    }
+                    aria-label="Next week"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 {weeklyEvents.length === 0 ? (
@@ -452,7 +509,9 @@ export function CalendarPage() {
                   weeklyEvents.map((ev) => (
                     <div key={ev.id} className="rounded-xl border border-border/80 bg-muted/25 p-4">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-bold text-primary">{ev.date}</span>
+                        <span className="font-mono text-xs font-bold text-primary">
+                          {formatDateDDMMYYYY(ev.date)}
+                        </span>
                         <Badge variant="outline" className="text-[10px]">
                           {ev.category}
                         </Badge>
@@ -488,7 +547,9 @@ export function CalendarPage() {
                   >
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs font-bold text-primary">{ev.date}</span>
+                        <span className="font-mono text-xs font-bold text-primary">
+                          {formatDateDDMMYYYY(ev.date)}
+                        </span>
                         <Badge variant="outline" className="text-[10px]">
                           {ev.category}
                         </Badge>
@@ -516,7 +577,11 @@ export function CalendarPage() {
         <Dialog
           open={Boolean(dayModalEvents)}
           onOpenChange={(o) => !o && setDayModalEvents(null)}
-          title={dayModalEvents ? `Events on ${dayModalEvents.iso}` : "Day Events"}
+          title={
+            dayModalEvents
+              ? `Events on ${formatDateDDMMYYYY(dayModalEvents.iso)}`
+              : "Day Events"
+          }
           footer={
             <Button type="button" size="sm" onClick={() => setDayModalEvents(null)}>
               Close

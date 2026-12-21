@@ -11,6 +11,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
 import {
   WEEKLY_ATTENDANCE_TIME_SLOTS,
   buildMonthCalendarGrid,
@@ -182,7 +183,7 @@ export function AttendanceDateFilterBar({
                       : "border-border bg-card text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  {dt}
+                  {formatDateDDMMYYYY(dt)}
                 </button>
               ))}
             </div>
@@ -226,7 +227,7 @@ export function AttendanceDateFilterBar({
                           : "border-border bg-card text-muted-foreground hover:text-foreground"
                       }`}
                     >
-                      {dt}
+                      {formatDateDDMMYYYY(dt)}
                     </button>
                   );
                 })}
@@ -238,10 +239,10 @@ export function AttendanceDateFilterBar({
               <span className="text-[11px] text-muted-foreground">Selected dates:</span>
               {(value.multipleDates ?? []).map((dt) => (
                 <Badge key={dt} variant="secondary" className="gap-1 font-mono text-[10px]">
-                  {dt}
+                  {formatDateDDMMYYYY(dt)}
                   <button
                     type="button"
-                    aria-label={`Remove ${dt}`}
+                    aria-label={`Remove ${formatDateDDMMYYYY(dt)}`}
                     onClick={() => toggleMultiDate(dt)}
                     className="rounded-full hover:text-destructive"
                   >
@@ -735,7 +736,11 @@ export function HolidayMultiDateCalendarPicker({
               key={cell.dateIso}
               type="button"
               onClick={() => toggleDate(cell.dateIso)}
-              title={existingName ? `Configured holiday: ${existingName}` : cell.dateIso}
+              title={
+                existingName
+                  ? `Configured holiday: ${existingName}`
+                  : formatDateDDMMYYYY(cell.dateIso)
+              }
               className={`relative flex h-9 flex-col items-center justify-center rounded-md border text-[11px] transition ${
                 isSelected
                   ? "border-primary bg-primary font-semibold text-primary-foreground"
@@ -759,10 +764,10 @@ export function HolidayMultiDateCalendarPicker({
         <div className="flex flex-wrap items-center gap-1 pt-1">
           {selectedDates.map((dt) => (
             <Badge key={dt} variant="secondary" className="gap-1 font-mono text-[10px]">
-              {dt}
+              {formatDateDDMMYYYY(dt)}
               <button
                 type="button"
-                aria-label={`Remove holiday date ${dt}`}
+                aria-label={`Remove holiday date ${formatDateDDMMYYYY(dt)}`}
                 onClick={() => toggleDate(dt)}
                 className="rounded-full hover:text-destructive"
               >

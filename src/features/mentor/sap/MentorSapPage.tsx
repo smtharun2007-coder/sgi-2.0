@@ -22,6 +22,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useMockAuth } from "@/context/MockAuthContext";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
+import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import {
   decideLiveSapSubmission,
@@ -565,9 +566,9 @@ export function MentorSapPage() {
                               {sub.categoryNumber === 9
                                 ? `PaCC Type: ${sub.paccActivityType} · Organizer: ${sub.organizerDetails}`
                                 : `KEC Criterion: ${sub.ruleGroupLabel} — ${sub.ruleOptionLabel}`}
-                              {" · "}Dates: {sub.startDate}
+                              {" · "}Dates: {formatDateDDMMYYYY(sub.startDate)}
                               {sub.isMultiDay && sub.endDate !== sub.startDate
-                                ? ` to ${sub.endDate} (${sub.durationDays}d)`
+                                ? ` to ${formatDateDDMMYYYY(sub.endDate)} (${sub.durationDays}d)`
                                 : ""}
                             </div>
 

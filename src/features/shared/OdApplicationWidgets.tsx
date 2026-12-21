@@ -18,7 +18,7 @@ import {
   DocumentInlineDownloadTrigger,
   type ViewableDocument,
 } from "@/features/shared/DocumentViewer";
-import { formatDateTime12h } from "@/lib/dateTimeFormat";
+import { formatDateDDMMYYYY, formatDateTime12h } from "@/lib/dateTimeFormat";
 import type {
   AttendanceOdApplication,
   OdApplicationSnapshot,
@@ -72,13 +72,7 @@ function formatDateTimeShort(iso?: string): string {
 
 function formatDateOnly(iso?: string): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "2-digit",
-  });
+  return formatDateDDMMYYYY(iso, iso);
 }
 
 /**
@@ -405,8 +399,9 @@ export function OdDetailDialog({
           <div className="sm:col-span-2">
             <span className="text-[11px] text-muted-foreground">OD Dates &amp; Sessions</span>
             <p className="font-medium text-foreground">
-              {od.dateFrom}
-              {od.dateTo !== od.dateFrom ? ` to ${od.dateTo}` : ""} &middot; {od.hoursLabel}
+              {formatDateDDMMYYYY(od.dateFrom)}
+              {od.dateTo !== od.dateFrom ? ` to ${formatDateDDMMYYYY(od.dateTo)}` : ""} &middot;{" "}
+              {od.hoursLabel}
             </p>
             {hasPerDatePeriods && (
               <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -415,7 +410,7 @@ export function OdDetailDialog({
                     key={d}
                     className="rounded-md border border-border bg-muted/30 px-2 py-0.5 font-mono text-[10px]"
                   >
-                    {d}: {periods.join(", ")}
+                    {formatDateDDMMYYYY(d)}: {periods.join(", ")}
                   </span>
                 ))}
               </div>
@@ -472,7 +467,7 @@ export function OdDetailDialog({
                   key={ref.sessionId}
                   className="rounded-md border border-emerald-500/30 bg-card px-2 py-0.5 font-mono text-[10px]"
                 >
-                  {ref.date} {ref.periodCode} ({ref.previousStatus} → {ref.newStatus})
+                  {formatDateDDMMYYYY(ref.date)} {ref.periodCode} ({ref.previousStatus} → {ref.newStatus})
                 </span>
               ))}
             </div>

@@ -1,4 +1,5 @@
 import { getSupabaseClient } from "@/lib/supabase";
+import { formatDatesInTextDDMMYYYY } from "@/lib/dateTimeFormat";
 import { extractEdgeInvokeErrorMessage } from "@/lib/edgeError";
 import {
   buildLiveWorkingCalendarConfig,
@@ -1931,7 +1932,7 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
       track: String(s.track ?? "General Track"),
       title: String(s.title ?? ""),
       sessionDate: String(s.session_date ?? ""),
-      dateLabel: String(s.session_date ?? ""),
+      dateLabel: formatDatesInTextDDMMYYYY(String(s.session_date ?? "")),
       timeLabel: String(s.time_label ?? ""),
       venue: String(s.venue ?? "LEAP Training Hall"),
       status: (s.status as LiveLeapTrainingSessionItem["status"]) ?? "SCHEDULED",
@@ -1986,7 +1987,7 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
     title: String(a.title ?? ""),
     activityType: (a.activity_type as LiveLeapActivityItem["activityType"]) ?? "TRAINING",
     batchNo: String(a.batch_no ?? ""),
-    dateLabel: String(a.event_date_label ?? ""),
+    dateLabel: formatDatesInTextDDMMYYYY(String(a.event_date_label ?? "")),
     venue: String(a.venue ?? ""),
     description: String(a.description ?? ""),
     registeredStudents: regsByActCode.get(String(a.activity_code)) ?? [],
@@ -2014,7 +2015,7 @@ export async function fetchLiveRoleLeapBundle(session: MockUserSession): Promise
     title: String(t.title ?? ""),
     batchNo: String(t.batch_no ?? ""),
     testDate: String(t.test_date ?? ""),
-    dateLabel: String(t.test_date ?? ""),
+    dateLabel: formatDatesInTextDDMMYYYY(String(t.test_date ?? "")),
     duration: String(t.duration ?? "90 mins"),
     maxMarks: Number(t.max_marks ?? 100),
     status: (t.status as LiveLeapMockTestItem["status"]) ?? "UPCOMING",

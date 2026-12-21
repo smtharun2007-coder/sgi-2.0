@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
+import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
 import {
   DEFAULT_LEETCODE_EVENING_TIME,
   DEFAULT_LEETCODE_GUARDIAN_TIMEZONE,
@@ -166,7 +167,7 @@ export function LeetCodeStreakGuardianCard({
           </div>
           <p className="text-xs text-muted-foreground">
             Targeted daily activity checks run at 8:00 AM IST &amp; 7:00 PM IST. Once at least one
-            Accepted LeetCode submission is verified today ({dailyActivity.localDate}), all
+            Accepted LeetCode submission is verified today ({formatDateDDMMYYYY(dailyActivity.localDate)}), all
             remaining reminders for today are suppressed automatically.
           </p>
         </div>
@@ -208,7 +209,7 @@ export function LeetCodeStreakGuardianCard({
                       : "Awaiting Verification"}
             </div>
             <div className="mt-0.5 text-[11px] text-muted-foreground">
-              Date: {dailyActivity.localDate} ({dailyActivity.timezone})
+              Date: {formatDateDDMMYYYY(dailyActivity.localDate)} ({dailyActivity.timezone})
             </div>
           </div>
 

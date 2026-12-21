@@ -23,6 +23,7 @@ import {
   YAxis,
 } from "recharts";
 import { AppShell } from "@/components/layout/AppShell";
+import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -466,14 +467,14 @@ export function AttendancePage() {
       for (const d of multiDayDates) {
         const chosen = multiDayPeriods[d] ?? [];
         if (chosen.length === 0) {
-          setFormError(`Select at least one period or Full Day for ${d}.`);
+          setFormError(`Select at least one period or Full Day for ${formatDateDDMMYYYY(d)}.`);
           return;
         }
         selectedDatesMap[d] = chosen;
         chosen.forEach((p) => union.add(p));
       }
       effectivePeriods = Array.from(union);
-      hoursLabel = `Multi-Day (${dateFrom} → ${effectiveTo})`;
+      hoursLabel = `Multi-Day (${formatDateDDMMYYYY(dateFrom)} → ${formatDateDDMMYYYY(effectiveTo)})`;
     }
 
     try {
@@ -1237,8 +1238,8 @@ export function AttendancePage() {
                             </Badge>
                             <span className="font-semibold text-foreground">{req.category}</span>
                             <span className="text-[11px] text-muted-foreground">
-                              {req.dateFrom}
-                              {req.dateTo !== req.dateFrom ? ` → ${req.dateTo}` : ""} · {req.hoursLabel}
+                              {formatDateDDMMYYYY(req.dateFrom)}
+                              {req.dateTo !== req.dateFrom ? ` → ${formatDateDDMMYYYY(req.dateTo)}` : ""} · {req.hoursLabel}
                             </span>
                           </div>
                           {req.submittedAt && (
@@ -1335,7 +1336,7 @@ export function AttendancePage() {
                         <CardTitle className="flex items-center justify-between gap-2 text-base">
                           <span className="flex items-center gap-2">
                             <CalendarDays className="h-4 w-4 text-primary" />
-                            Schedule for {timetableSelectedDate || todayIso}
+                            Schedule for {formatDateDDMMYYYY(timetableSelectedDate || todayIso)}
                           </span>
                           {liveDailySchedule.isHoliday ? (
                             <Badge variant="warning" className="text-[10px]">
@@ -1447,7 +1448,7 @@ export function AttendancePage() {
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-mono font-bold text-primary">
-                            {alt.effectiveDate} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
+                            {formatDateDDMMYYYY(alt.effectiveDate)} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
                           </span>
                           <span className="text-[11px] text-muted-foreground">
                             Published by {alt.publishedByName}
@@ -1474,7 +1475,7 @@ export function AttendancePage() {
                       </div>
                       {liveCalendar.holidays.map((h) => (
                         <div key={h.id} className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
-                          <span className="font-mono font-semibold text-primary">{h.date}</span>
+                          <span className="font-mono font-semibold text-primary">{formatDateDDMMYYYY(h.date)}</span>
                           <span>{h.name}</span>
                           <Badge variant="outline" className="text-[10px]">{h.type}</Badge>
                         </div>
@@ -1486,7 +1487,7 @@ export function AttendancePage() {
                       </div>
                       {liveCalendar.specialWorkingDays.map((sw) => (
                         <div key={sw.id} className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
-                          <span className="font-mono font-semibold text-primary">{sw.date}</span>
+                          <span className="font-mono font-semibold text-primary">{formatDateDDMMYYYY(sw.date)}</span>
                           <span>{sw.reason}</span>
                           <Badge variant="secondary" className="text-[10px]">{sw.templateDayOfWeek} Order</Badge>
                         </div>
@@ -1746,7 +1747,7 @@ export function AttendancePage() {
                                   : "border-border bg-card text-foreground hover:border-primary/50"
                               }`}
                             >
-                              <div className="font-semibold">{dt}</div>
+                              <div className="font-semibold">{formatDateDDMMYYYY(dt)}</div>
                               <div className="text-[10px] opacity-80">
                                 AM: {am?.effectiveStatus ?? "—"} · PM: {pm?.effectiveStatus ?? "—"}
                               </div>
@@ -1811,7 +1812,7 @@ export function AttendancePage() {
                     {selectedDateAlterations.length > 0 && (
                       <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-primary">
                         <strong>
-                          {selectedDateAlterations.length} timetable change(s) on {selectedDate}:
+                          {selectedDateAlterations.length} timetable change(s) on {formatDateDDMMYYYY(selectedDate)}:
                         </strong>{" "}
                         {selectedDateAlterations
                           .map((a) => `${a.periodCode} (${a.type.replace(/_/g, " ")})`)
@@ -2356,8 +2357,8 @@ export function AttendancePage() {
                               )}
                             </div>
                             <div className="mt-0.5 text-[11px] text-muted-foreground">
-                              {req.dateFrom}
-                              {req.dateTo !== req.dateFrom ? ` → ${req.dateTo}` : ""} &middot;{" "}
+                              {formatDateDDMMYYYY(req.dateFrom)}
+                              {req.dateTo !== req.dateFrom ? ` → ${formatDateDDMMYYYY(req.dateTo)}` : ""} &middot;{" "}
                               {req.hoursLabel}
                             </div>
                           </div>
@@ -2434,7 +2435,7 @@ export function AttendancePage() {
                     Today&apos;s &amp; Upcoming Timetable Alterations ({batchAlterations.length})
                   </CardTitle>
                   <p className="text-xs text-muted-foreground">
-                    Only active changes for today ({attState.referenceDateIso}) or future dates appear here. Past date changes are visible on their exact date &amp; period in Date &amp; Period Inspector.
+                    Only active changes for today ({formatDateDDMMYYYY(attState.referenceDateIso)}) or future dates appear here. Past date changes are visible on their exact date &amp; period in Date &amp; Period Inspector.
                   </p>
                 </CardHeader>
                 <CardContent className="space-y-2.5">
@@ -2445,7 +2446,7 @@ export function AttendancePage() {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono font-bold text-primary">
-                          {alt.effectiveDate} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
+                          {formatDateDDMMYYYY(alt.effectiveDate)} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
                         </span>
                         <span className="text-[11px] text-muted-foreground">
                           Published by {alt.publishedByName}
