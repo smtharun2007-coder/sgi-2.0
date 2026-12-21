@@ -15,6 +15,7 @@ import {
   PlusCircle,
   RotateCcw,
   ShieldCheck,
+  Trash2,
   Users,
   XCircle,
 } from "lucide-react";
@@ -53,6 +54,7 @@ import {
   createLiveLeapWindowRpc,
   decideLiveLeapEnrollmentRpc,
   decideLiveLeapModificationRpc,
+  deleteLiveLeapWindowRpc,
   fetchLiveRoleLeapBundle,
   reopenLiveLeapWindowRpc,
   saveLiveLeapMockTestResultsRpc,
@@ -216,6 +218,8 @@ export function MentorLeapPage() {
   const [reopenReason, setReopenReason] = React.useState("");
   const [closeTarget, setCloseTarget] = React.useState<LeapRegistrationWindow | null>(null);
   const [closeReason, setCloseReason] = React.useState("");
+  const [deleteLiveWindowTarget, setDeleteLiveWindowTarget] =
+    React.useState<LeapRegistrationWindow | null>(null);
   const [auditWindow, setAuditWindow] = React.useState<LeapRegistrationWindow | null>(null);
 
   // Student Drill-Down modal (mentor_leap_student_modal.php)
@@ -1537,7 +1541,7 @@ export function MentorLeapPage() {
                             <LeapWindowStatusBadge windowItem={w} nowMs={nowMs} />
                           </div>
                           <LeapWindowTimingSummary windowItem={w} nowMs={nowMs} />
-                          <div className="flex gap-2">
+                          <div className="flex flex-wrap gap-2">
                             {st === "OPEN" ? (
                               <Button
                                 type="button"
@@ -1588,6 +1592,17 @@ export function MentorLeapPage() {
                                 Reopen (+3 Days)
                               </Button>
                             )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              disabled={liveBusy}
+                              onClick={() => setDeleteLiveWindowTarget(w)}
+                              className="h-7 gap-1 text-[11px]"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete
+                            </Button>
                           </div>
                         </CardContent>
                       </Card>
@@ -1864,6 +1879,19 @@ export function MentorLeapPage() {
                                   Reopen (+3d)
                                 </Button>
                               ))}
+                            {win && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                disabled={liveBusy}
+                                className="h-8 gap-1 text-xs"
+                                onClick={() => setDeleteLiveWindowTarget(win)}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                Delete
+                              </Button>
+                            )}
                           </div>
                         </div>
                       );
@@ -2915,6 +2943,70 @@ export function MentorLeapPage() {
               );
             })()}
           </Dialog>
+
+          {/* Live Delete Registration Window Dialog */}
+          <Dialog
+            open={Boolean(deleteLiveWindowTarget)}
+            onOpenChange={(o) => !o && !liveBusy && setDeleteLiveWindowTarget(null)}
+            title={
+              deleteLiveWindowTarget
+                ? `Delete Registration Window: ${deleteLiveWindowTarget.title}`
+                : "Delete Registration Window"
+            }
+            description="Only windows with zero student applications or activity registrations can be deleted permanently."
+            footer={
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={liveBusy}
+                  onClick={() => setDeleteLiveWindowTarget(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  disabled={liveBusy}
+                  onClick={async () => {
+                    if (!deleteLiveWindowTarget) return;
+                    setLiveBusy(true);
+                    try {
+                      await deleteLiveLeapWindowRpc(
+                        deleteLiveWindowTarget.id,
+                        "Deleted manually by Mentor"
+                      );
+                      setDeleteLiveWindowTarget(null);
+                      await reloadLiveLeap();
+                      showToast("LEAP registration window deleted.");
+                    } catch (err) {
+                      showToast(
+                        err instanceof Error ? err.message : "Delete failed.",
+                        "err"
+                      );
+                    } finally {
+                      setLiveBusy(false);
+                    }
+                  }}
+                >
+                  Confirm Delete
+                </Button>
+              </>
+            }
+          >
+            {deleteLiveWindowTarget && (
+              <div className="space-y-1 text-xs text-muted-foreground">
+                <div>
+                  Batch: <strong className="font-mono text-foreground">{deleteLiveWindowTarget.batchNo}</strong>
+                </div>
+                <div>
+                  Type: <strong className="font-mono text-foreground">{deleteLiveWindowTarget.targetType}</strong>
+                </div>
+              </div>
+            )}
+          </Dialog>
         </div>
       </AppShell>
     );
@@ -3311,6 +3403,31 @@ export function MentorLeapPage() {
                             >
                               <RotateCcw className="h-3 w-3" />
                               Reopen
+                            </Button>
+                          )}
+                          {canMutate && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              className="h-7 gap-1 text-[11px]"
+                              onClick={() => {
+                                try {
+                                  leapGovernanceService.deleteWindow({
+                                    windowId: win.id,
+                                    actorRole: "mentor",
+                                  });
+                                  showToast(`Deleted "${win.title}".`);
+                                } catch (err) {
+                                  showToast(
+                                    err instanceof Error ? err.message : "Delete failed.",
+                                    "err"
+                                  );
+                                }
+                              }}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete
                             </Button>
                           )}
                         </div>

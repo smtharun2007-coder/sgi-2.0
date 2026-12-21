@@ -6,6 +6,7 @@ import {
   Eye,
   History,
   RotateCcw,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
@@ -35,6 +36,7 @@ import {
   createLiveLeapWindowRpc,
   decideLiveLeapEnrollmentRpc,
   decideLiveLeapModificationRpc,
+  deleteLiveLeapWindowRpc,
   fetchLiveRoleLeapBundle,
   reopenLiveLeapWindowRpc,
   type LeapPaccTier,
@@ -140,6 +142,7 @@ export function AdminLeapPage() {
   } | null>(null);
   const [modRemarks, setModRemarks] = React.useState("");
   const [liveDrillStudentId, setLiveDrillStudentId] = React.useState<string | null>(null);
+  const [deleteWindowTarget, setDeleteWindowTarget] = React.useState<LeapRegistrationWindow | null>(null);
   const [notice, setNotice] = React.useState<{ text: string; tone: "ok" | "err" } | null>(null);
 
   const showToast = (text: string, tone: "ok" | "err" = "ok") => {
@@ -386,7 +389,7 @@ export function AdminLeapPage() {
                           <LeapWindowStatusBadge windowItem={w} nowMs={nowMs} />
                         </div>
                         <LeapWindowTimingSummary windowItem={w} nowMs={nowMs} />
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
                           {st === "OPEN" ? (
                             <Button
                               type="button"
@@ -437,6 +440,17 @@ export function AdminLeapPage() {
                               Reopen Window
                             </Button>
                           )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            disabled={liveBusy}
+                            onClick={() => setDeleteWindowTarget(w)}
+                            className="h-7 gap-1 text-[11px]"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </Button>
                         </div>
                       </CardContent>
                     </Card>
@@ -767,6 +781,69 @@ export function AdminLeapPage() {
               );
             })()}
           </Dialog>
+
+          <Dialog
+            open={Boolean(deleteWindowTarget)}
+            onOpenChange={(o) => !o && !liveBusy && setDeleteWindowTarget(null)}
+            title={
+              deleteWindowTarget
+                ? `Delete Registration Window: ${deleteWindowTarget.title}`
+                : "Delete Registration Window"
+            }
+            description="Only windows with zero student applications or activity registrations can be deleted permanently."
+            footer={
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={liveBusy}
+                  onClick={() => setDeleteWindowTarget(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  disabled={liveBusy}
+                  onClick={async () => {
+                    if (!deleteWindowTarget) return;
+                    setLiveBusy(true);
+                    try {
+                      await deleteLiveLeapWindowRpc(
+                        deleteWindowTarget.id,
+                        "Deleted manually by Admin"
+                      );
+                      setDeleteWindowTarget(null);
+                      await reloadLiveLeap();
+                      showToast("LEAP registration window deleted.");
+                    } catch (err) {
+                      showToast(
+                        err instanceof Error ? err.message : "Delete failed.",
+                        "err"
+                      );
+                    } finally {
+                      setLiveBusy(false);
+                    }
+                  }}
+                >
+                  Confirm Delete
+                </Button>
+              </>
+            }
+          >
+            {deleteWindowTarget && (
+              <div className="space-y-1 text-xs text-muted-foreground">
+                <div>
+                  Batch: <strong className="font-mono text-foreground">{deleteWindowTarget.batchNo}</strong>
+                </div>
+                <div>
+                  Type: <strong className="font-mono text-foreground">{deleteWindowTarget.targetType}</strong>
+                </div>
+              </div>
+            )}
+          </Dialog>
         </div>
       </AppShell>
     );
@@ -893,7 +970,7 @@ export function AdminLeapPage() {
                       </div>
                       <LeapWindowTimingSummary windowItem={win} nowMs={nowMs} />
                     </div>
-                    <div className="flex gap-1.5">
+                    <div className="flex flex-wrap gap-1.5">
                       <Button
                         type="button"
                         size="sm"
@@ -917,6 +994,31 @@ export function AdminLeapPage() {
                         >
                           <RotateCcw className="h-3 w-3" />
                           Reopen
+                        </Button>
+                      )}
+                      {canMutate && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="destructive"
+                          className="h-7 gap-1 text-[11px]"
+                          onClick={() => {
+                            try {
+                              leapGovernanceService.deleteWindow({
+                                windowId: win.id,
+                                actorRole: "admin",
+                              });
+                              showToast(`Deleted "${win.title}".`);
+                            } catch (err) {
+                              showToast(
+                                err instanceof Error ? err.message : "Delete failed.",
+                                "err"
+                              );
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
                         </Button>
                       )}
                     </div>

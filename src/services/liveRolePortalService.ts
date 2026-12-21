@@ -2234,6 +2234,18 @@ export async function reopenLiveLeapWindowRpc(
   if (error) throw new Error(error.message);
 }
 
+export async function deleteLiveLeapWindowRpc(
+  windowId: string,
+  reason = "Deleted manually"
+): Promise<void> {
+  const client = requireLiveClient();
+  const { error } = await client.rpc("delete_leap_registration_window", {
+    p_window_id: windowId,
+    p_reason: reason,
+  });
+  if (error) throw new Error(error.message);
+}
+
 export async function decideLiveLeapModificationRpc(
   requestId: string,
   decision: "APPROVED" | "REJECTED",

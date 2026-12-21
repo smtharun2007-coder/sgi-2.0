@@ -654,6 +654,37 @@ export const leapGovernanceService = {
     return updated;
   },
 
+  deleteWindow(params: {
+    windowId: string;
+    actorRole: "mentor" | "admin";
+  }): LeapRegistrationWindow {
+    if (params.actorRole !== "mentor" && params.actorRole !== "admin") {
+      throw new Error("Only Mentor or Admin can delete a registration window.");
+    }
+    const snap = loadLeapSnapshot();
+    const existing = snap.windows.find((w) => w.id === params.windowId);
+    if (!existing) throw new Error("Registration window not found.");
+
+    const appCount = snap.applications.filter((a) => a.windowId === existing.id).length;
+    const linkedActivity = existing.activityId
+      ? snap.activities.find((a) => a.id === existing.activityId)
+      : snap.activities.find((a) => a.windowId === existing.id);
+    const regCount = linkedActivity?.registeredRolls.length ?? 0;
+
+    if (appCount > 0 || regCount > 0) {
+      throw new Error(
+        `Cannot delete registration window: ${appCount} student application(s) and ${regCount} activity registration(s) already exist. Close the window instead.`
+      );
+    }
+
+    persistSnapshot({
+      ...snap,
+      windows: snap.windows.filter((w) => w.id !== existing.id),
+      activities: snap.activities.filter((a) => a.windowId !== existing.id),
+    });
+    return existing;
+  },
+
   registerForActivity(params: {
     activityId: string;
     studentRoll: string;

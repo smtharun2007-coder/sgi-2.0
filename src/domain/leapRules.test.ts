@@ -861,4 +861,61 @@ describe("Migration 0024 — Active Batch Semester, LEAP Notifications, PACC All
       vi.resetModules();
     }
   });
+
+  it("supports deleting unused LEAP registration windows for Admin & Mentor while blocking windows with student submissions", async () => {
+    resetLeapStoreForTests(Date.UTC(2026, 11, 10, 10, 0, 0));
+
+    // Unused activity window -> deletes cleanly (and removes linked empty activity)
+    const created = leapGovernanceService.publishRegistrationWindow({
+      title: "Temp Unused LEAP Window",
+      targetType: "ENROLLMENT",
+      batchNo: "22CSE",
+      openingAt: "2026-12-10T10:00:00.000Z",
+      closingAt: "2026-12-15T10:00:00.000Z",
+      actorId: "ADMIN-1",
+      actorRole: "admin",
+    });
+    const deleted = leapGovernanceService.deleteWindow({
+      windowId: created.id,
+      actorRole: "admin",
+    });
+    expect(deleted.id).toBe(created.id);
+    expect(
+      leapGovernanceService.getSnapshot().windows.some((w) => w.id === created.id)
+    ).toBe(false);
+
+    // Enrollment window with existing student applications -> blocks deletion
+    const enrollWin = leapGovernanceService
+      .getSnapshot()
+      .windows.find((w) => w.targetType === "ENROLLMENT")!;
+    expect(() =>
+      leapGovernanceService.deleteWindow({
+        windowId: enrollWin.id,
+        actorRole: "mentor",
+      })
+    ).toThrow(/Cannot delete registration window/i);
+
+    // Verify migration 0041, RPC wrapper, and Admin/Mentor UI wiring
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = process.cwd();
+    const migSql = fs.readFileSync(
+      path.join(root, "supabase/migrations/202612060041_delete_leap_registration_window_rpc.sql"),
+      "utf8"
+    );
+    expect(migSql).toContain("CREATE OR REPLACE FUNCTION public.delete_leap_registration_window(");
+    expect(migSql).toContain("public.assert_leap_window_authority(v_win.batch_no)");
+    expect(migSql).toContain("GRANT EXECUTE ON FUNCTION public.delete_leap_registration_window(uuid, text) TO authenticated, service_role;");
+
+    const adminUi = fs.readFileSync(
+      path.join(root, "src/features/admin/governance/AdminGovernancePages.tsx"),
+      "utf8"
+    );
+    const mentorUi = fs.readFileSync(
+      path.join(root, "src/features/mentor/leap/MentorLeapPage.tsx"),
+      "utf8"
+    );
+    expect(adminUi).toContain("deleteLiveLeapWindowRpc");
+    expect(mentorUi).toContain("deleteLiveLeapWindowRpc");
+  });
 });
