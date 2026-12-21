@@ -3179,6 +3179,37 @@ describe("Supabase Edge Functions Deployment-Readiness Security & Telemetry", ()
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
         }
+        if (u.endsWith("/community/v1/test_results/hacker_certificate?username=aarav_hr")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "cert123456",
+                  type: "test_results",
+                  attributes: {
+                    status: "test_passed",
+                    certificates: ["Python (Basic)"],
+                    certificate: { label: "Python", level: "Basic" },
+                    completed_at: "2026-12-10T12:00:00.000Z",
+                    certificate_image: "https://hrcdn.net/certs/cert123456.png",
+                  },
+                },
+                {
+                  id: "ab685ab6ce8f",
+                  type: "test_results",
+                  attributes: {
+                    status: "test_failed",
+                    certificates: ["Java (Basic)"],
+                    certificate: { label: "Java", level: "Basic" },
+                    completed_at: "2026-12-16T18:29:44.010Z",
+                    certificate_image: null,
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
         return new Response("Not found", { status: 404 });
       }) as unknown as typeof fetch;
 
@@ -3200,13 +3231,27 @@ describe("Supabase Edge Functions Deployment-Readiness Security & Telemetry", ()
         problemSolvingStars: 5,
         skillBadges: ["Problem Solving", "Python"],
         challengeHighlights: [],
+        totalCertifications: 1,
+        certifications: [
+          {
+            id: "cert123456",
+            title: "Python (Basic)",
+            level: "Basic",
+            completedAt: "2026-12-10T12:00:00.000Z",
+            verifyUrl: "https://www.hackerrank.com/certificates/cert123456",
+            imageUrl: "https://hrcdn.net/certs/cert123456.png",
+          },
+        ],
       });
-      expect(requestedUrls).toHaveLength(2);
+      expect(requestedUrls).toHaveLength(3);
       expect(requestedUrls[0].url).toBe(
         "https://www.hackerrank.com/rest/contests/master/hackers/aarav_hr/profile"
       );
       expect(requestedUrls[1].url).toBe(
         "https://www.hackerrank.com/rest/hackers/aarav_hr/badges"
+      );
+      expect(requestedUrls[2].url).toBe(
+        "https://www.hackerrank.com/community/v1/test_results/hacker_certificate?username=aarav_hr"
       );
       expect(requestedUrls.every((r) => r.userAgent === "SGI-2.0-CodingSync/1.0")).toBe(true);
 
@@ -3217,9 +3262,37 @@ describe("Supabase Edge Functions Deployment-Readiness Security & Telemetry", ()
         { nowMs: t0 + 30_000 }
       );
       expect(cachedRes).toEqual(okRes);
-      expect(requestedUrls).toHaveLength(2);
+      expect(requestedUrls).toHaveLength(3);
 
       // After TTL expiry, re-fetches
+      clearHackerRankPublicCache();
+
+      // Certificates endpoint HTTP 404 still keeps profile + badges Synced with fallback nulls
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith("/profile")) {
+          return new Response(JSON.stringify({ model: { username: "aarav_fallback" } }), { status: 200 });
+        }
+        if (u.endsWith("/badges")) {
+          return new Response(
+            JSON.stringify({ status: true, models: [{ badge_name: "SQL", stars: 3 }] }),
+            { status: 200 }
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const cert404Res = await fetchHackerRankPublic(
+        "aarav_fallback",
+        "https://www.hackerrank.com/profile/aarav_fallback",
+        { nowMs: t0 + HACKERRANK_PUBLIC_CACHE_TTL_MS + 500 }
+      );
+      expect(cert404Res.status).toBe("Synced");
+      expect(cert404Res.hackerrank).toMatchObject({
+        totalBadges: 1,
+        totalCertifications: null,
+        certifications: [],
+      });
       clearHackerRankPublicCache();
 
       // 2. HTTP 404 on badges endpoint fails closed -> Data Unavailable (no fabricated stats)

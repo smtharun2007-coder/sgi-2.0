@@ -21,7 +21,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getManualRefreshRemainingSeconds } from "@/domain/codingProfileRules";
-import { formatDateTime12h } from "@/lib/dateTimeFormat";
+import { formatDateDDMMYYYY, formatDateTime12h } from "@/lib/dateTimeFormat";
 import type {
   CodingClaimStatus,
   CodingPlatform,
@@ -443,9 +443,16 @@ function HackerRankBody({
   onSubmitManualClaim?: (platform: CodingPlatform) => void;
 }) {
   const hr = record.hackerrank;
+  const certs = hr?.certifications ?? [];
+  const certCount =
+    hr?.totalCertifications !== null && hr?.totalCertifications !== undefined
+      ? hr.totalCertifications
+      : hr?.certifications
+        ? certs.length
+        : null;
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <MetricBox label="Total Badges" value={hr?.totalBadges} />
         <MetricBox
           label="Problem Solving"
@@ -456,6 +463,7 @@ function HackerRankBody({
           }
           tone="amber"
         />
+        <MetricBox label="My Certifications" value={certCount} tone="emerald" />
         <MetricBox
           label="Skill Badges"
           value={hr && hr.skillBadges.length > 0 ? hr.skillBadges.join(", ") : null}
@@ -472,6 +480,66 @@ function HackerRankBody({
           ))}
         </div>
       )}
+
+      {/* Earned HackerRank Skill Certifications ("My Certifications") */}
+      <div className="space-y-2 border-t border-border/70 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-foreground">
+            My Certifications (HackerRank Skill Certificates)
+          </span>
+          {certCount !== null && (
+            <Badge variant="outline" className="font-mono text-[10px]">
+              {certCount} earned
+            </Badge>
+          )}
+        </div>
+        {certs.length > 0 ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {certs.map((cert, idx) => (
+              <div
+                key={cert.id ?? `${cert.title}-${idx}`}
+                className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Award className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span className="truncate font-semibold text-foreground">{cert.title}</span>
+                    {cert.level && (
+                      <Badge variant="success" className="text-[10px]">
+                        {cert.level}
+                      </Badge>
+                    )}
+                  </div>
+                  {cert.completedAt && (
+                    <div className="text-[11px] text-muted-foreground">
+                      Earned: {formatDateDDMMYYYY(cert.completedAt)}
+                    </div>
+                  )}
+                </div>
+                {cert.verifyUrl && (
+                  <a
+                    href={cert.verifyUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+                  >
+                    Verify
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : certCount === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No earned HackerRank skill certifications found yet on this public profile.
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Certification details unavailable — click Refresh HackerRank or submit manual proof below.
+          </p>
+        )}
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 text-xs text-muted-foreground">
         <span>

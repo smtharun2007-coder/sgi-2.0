@@ -302,6 +302,80 @@ function parseHackerRankBadgesPayload(json: unknown): {
   return { badges, problemSolvingStars };
 }
 
+interface ParsedHackerRankCertificate {
+  id?: string;
+  title: string;
+  level?: string;
+  completedAt?: string;
+  verifyUrl?: string;
+  imageUrl?: string;
+}
+
+function parseHackerRankCertificatesPayload(json: unknown): {
+  certifications: ParsedHackerRankCertificate[];
+} | null {
+  if (!isPlainRecord(json) || !Array.isArray(json.data)) return null;
+
+  const certifications: ParsedHackerRankCertificate[] = [];
+
+  for (const rawItem of json.data) {
+    if (!isPlainRecord(rawItem)) continue;
+    const attrs = rawItem.attributes;
+    if (!isPlainRecord(attrs)) continue;
+
+    const status = typeof attrs.status === "string" ? attrs.status.trim().toLowerCase() : "";
+    const hasCertImage =
+      typeof attrs.certificate_image === "string" && attrs.certificate_image.trim().length > 0;
+    const isFailed = status === "test_failed" || status === "failed";
+    const isPassed =
+      status === "test_passed" ||
+      status === "passed" ||
+      status === "verified" ||
+      (!isFailed && hasCertImage);
+
+    if (!isPassed) continue;
+
+    const certMeta = isPlainRecord(attrs.certificate) ? attrs.certificate : null;
+    const certList = Array.isArray(attrs.certificates) ? attrs.certificates : [];
+    const firstCertName =
+      certList.length > 0 && typeof certList[0] === "string" ? certList[0].trim() : "";
+    const metaLabel =
+      certMeta && typeof certMeta.label === "string" ? certMeta.label.trim() : "";
+    const metaLevel =
+      certMeta && typeof certMeta.level === "string" ? certMeta.level.trim() : "";
+
+    const title =
+      firstCertName ||
+      (metaLabel ? (metaLevel ? `${metaLabel} (${metaLevel})` : metaLabel) : "");
+    if (!title) continue;
+
+    const id = typeof rawItem.id === "string" && rawItem.id.trim() ? rawItem.id.trim() : undefined;
+    const completedAt =
+      typeof attrs.completed_at === "string" && attrs.completed_at.trim()
+        ? attrs.completed_at.trim()
+        : undefined;
+    const verifyUrl = id
+      ? `https://www.hackerrank.com/certificates/${encodeURIComponent(id)}`
+      : undefined;
+    const imageUrl =
+      typeof attrs.certificate_image === "string" &&
+      /^https?:\/\//i.test(attrs.certificate_image.trim())
+        ? attrs.certificate_image.trim()
+        : undefined;
+
+    certifications.push({
+      ...(id ? { id } : {}),
+      title,
+      ...(metaLevel ? { level: metaLevel } : {}),
+      ...(completedAt ? { completedAt } : {}),
+      ...(verifyUrl ? { verifyUrl } : {}),
+      ...(imageUrl ? { imageUrl } : {}),
+    });
+  }
+
+  return { certifications };
+}
+
 function storeHackerRankCache(key: string, result: PlatformFetchResult, nowMs: number): void {
   if (hackerRankPublicCache.size >= HACKERRANK_MAX_CACHE_ENTRIES) {
     const oldestKey = hackerRankPublicCache.keys().next().value;
@@ -422,6 +496,26 @@ export async function fetchHackerRankPublic(
       };
     }
 
+    // 3. Best-effort retrieval of earned public HackerRank skill certifications ("My Certifications")
+    let certifications: ParsedHackerRankCertificate[] = [];
+    let totalCertifications: number | null = null;
+    try {
+      const certsRes = await fetchWithTimeout(
+        `https://www.hackerrank.com/community/v1/test_results/hacker_certificate?username=${encodeURIComponent(validHandle)}`,
+        { headers }
+      );
+      if (certsRes.ok) {
+        const certsJson = await certsRes.json().catch(() => null);
+        const parsedCerts = parseHackerRankCertificatesPayload(certsJson);
+        if (parsedCerts) {
+          certifications = parsedCerts.certifications;
+          totalCertifications = certifications.length;
+        }
+      }
+    } catch {
+      // Optional certificates endpoint unavailable; keep verified badges & profile intact
+    }
+
     const result: PlatformFetchResult = {
       platform: "HackerRank",
       status: "Synced",
@@ -433,6 +527,8 @@ export async function fetchHackerRankPublic(
         problemSolvingStars: parsedBadges.problemSolvingStars,
         skillBadges: parsedBadges.badges.map((b) => b.name),
         challengeHighlights: [],
+        totalCertifications,
+        certifications,
       },
     };
     if (useCache) storeHackerRankCache(cacheKey, result, nowMs);

@@ -749,6 +749,10 @@ export function MentorCodingProfilesPage() {
                                   hr.hackerrank?.totalBadges !== undefined && (
                                     <div className="font-mono text-[11px]">
                                       {hr.hackerrank.totalBadges} badges
+                                      {hr.hackerrank.totalCertifications !== null &&
+                                      hr.hackerrank.totalCertifications !== undefined
+                                        ? ` · ${hr.hackerrank.totalCertifications} certs`
+                                        : ""}
                                     </div>
                                   )}
                               </div>

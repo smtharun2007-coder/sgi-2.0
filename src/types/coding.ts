@@ -71,6 +71,15 @@ export interface HackerRankBadgeItem {
   stars?: number;
 }
 
+export interface HackerRankCertificateItem {
+  id?: string;
+  title: string;
+  level?: string;
+  completedAt?: string;
+  verifyUrl?: string;
+  imageUrl?: string;
+}
+
 export interface HackerRankProfileSnapshot {
   username: string;
   profileUrl: string;
@@ -79,6 +88,8 @@ export interface HackerRankProfileSnapshot {
   problemSolvingStars: number | null;
   skillBadges: string[];
   challengeHighlights: string[];
+  totalCertifications?: number | null;
+  certifications?: HackerRankCertificateItem[];
   availabilityNote?: string;
 }
 

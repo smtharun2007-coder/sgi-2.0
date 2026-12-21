@@ -370,6 +370,15 @@ function mapEdgeResponseToProviderResult(
                   challengeHighlights: Array.isArray(snap.challengeHighlights)
                     ? (snap.challengeHighlights as string[])
                     : [],
+                  totalCertifications:
+                    typeof snap.totalCertifications === "number"
+                      ? snap.totalCertifications
+                      : Array.isArray(snap.certifications)
+                        ? snap.certifications.length
+                        : null,
+                  certifications: Array.isArray(snap.certifications)
+                    ? (snap.certifications as HackerRankProfileSnapshot["certifications"])
+                    : [],
                 },
               }
             : {}),
@@ -525,6 +534,8 @@ export async function defaultFetchHackerRankProfile(
       problemSolvingStars: null,
       skillBadges: [],
       challengeHighlights: [],
+      totalCertifications: null,
+      certifications: [],
       availabilityNote:
         "HackerRank statistics unavailable directly from browser; submit achievement proof for Mentor verification.",
     },

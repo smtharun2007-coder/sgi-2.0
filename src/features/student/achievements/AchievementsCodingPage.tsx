@@ -419,11 +419,16 @@ export function AchievementsCodingPage() {
       : "Data unavailable";
   const hrSubtext = !hrRec.profileUrl
     ? "Connect HackerRank URL below"
-    : hrRec.hackerrank && hrRec.hackerrank.badges.length > 0
-      ? hrRec.hackerrank.badges
-          .slice(0, 3)
-          .map((b) => (b.level ? `${b.name} (${b.level})` : b.name))
-          .join(" · ")
+    : hrRec.hackerrank && (hrRec.hackerrank.badges.length > 0 || (hrRec.hackerrank.certifications?.length ?? 0) > 0)
+      ? [
+          ...(hrRec.hackerrank.totalCertifications !== null &&
+          hrRec.hackerrank.totalCertifications !== undefined
+            ? [`${hrRec.hackerrank.totalCertifications} cert(s)`]
+            : []),
+          ...hrRec.hackerrank.badges
+            .slice(0, 3)
+            .map((b) => (b.level ? `${b.name} (${b.level})` : b.name)),
+        ].join(" · ")
       : "Badges/stars unavailable; manual proof supported";
 
   const ghValue = !ghRec.profileUrl
@@ -707,8 +712,13 @@ export function AchievementsCodingPage() {
               }
               subtext={
                 liveHr?.profileUrl
-                  ? liveHr.hackerrank?.badges?.map((b) => b.name).slice(0, 3).join(" · ") ||
-                    "Use manual claim below if restricted"
+                  ? [
+                      ...(liveHr.hackerrank?.totalCertifications !== null &&
+                      liveHr.hackerrank?.totalCertifications !== undefined
+                        ? [`${liveHr.hackerrank.totalCertifications} cert(s)`]
+                        : []),
+                      ...((liveHr.hackerrank?.badges ?? []).map((b) => b.name).slice(0, 3)),
+                    ].join(" · ") || "Use manual claim below if restricted"
                   : "Connect HackerRank URL below"
               }
               badgeText={liveHr?.syncStatus ?? "Not Connected"}
