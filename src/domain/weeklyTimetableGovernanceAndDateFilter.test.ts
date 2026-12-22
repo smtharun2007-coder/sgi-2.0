@@ -508,6 +508,92 @@ describe("Attendance date filter bounds, Holiday->Working conversion, Day-Order 
     );
     expect(mentorSrc).toContain("HolidayMultiDateCalendarPicker");
     expect(mentorSrc).toContain("College Function Scope");
+    expect(mentorSrc).toContain("AlterationMultiPeriodSelector");
+    expect(mentorSrc).toContain("AlterationSubjectDropdown");
     expect(adminSrc).toContain("HolidayMultiDateCalendarPicker");
+  });
+
+  it("supports multi-hour subject replacement alterations on multiple hours of the same date", () => {
+    const monday = "2026-12-14";
+    const multiHourDay = resolveDailyTimetable({
+      date: monday,
+      batchCode: "B25CS",
+      academicYear: "2026-2027",
+      semesterNumber: 5,
+      timeSlots: DEFAULT_ATTENDANCE_TIME_SLOTS,
+      weeklyTemplate: [
+        {
+          id: "w-1",
+          batchCode: "B25CS",
+          academicYear: "2026-2027",
+          semesterNumber: 5,
+          dayOfWeek: "Mon",
+          periodCode: "H1",
+          subjectCode: "CS22501",
+          subjectName: "Operating Systems",
+          facultyId: "M1",
+          facultyName: "Faculty 1",
+          room: "101",
+        },
+        {
+          id: "w-2",
+          batchCode: "B25CS",
+          academicYear: "2026-2027",
+          semesterNumber: 5,
+          dayOfWeek: "Mon",
+          periodCode: "H2",
+          subjectCode: "CS22502",
+          subjectName: "Computer Networks",
+          facultyId: "M2",
+          facultyName: "Faculty 2",
+          room: "102",
+        },
+      ],
+      alterations: [
+        {
+          id: "alt-h1",
+          effectiveDate: monday,
+          academicYear: "2026-2027",
+          semesterNumber: 5,
+          batchCodes: ["B25CS"],
+          type: "SUBJECT_REPLACEMENT",
+          periodCode: "H1",
+          revisedSubjectCode: "CS22599",
+          revisedSubjectName: "AI Lab Workshop",
+          revisedFacultyName: "Dr. Meenakshi",
+          isNonTeachingEvent: false,
+          reason: "Combined 2-hour AI workshop",
+          publishedBy: "MTR01",
+          publishedByName: "Mentor",
+          publishedAt: "2026-12-14T08:00:00Z",
+        },
+        {
+          id: "alt-h2",
+          effectiveDate: monday,
+          academicYear: "2026-2027",
+          semesterNumber: 5,
+          batchCodes: ["B25CS"],
+          type: "SUBJECT_REPLACEMENT",
+          periodCode: "H2",
+          revisedSubjectCode: "CS22599",
+          revisedSubjectName: "AI Lab Workshop",
+          revisedFacultyName: "Dr. Meenakshi",
+          isNonTeachingEvent: false,
+          reason: "Combined 2-hour AI workshop",
+          publishedBy: "MTR01",
+          publishedByName: "Mentor",
+          publishedAt: "2026-12-14T08:00:00Z",
+        },
+      ],
+      calendar: {
+        sundayHoliday: true,
+        saturdayMode: "HOLIDAY",
+        holidays: [],
+        specialWorkingDays: [],
+      },
+    });
+    expect(multiHourDay.periods.find((p) => p.periodCode === "H1")?.subjectCode).toBe("CS22599");
+    expect(multiHourDay.periods.find((p) => p.periodCode === "H2")?.subjectCode).toBe("CS22599");
+    expect(multiHourDay.periods.find((p) => p.periodCode === "H1")?.substitutedFacultyName).toBe("Dr. Meenakshi");
   });
 });

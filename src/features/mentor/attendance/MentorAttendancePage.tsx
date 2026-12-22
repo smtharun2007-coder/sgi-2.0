@@ -114,6 +114,250 @@ import type {
   ResolvedDailyPeriod,
 } from "@/types/attendance";
 
+function sortPeriodCodes(codes: Iterable<string>): string[] {
+  return Array.from(new Set(codes)).sort((a, b) => {
+    const na = Number.parseInt(a.replace(/\D/g, ""), 10) || 999;
+    const nb = Number.parseInt(b.replace(/\D/g, ""), 10) || 999;
+    return na - nb;
+  });
+}
+
+function AlterationMultiPeriodSelector({
+  slots,
+  selectedPeriods,
+  onChange,
+  singleSelect = false,
+}: {
+  slots: ReadonlyArray<{ periodCode: string; startTime: string; endTime: string }>;
+  selectedPeriods: string[];
+  onChange: (next: string[]) => void;
+  singleSelect?: boolean;
+}) {
+  const availableSet = new Set(slots.map((s) => s.periodCode));
+  const pickPreset = (codes: string[]) =>
+    onChange(sortPeriodCodes(codes.filter((c) => availableSet.has(c))));
+
+  return (
+    <div className="space-y-2 rounded-lg border border-border/80 bg-muted/20 p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Label className="text-xs">
+          {singleSelect
+            ? "Period Slot *"
+            : `Period Slots / Hours * (${selectedPeriods.length} selected)`}
+        </Label>
+        {!singleSelect && (
+          <div className="flex flex-wrap gap-1">
+            <button
+              type="button"
+              onClick={() => pickPreset(["H1", "H2", "H3", "H4"])}
+              className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium hover:border-primary/60"
+            >
+              Morning (H1–H4)
+            </button>
+            <button
+              type="button"
+              onClick={() => pickPreset(["H5", "H6", "H7"])}
+              className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium hover:border-primary/60"
+            >
+              Afternoon (H5–H7)
+            </button>
+            <button
+              type="button"
+              onClick={() => pickPreset(["H1", "H2", "H3", "H4", "H5", "H6", "H7"])}
+              className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium hover:border-primary/60"
+            >
+              All H1–H7
+            </button>
+            <button
+              type="button"
+              onClick={() => onChange([])}
+              className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-destructive"
+            >
+              Clear
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+        {slots.map((t) => {
+          const isSelected = selectedPeriods.includes(t.periodCode);
+          return (
+            <button
+              key={t.periodCode}
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => {
+                if (singleSelect) {
+                  onChange([t.periodCode]);
+                  return;
+                }
+                const next = isSelected
+                  ? selectedPeriods.filter((p) => p !== t.periodCode)
+                  : sortPeriodCodes([...selectedPeriods, t.periodCode]);
+                onChange(next);
+              }}
+              className={`flex flex-col items-start rounded-md border px-2 py-1.5 text-left transition ${
+                isSelected
+                  ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                  : "border-border bg-card text-foreground hover:border-primary/50"
+              }`}
+            >
+              <span className="font-mono text-[11px] font-semibold">{t.periodCode}</span>
+              <span
+                className={`text-[9px] leading-tight ${
+                  isSelected ? "text-primary-foreground/85" : "text-muted-foreground"
+                }`}
+              >
+                {formatTimeRange12Hour(t.startTime, t.endTime)}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {!singleSelect && selectedPeriods.length === 0 && (
+        <p className="text-[11px] font-medium text-destructive">
+          Select at least one period hour to apply this alteration.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function AlterationSubjectDropdown({
+  subjects,
+  subCode,
+  subName,
+  onSelectSubject,
+  onSubCodeChange,
+  onSubNameChange,
+  onCreateAttendanceOnlySubject,
+}: {
+  subjects: ReadonlyArray<{
+    code: string;
+    name: string;
+    facultyName?: string;
+    attendanceOnly?: boolean;
+  }>;
+  subCode: string;
+  subName: string;
+  onSelectSubject: (next: { code: string; name: string; facultyName?: string }) => void;
+  onSubCodeChange: (code: string) => void;
+  onSubNameChange: (name: string) => void;
+  onCreateAttendanceOnlySubject?: () => void;
+}) {
+  const normalizedCode = subCode.trim().toUpperCase();
+  const matchedSubject = subjects.find(
+    (s) => s.code.trim().toUpperCase() === normalizedCode
+  );
+  const [customMode, setCustomMode] = React.useState(false);
+  const showCustomInputs = customMode || subjects.length === 0 || (normalizedCode !== "" && !matchedSubject);
+  const selectValue = customMode
+    ? "__custom"
+    : matchedSubject
+      ? matchedSubject.code
+      : normalizedCode
+        ? "__custom"
+        : "";
+
+  return (
+    <div className="space-y-2.5 rounded-lg border border-border/80 bg-muted/20 p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Label className="text-xs">Select Subject *</Label>
+        {onCreateAttendanceOnlySubject && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-6 px-2 text-[10px]"
+            onClick={onCreateAttendanceOnlySubject}
+          >
+            + Create Attendance-Only Subject
+          </Button>
+        )}
+      </div>
+
+      <select
+        aria-label="Select Alteration Subject"
+        value={selectValue}
+        onChange={(e) => {
+          const val = e.target.value;
+          if (val === "__custom") {
+            setCustomMode(true);
+            onSubCodeChange("");
+            onSubNameChange("");
+            return;
+          }
+          setCustomMode(false);
+          if (!val) {
+            onSubCodeChange("");
+            onSubNameChange("");
+            return;
+          }
+          const picked = subjects.find(
+            (s) => s.code.trim().toUpperCase() === val.trim().toUpperCase()
+          );
+          if (picked) {
+            onSelectSubject({
+              code: picked.code,
+              name: picked.name,
+              facultyName: picked.facultyName,
+            });
+          }
+        }}
+        className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+      >
+        <option value="">
+          {subjects.length > 0
+            ? "Choose subject from semester catalog..."
+            : "No semester subjects found — enter custom below"}
+        </option>
+        {subjects.map((s) => (
+          <option key={s.code} value={s.code}>
+            {s.code} · {s.name}
+            {s.attendanceOnly ? " [Attendance-Only]" : ""}
+          </option>
+        ))}
+        <option value="__custom">Other / Enter Custom Subject...</option>
+      </select>
+
+      {showCustomInputs ? (
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <Label className="text-[11px] text-muted-foreground">Subject Code *</Label>
+            <Input
+              value={subCode}
+              onChange={(e) => onSubCodeChange(e.target.value)}
+              placeholder="e.g. CS3509"
+              className="mt-1 h-8 font-mono text-xs"
+            />
+          </div>
+          <div>
+            <Label className="text-[11px] text-muted-foreground">Subject Name *</Label>
+            <Input
+              value={subName}
+              onChange={(e) => onSubNameChange(e.target.value)}
+              placeholder="e.g. Remedial / Extra Session"
+              className="mt-1 h-8 text-xs"
+            />
+          </div>
+        </div>
+      ) : matchedSubject ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-2.5 py-1.5 text-[11px]">
+          <span>
+            Selected:{" "}
+            <strong className="font-mono text-primary">{matchedSubject.code}</strong> ·{" "}
+            <span className="font-medium text-foreground">{matchedSubject.name}</span>
+          </span>
+          {matchedSubject.facultyName && (
+            <span className="text-muted-foreground">Default: {matchedSubject.facultyName}</span>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function MentorAttendancePage() {
   const { session } = useMockAuth();
   const isLiveSupabase = session?.authMode === "supabase" || !isPreviewAuthEnabled();
@@ -192,11 +436,14 @@ export function MentorAttendancePage() {
 
   const [liveAltType, setLiveAltType] = React.useState<DailyAlterationType>("FACULTY_SUBSTITUTION");
   const [liveAltDate, setLiveAltDate] = React.useState(() => new Date().toISOString().slice(0, 10));
-  const [liveAltPeriod, setLiveAltPeriod] = React.useState("H1");
+  const [liveAltPeriods, setLiveAltPeriods] = React.useState<string[]>(["H1"]);
+  const [liveAltCollegeFullDay, setLiveAltCollegeFullDay] = React.useState(false);
   const [liveAltExchangePeriod, setLiveAltExchangePeriod] = React.useState("H5");
   const [liveAltSubCode, setLiveAltSubCode] = React.useState("");
   const [liveAltSubName, setLiveAltSubName] = React.useState("");
   const [liveAltFaculty, setLiveAltFaculty] = React.useState("");
+  const [liveAltStartTime, setLiveAltStartTime] = React.useState("");
+  const [liveAltEndTime, setLiveAltEndTime] = React.useState("");
   const [liveAltEventTitle, setLiveAltEventTitle] = React.useState("");
   const [liveAltReason, setLiveAltReason] = React.useState("");
 
@@ -317,7 +564,8 @@ export function MentorAttendancePage() {
   const [altBatches, setAltBatches] = React.useState<string[]>([]);
   const [altType, setAltType] = React.useState<DailyAlterationType>("FACULTY_SUBSTITUTION");
   const [altDate, setAltDate] = React.useState(attState.referenceDateIso);
-  const [altPeriod, setAltPeriod] = React.useState("H3");
+  const [altPeriods, setAltPeriods] = React.useState<string[]>(["H3"]);
+  const [altCollegeFullDay, setAltCollegeFullDay] = React.useState(false);
   const [altExchangePeriod, setAltExchangePeriod] = React.useState("H5");
   const [altSubCode, setAltSubCode] = React.useState("");
   const [altSubName, setAltSubName] = React.useState("");
@@ -501,29 +749,49 @@ export function MentorAttendancePage() {
       showToast("Timetable alterations are disabled in Read-only Preview.", "err");
       return;
     }
+    const targetPeriods =
+      altType === "FULL_DAY_CANCELLED" || (altType === "COLLEGE_EVENT" && altCollegeFullDay)
+        ? ["ALL"]
+        : altType === "PERIOD_EXCHANGE"
+          ? [altPeriods[0] || "H1"]
+          : altPeriods;
+
+    if (targetPeriods.length === 0) {
+      showToast("Select at least one hour/period slot for this alteration.", "err");
+      return;
+    }
+    if (
+      (altType === "SUBJECT_REPLACEMENT" || altType === "EXTRA_CLASS") &&
+      !altSubCode.trim()
+    ) {
+      showToast("Select or enter a subject before publishing this alteration.", "err");
+      return;
+    }
     try {
-      const created = attendanceStore.publishDailyAlteration({
-        actorId: mentorId,
-        actorIdName: mentorName,
-        actorRole: "mentor",
-        batchCodes: altBatches,
-        academicYear: selectedYear,
-        semesterNumber: selectedSem,
-        effectiveDate: altDate,
-        type: altType,
-        periodCode: altType === "FULL_DAY_CANCELLED" ? "ALL" : altPeriod,
-        exchangeWithPeriodCode: altType === "PERIOD_EXCHANGE" ? altExchangePeriod : undefined,
-        revisedSubjectCode: altSubCode,
-        revisedSubjectName: altSubName,
-        revisedFacultyName: altFaculty,
-        revisedStartTime: altStartTime,
-        revisedEndTime: altEndTime,
-        eventTitle: altEventTitle,
-        reason: altReason,
-      });
+      for (const periodCode of targetPeriods) {
+        attendanceStore.publishDailyAlteration({
+          actorId: mentorId,
+          actorIdName: mentorName,
+          actorRole: "mentor",
+          batchCodes: altBatches,
+          academicYear: selectedYear,
+          semesterNumber: selectedSem,
+          effectiveDate: altDate,
+          type: altType,
+          periodCode,
+          exchangeWithPeriodCode: altType === "PERIOD_EXCHANGE" ? altExchangePeriod : undefined,
+          revisedSubjectCode: altSubCode,
+          revisedSubjectName: altSubName,
+          revisedFacultyName: altFaculty,
+          revisedStartTime: altStartTime,
+          revisedEndTime: altEndTime,
+          eventTitle: altEventTitle,
+          reason: altReason,
+        });
+      }
       setAltReason("");
       showToast(
-        `Published ${created.type.replace(/_/g, " ")} for ${created.batchCodes.join(", ")} on ${created.effectiveDate}. Affected students notified.`
+        `Published ${altType.replace(/_/g, " ")} across ${targetPeriods.length} hour(s) (${targetPeriods.join(", ")}) for ${altBatches.join(", ")} on ${formatDateDDMMYYYY(altDate)}. Affected students notified.`
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Alteration failed.", "err");
@@ -1139,37 +1407,74 @@ export function MentorAttendancePage() {
         });
         return;
       }
+      const targetPeriods =
+        liveAltType === "FULL_DAY_CANCELLED" ||
+        (liveAltType === "COLLEGE_EVENT" && liveAltCollegeFullDay)
+          ? ["ALL"]
+          : liveAltType === "PERIOD_EXCHANGE"
+            ? [liveAltPeriods[0] || "H1"]
+            : liveAltPeriods;
+
+      if (targetPeriods.length === 0) {
+        setLiveActionNotice({
+          text: "Select at least one period hour before publishing this alteration.",
+          tone: "err",
+        });
+        return;
+      }
+      if (
+        (liveAltType === "SUBJECT_REPLACEMENT" || liveAltType === "EXTRA_CLASS") &&
+        !liveAltSubCode.trim()
+      ) {
+        setLiveActionNotice({
+          text: "Select a subject from the dropdown (or enter a custom subject) before publishing.",
+          tone: "err",
+        });
+        return;
+      }
       setLiveBusy(true);
       try {
-        await publishLiveAttendanceAlterationRpc({
-          batchNo: activeBatchNo,
-          academicYear: activeOpenSemester.academicYearLabel || "",
-          semesterNo: activeOpenSemester.semesterNo,
-          effectiveDate: liveAltDate,
-          alterationType: liveAltType,
-          periodCode: liveAltType === "FULL_DAY_CANCELLED" ? "ALL" : liveAltPeriod,
-          reason: liveAltReason,
-          exchangeWithPeriodCode:
-            liveAltType === "PERIOD_EXCHANGE" ? liveAltExchangePeriod : undefined,
-          revisedSubjectCode:
-            liveAltType === "COLLEGE_EVENT"
-              ? "COLLEGE_FUNCTION"
-              : liveAltSubCode.trim() || undefined,
-          revisedSubjectName:
-            liveAltType === "COLLEGE_EVENT"
-              ? "College Function"
-              : liveAltSubName.trim() || undefined,
-          revisedFacultyName: liveAltFaculty.trim() || undefined,
-          eventTitle: liveAltEventTitle.trim() || undefined,
-        });
+        for (const periodCode of targetPeriods) {
+          await publishLiveAttendanceAlterationRpc({
+            batchNo: activeBatchNo,
+            academicYear: activeOpenSemester.academicYearLabel || "",
+            semesterNo: activeOpenSemester.semesterNo,
+            effectiveDate: liveAltDate,
+            alterationType: liveAltType,
+            periodCode,
+            reason: liveAltReason,
+            exchangeWithPeriodCode:
+              liveAltType === "PERIOD_EXCHANGE" ? liveAltExchangePeriod : undefined,
+            revisedSubjectCode:
+              liveAltType === "COLLEGE_EVENT"
+                ? "COLLEGE_FUNCTION"
+                : liveAltSubCode.trim() || undefined,
+            revisedSubjectName:
+              liveAltType === "COLLEGE_EVENT"
+                ? "College Function"
+                : liveAltSubName.trim() || undefined,
+            revisedFacultyName: liveAltFaculty.trim() || undefined,
+            revisedStartTime:
+              liveAltType === "TIMING_ALTERATION" || liveAltType === "EXTRA_CLASS"
+                ? liveAltStartTime.trim() || undefined
+                : undefined,
+            revisedEndTime:
+              liveAltType === "TIMING_ALTERATION" || liveAltType === "EXTRA_CLASS"
+                ? liveAltEndTime.trim() || undefined
+                : undefined,
+            eventTitle: liveAltEventTitle.trim() || undefined,
+          });
+        }
         setLiveAltReason("");
         setLiveAltSubCode("");
         setLiveAltSubName("");
         setLiveAltFaculty("");
+        setLiveAltStartTime("");
+        setLiveAltEndTime("");
         setLiveAltEventTitle("");
         await reloadLive();
         setLiveActionNotice({
-          text: `Published ${liveAltType.replace(/_/g, " ")} for ${activeBatchNo} on ${liveAltDate}.`,
+          text: `Published ${liveAltType.replace(/_/g, " ")} for ${targetPeriods.join(", ")} (${activeBatchNo} on ${formatDateDDMMYYYY(liveAltDate)}).`,
           tone: "ok",
         });
       } catch (err) {
@@ -1753,7 +2058,8 @@ export function MentorAttendancePage() {
                             onClick={() => {
                               setLiveAltType("PERIOD_CANCELLED");
                               setLiveAltDate(effectiveLiveDate);
-                              setLiveAltPeriod(`H${livePeriodNo}`);
+                              setLiveAltCollegeFullDay(false);
+                              setLiveAltPeriods([`H${livePeriodNo}`]);
                               setLiveTab("alterations");
                             }}
                           >
@@ -1768,7 +2074,7 @@ export function MentorAttendancePage() {
                             onClick={() => {
                               setLiveAltType("COLLEGE_EVENT");
                               setLiveAltDate(effectiveLiveDate);
-                              setLiveAltPeriod("ALL");
+                              setLiveAltCollegeFullDay(true);
                               setLiveTab("alterations");
                             }}
                           >
@@ -2420,8 +2726,239 @@ export function MentorAttendancePage() {
                 </Card>
               )}
 
-              <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-                <Card className="xl:col-span-6">
+              <div className="space-y-6">
+                <Card>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base">Publish Daily Timetable Alteration</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4 text-xs">
+                    <form onSubmit={handleLivePublishAlteration} className="space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <Label className="text-xs">Alteration Type *</Label>
+                          <select
+                            value={liveAltType}
+                            onChange={(e) => setLiveAltType(e.target.value as DailyAlterationType)}
+                            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                          >
+                            <option value="FACULTY_SUBSTITUTION">Faculty Substitution</option>
+                            <option value="SUBJECT_REPLACEMENT">Subject Replacement</option>
+                            <option value="PERIOD_CANCELLED">Period Suspended (Class Not Held — Excluded)</option>
+                            <option value="PERIOD_EXCHANGE">Period Exchange</option>
+                            <option value="TIMING_ALTERATION">Timing Alteration</option>
+                            <option value="EXTRA_CLASS">Extra Teaching Class</option>
+                            <option value="COLLEGE_EVENT">College Function (Included · Subject → College Function)</option>
+                            <option value="FULL_DAY_CANCELLED">Full Date Suspended (Classes Not Held — Excluded)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <Label className="text-xs">Effective Date *</Label>
+                          <Input
+                            type="date"
+                            value={liveAltDate}
+                            onChange={(e) => setLiveAltDate(e.target.value)}
+                            className="mt-1 h-9 text-xs"
+                            required
+                          />
+                        </div>
+                      </div>
+
+                      {liveAltType === "COLLEGE_EVENT" && (
+                        <div className="space-y-1.5 rounded-lg border border-primary/25 bg-primary/5 p-2.5">
+                          <Label className="text-xs">College Function Scope *</Label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLiveAltCollegeFullDay(false);
+                                if (liveAltPeriods.length === 0) {
+                                  setLiveAltPeriods([`H${livePeriodNo || 1}`]);
+                                }
+                              }}
+                              className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                                !liveAltCollegeFullDay
+                                  ? "border-primary bg-primary text-primary-foreground"
+                                  : "border-border bg-card text-foreground hover:border-primary/50"
+                              }`}
+                            >
+                              Specific Period(s) (H1–H10)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setLiveAltCollegeFullDay(true)}
+                              className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                                liveAltCollegeFullDay
+                                  ? "border-primary bg-primary text-primary-foreground"
+                                  : "border-border bg-card text-foreground hover:border-primary/50"
+                              }`}
+                            >
+                              Full Day (All Periods)
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            {liveAltCollegeFullDay
+                              ? "All periods on this date change subject to College Function and count in day-wise attendance."
+                              : "Only the selected period hour(s) change subject to College Function and count in day-wise attendance."}
+                          </p>
+                        </div>
+                      )}
+
+                      {liveAltType !== "FULL_DAY_CANCELLED" &&
+                        !(liveAltType === "COLLEGE_EVENT" && liveAltCollegeFullDay) && (
+                        <div className="space-y-3">
+                          <AlterationMultiPeriodSelector
+                            slots={DEFAULT_ATTENDANCE_TIME_SLOTS}
+                            selectedPeriods={liveAltPeriods}
+                            onChange={setLiveAltPeriods}
+                            singleSelect={liveAltType === "PERIOD_EXCHANGE"}
+                          />
+                          {liveAltType === "PERIOD_EXCHANGE" && (
+                            <div>
+                              <Label className="text-xs">Exchange With</Label>
+                              <select
+                                value={liveAltExchangePeriod}
+                                onChange={(e) => setLiveAltExchangePeriod(e.target.value)}
+                                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
+                              >
+                                {DEFAULT_ATTENDANCE_TIME_SLOTS.map((t) => (
+                                  <option key={t.periodCode} value={t.periodCode}>
+                                    {t.periodCode} ({formatTimeRange12Hour(t.startTime, t.endTime)})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {(liveAltType === "SUBJECT_REPLACEMENT" || liveAltType === "EXTRA_CLASS") && (
+                        <AlterationSubjectDropdown
+                          subjects={batchSemesterSubjects.map((s) => ({
+                            code: s.code,
+                            name: s.fullName,
+                            facultyName: s.facultyName,
+                            attendanceOnly: s.attendanceOnly,
+                          }))}
+                          subCode={liveAltSubCode}
+                          subName={liveAltSubName}
+                          onSelectSubject={(picked) => {
+                            setLiveAltSubCode(picked.code);
+                            setLiveAltSubName(picked.name);
+                            if (picked.facultyName) setLiveAltFaculty(picked.facultyName);
+                          }}
+                          onSubCodeChange={setLiveAltSubCode}
+                          onSubNameChange={setLiveAltSubName}
+                          onCreateAttendanceOnlySubject={() => {
+                            setLiveAttSubFaculty(session?.name ?? "");
+                            setLiveAttSubOpen(true);
+                          }}
+                        />
+                      )}
+
+                      {(liveAltType === "TIMING_ALTERATION" || liveAltType === "EXTRA_CLASS") && (
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <Label className="text-xs">Revised Start Time</Label>
+                            <Input
+                              value={liveAltStartTime}
+                              onChange={(e) => setLiveAltStartTime(e.target.value)}
+                              placeholder="e.g. 15:45"
+                              className="mt-1 h-9 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <Label className="text-xs">Revised End Time</Label>
+                            <Input
+                              value={liveAltEndTime}
+                              onChange={(e) => setLiveAltEndTime(e.target.value)}
+                              placeholder="e.g. 16:35"
+                              className="mt-1 h-9 font-mono text-xs"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {(liveAltType === "FACULTY_SUBSTITUTION" ||
+                        liveAltType === "SUBJECT_REPLACEMENT" ||
+                        liveAltType === "EXTRA_CLASS") && (
+                        <div>
+                          <Label className="text-xs">Assigned / Substitute Faculty Name</Label>
+                          <Input
+                            value={liveAltFaculty}
+                            onChange={(e) => setLiveAltFaculty(e.target.value)}
+                            className="mt-1 h-9 text-xs"
+                          />
+                        </div>
+                      )}
+
+                      {liveAltType === "COLLEGE_EVENT" && (
+                        <div>
+                          <Label className="text-xs">Event Title</Label>
+                          <Input
+                            value={liveAltEventTitle}
+                            onChange={(e) => setLiveAltEventTitle(e.target.value)}
+                            placeholder="Symposium / Placement Drive..."
+                            className="mt-1 h-9 text-xs"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <Label className="text-xs">Reason (min 5 characters) *</Label>
+                        <Input
+                          value={liveAltReason}
+                          onChange={(e) => setLiveAltReason(e.target.value)}
+                          placeholder="Explain schedule change..."
+                          className="mt-1 h-9 text-xs"
+                          required
+                        />
+                      </div>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={liveBusy || !activeOpenSemester}
+                        className="w-full text-xs"
+                      >
+                        {liveBusy ? "Publishing..." : "Publish Daily Alteration"}
+                      </Button>
+                    </form>
+
+                    {liveAlterations.length > 0 && (
+                      <div className="space-y-1.5 border-t border-border pt-3">
+                        <div className="font-semibold text-foreground">
+                          Recent Alterations ({liveAlterations.length})
+                        </div>
+                        <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                          {liveAlterations.map((alt) => (
+                            <div
+                              key={alt.id}
+                              className="flex items-start justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 p-2.5"
+                            >
+                              <div>
+                                <div className="font-mono font-semibold text-primary">
+                                  {formatDateDDMMYYYY(alt.effectiveDate)} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
+                                </div>
+                                <div className="text-muted-foreground">{alt.reason}</div>
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={liveBusy}
+                                onClick={() => void handleLiveDeleteAlteration(alt.id)}
+                                className="h-6 px-2 text-[10px] text-destructive"
+                              >
+                                Remove
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+
+                <Card>
                   <CardHeader className="pb-3">
                     <CardTitle className="text-base">
                       {isWeeklyTimetableLocked
@@ -2627,218 +3164,6 @@ export function MentorAttendancePage() {
                                 </Button>
                               </div>
                             ))}
-                        </div>
-                      </div>
-                    )}
-                  </CardContent>
-                </Card>
-
-                <Card className="xl:col-span-6">
-                  <CardHeader className="pb-3">
-                    <CardTitle className="text-base">Publish Daily Timetable Alteration</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-4 text-xs">
-                    <form onSubmit={handleLivePublishAlteration} className="space-y-3">
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <Label className="text-xs">Alteration Type *</Label>
-                          <select
-                            value={liveAltType}
-                            onChange={(e) => setLiveAltType(e.target.value as DailyAlterationType)}
-                            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
-                          >
-                            <option value="FACULTY_SUBSTITUTION">Faculty Substitution</option>
-                            <option value="SUBJECT_REPLACEMENT">Subject Replacement</option>
-                            <option value="PERIOD_CANCELLED">Period Suspended (Class Not Held — Excluded)</option>
-                            <option value="PERIOD_EXCHANGE">Period Exchange</option>
-                            <option value="TIMING_ALTERATION">Timing Alteration</option>
-                            <option value="EXTRA_CLASS">Extra Teaching Class</option>
-                            <option value="COLLEGE_EVENT">College Function (Included · Subject → College Function)</option>
-                            <option value="FULL_DAY_CANCELLED">Full Date Suspended (Classes Not Held — Excluded)</option>
-                          </select>
-                        </div>
-                        <div>
-                          <Label className="text-xs">Effective Date *</Label>
-                          <Input
-                            type="date"
-                            value={liveAltDate}
-                            onChange={(e) => setLiveAltDate(e.target.value)}
-                            className="mt-1 h-9 text-xs"
-                            required
-                          />
-                        </div>
-                      </div>
-
-                      {liveAltType === "COLLEGE_EVENT" && (
-                        <div className="space-y-1.5 rounded-lg border border-primary/25 bg-primary/5 p-2.5">
-                          <Label className="text-xs">College Function Scope *</Label>
-                          <div className="grid grid-cols-2 gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (liveAltPeriod === "ALL") {
-                                  setLiveAltPeriod(`H${livePeriodNo || 1}`);
-                                }
-                              }}
-                              className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition ${
-                                liveAltPeriod !== "ALL"
-                                  ? "border-primary bg-primary text-primary-foreground"
-                                  : "border-border bg-card text-foreground hover:border-primary/50"
-                              }`}
-                            >
-                              Specific Period (H1–H10)
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setLiveAltPeriod("ALL")}
-                              className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition ${
-                                liveAltPeriod === "ALL"
-                                  ? "border-primary bg-primary text-primary-foreground"
-                                  : "border-border bg-card text-foreground hover:border-primary/50"
-                              }`}
-                            >
-                              Full Day (All Periods)
-                            </button>
-                          </div>
-                          <p className="text-[11px] text-muted-foreground">
-                            {liveAltPeriod === "ALL"
-                              ? "All periods on this date change subject to College Function and count in day-wise attendance."
-                              : "Only the selected period changes subject to College Function and counts in day-wise attendance."}
-                          </p>
-                        </div>
-                      )}
-
-                      {liveAltType !== "FULL_DAY_CANCELLED" &&
-                        !(liveAltType === "COLLEGE_EVENT" && liveAltPeriod === "ALL") && (
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <Label className="text-xs">Period Slot</Label>
-                            <select
-                              value={liveAltPeriod === "ALL" ? "H1" : liveAltPeriod}
-                              onChange={(e) => setLiveAltPeriod(e.target.value)}
-                              className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
-                            >
-                              {DEFAULT_ATTENDANCE_TIME_SLOTS.map((t) => (
-                                <option key={t.periodCode} value={t.periodCode}>
-                                  {t.periodCode} ({formatTimeRange12Hour(t.startTime, t.endTime)})
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          {liveAltType === "PERIOD_EXCHANGE" && (
-                            <div>
-                              <Label className="text-xs">Exchange With</Label>
-                              <select
-                                value={liveAltExchangePeriod}
-                                onChange={(e) => setLiveAltExchangePeriod(e.target.value)}
-                                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 font-mono text-xs"
-                              >
-                                {DEFAULT_ATTENDANCE_TIME_SLOTS.map((t) => (
-                                  <option key={t.periodCode} value={t.periodCode}>
-                                    {t.periodCode}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {(liveAltType === "SUBJECT_REPLACEMENT" || liveAltType === "EXTRA_CLASS") && (
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <Label className="text-xs">Revised Subject Code</Label>
-                            <Input
-                              value={liveAltSubCode}
-                              onChange={(e) => setLiveAltSubCode(e.target.value)}
-                              className="mt-1 h-9 font-mono text-xs"
-                            />
-                          </div>
-                          <div>
-                            <Label className="text-xs">Revised Subject Name</Label>
-                            <Input
-                              value={liveAltSubName}
-                              onChange={(e) => setLiveAltSubName(e.target.value)}
-                              className="mt-1 h-9 text-xs"
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      {(liveAltType === "FACULTY_SUBSTITUTION" ||
-                        liveAltType === "SUBJECT_REPLACEMENT" ||
-                        liveAltType === "EXTRA_CLASS") && (
-                        <div>
-                          <Label className="text-xs">Assigned / Substitute Faculty Name</Label>
-                          <Input
-                            value={liveAltFaculty}
-                            onChange={(e) => setLiveAltFaculty(e.target.value)}
-                            className="mt-1 h-9 text-xs"
-                          />
-                        </div>
-                      )}
-
-                      {liveAltType === "COLLEGE_EVENT" && (
-                        <div>
-                          <Label className="text-xs">Event Title</Label>
-                          <Input
-                            value={liveAltEventTitle}
-                            onChange={(e) => setLiveAltEventTitle(e.target.value)}
-                            placeholder="Symposium / Placement Drive..."
-                            className="mt-1 h-9 text-xs"
-                          />
-                        </div>
-                      )}
-
-                      <div>
-                        <Label className="text-xs">Reason (min 5 characters) *</Label>
-                        <Input
-                          value={liveAltReason}
-                          onChange={(e) => setLiveAltReason(e.target.value)}
-                          placeholder="Explain schedule change..."
-                          className="mt-1 h-9 text-xs"
-                          required
-                        />
-                      </div>
-                      <Button
-                        type="submit"
-                        size="sm"
-                        disabled={liveBusy || !activeOpenSemester}
-                        className="w-full text-xs"
-                      >
-                        {liveBusy ? "Publishing..." : "Publish Daily Alteration"}
-                      </Button>
-                    </form>
-
-                    {liveAlterations.length > 0 && (
-                      <div className="space-y-1.5 border-t border-border pt-3">
-                        <div className="font-semibold text-foreground">
-                          Recent Alterations ({liveAlterations.length})
-                        </div>
-                        <div className="max-h-56 space-y-1.5 overflow-y-auto">
-                          {liveAlterations.map((alt) => (
-                            <div
-                              key={alt.id}
-                              className="flex items-start justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 p-2.5"
-                            >
-                              <div>
-                                <div className="font-mono font-semibold text-primary">
-                                  {formatDateDDMMYYYY(alt.effectiveDate)} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
-                                </div>
-                                <div className="text-muted-foreground">{alt.reason}</div>
-                              </div>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                disabled={liveBusy}
-                                onClick={() => void handleLiveDeleteAlteration(alt.id)}
-                                className="h-6 px-2 text-[10px] text-destructive"
-                              >
-                                Remove
-                              </Button>
-                            </div>
-                          ))}
                         </div>
                       </div>
                     )}
@@ -4230,21 +4555,22 @@ export function MentorAttendancePage() {
                         <button
                           type="button"
                           onClick={() => {
-                            if (altPeriod === "ALL") setAltPeriod("H1");
+                            setAltCollegeFullDay(false);
+                            if (altPeriods.length === 0) setAltPeriods(["H1"]);
                           }}
                           className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition ${
-                            altPeriod !== "ALL"
+                            !altCollegeFullDay
                               ? "border-primary bg-primary text-primary-foreground"
                               : "border-border bg-card text-foreground hover:border-primary/50"
                           }`}
                         >
-                          Specific Period
+                          Specific Period(s)
                         </button>
                         <button
                           type="button"
-                          onClick={() => setAltPeriod("ALL")}
+                          onClick={() => setAltCollegeFullDay(true)}
                           className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition ${
-                            altPeriod === "ALL"
+                            altCollegeFullDay
                               ? "border-primary bg-primary text-primary-foreground"
                               : "border-border bg-card text-foreground hover:border-primary/50"
                           }`}
@@ -4256,22 +4582,14 @@ export function MentorAttendancePage() {
                   )}
 
                   {altType !== "FULL_DAY_CANCELLED" &&
-                    !(altType === "COLLEGE_EVENT" && altPeriod === "ALL") && (
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <Label className="text-xs">Period Slot</Label>
-                        <select
-                          value={altPeriod === "ALL" ? "H1" : altPeriod}
-                          onChange={(e) => setAltPeriod(e.target.value)}
-                          className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2 text-xs font-mono"
-                        >
-                          {attState.timeSlots.map((t) => (
-                            <option key={t.periodCode} value={t.periodCode}>
-                              {t.periodCode} ({formatTimeRange12Hour(t.startTime, t.endTime)})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                    !(altType === "COLLEGE_EVENT" && altCollegeFullDay) && (
+                    <div className="space-y-3">
+                      <AlterationMultiPeriodSelector
+                        slots={attState.timeSlots}
+                        selectedPeriods={altPeriods}
+                        onChange={setAltPeriods}
+                        singleSelect={altType === "PERIOD_EXCHANGE"}
+                      />
                       {altType === "PERIOD_EXCHANGE" && (
                         <div>
                           <Label className="text-xs">Exchange With</Label>
@@ -4282,7 +4600,7 @@ export function MentorAttendancePage() {
                           >
                             {attState.timeSlots.map((t) => (
                               <option key={t.periodCode} value={t.periodCode}>
-                                {t.periodCode}
+                                {t.periodCode} ({formatTimeRange12Hour(t.startTime, t.endTime)})
                               </option>
                             ))}
                           </select>
@@ -4292,26 +4610,24 @@ export function MentorAttendancePage() {
                   )}
 
                   {(altType === "SUBJECT_REPLACEMENT" || altType === "EXTRA_CLASS") && (
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <Label className="text-xs">Subject Code</Label>
-                        <Input
-                          value={altSubCode}
-                          onChange={(e) => setAltSubCode(e.target.value)}
-                          placeholder="CS3509"
-                          className="mt-1 h-9 font-mono text-xs"
-                        />
-                      </div>
-                      <div>
-                        <Label className="text-xs">Subject Name</Label>
-                        <Input
-                          value={altSubName}
-                          onChange={(e) => setAltSubName(e.target.value)}
-                          placeholder="Remedial / Extra Session"
-                          className="mt-1 h-9 text-xs"
-                        />
-                      </div>
-                    </div>
+                    <AlterationSubjectDropdown
+                      subjects={attState.subjectCatalog
+                        .filter((c) => c.batchCode === selectedBatchCode)
+                        .map((s) => ({
+                          code: s.code,
+                          name: s.name,
+                          facultyName: s.facultyName,
+                        }))}
+                      subCode={altSubCode}
+                      subName={altSubName}
+                      onSelectSubject={(picked) => {
+                        setAltSubCode(picked.code);
+                        setAltSubName(picked.name);
+                        if (picked.facultyName) setAltFaculty(picked.facultyName);
+                      }}
+                      onSubCodeChange={setAltSubCode}
+                      onSubNameChange={setAltSubName}
+                    />
                   )}
 
                   {(altType === "FACULTY_SUBSTITUTION" ||
