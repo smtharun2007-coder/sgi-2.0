@@ -3274,8 +3274,15 @@ export const supabaseSemesterWorkflowApi = {
         (activeSemNoResolved !== null ? Number(a.semester_no) < activeSemNoResolved : true) &&
         toFiniteNullable(a.gpa) !== null
     );
+    const prevPosCandidates = prevCandidates.filter(
+      (a) => (toFiniteNullable(a.gpa) ?? 0) > 0
+    );
     const prevSemRow =
-      prevCandidates.length > 0 ? prevCandidates[prevCandidates.length - 1] : null;
+      prevPosCandidates.length > 0
+        ? prevPosCandidates[prevPosCandidates.length - 1]
+        : prevCandidates.length > 0
+          ? prevCandidates[prevCandidates.length - 1]
+          : null;
     const fallbackPrevGpa =
       latestAcad &&
       resultState.kind !== "INVALIDATED" &&
@@ -3293,6 +3300,30 @@ export const supabaseSemesterWorkflowApi = {
       : lastSemGpa !== null && activeSemNoResolved !== null && activeSemNoResolved > 1
         ? activeSemNoResolved - 1
         : null;
+
+    const latestAcadCgpa =
+      latestAcad && resultState.kind !== "INVALIDATED"
+        ? toFiniteNullable(latestAcad.cgpa)
+        : null;
+    const cgpaCandidates = academicRows.filter(
+      (a) =>
+        !a.invalidated_at &&
+        (activeSemNoResolved !== null ? Number(a.semester_no) <= activeSemNoResolved : true) &&
+        toFiniteNullable(a.cgpa) !== null
+    );
+    const posCgpaCandidates = cgpaCandidates.filter(
+      (a) => (toFiniteNullable(a.cgpa) ?? 0) > 0
+    );
+    const resolvedCgpa =
+      latestAcadCgpa !== null && latestAcadCgpa > 0
+        ? latestAcadCgpa
+        : posCgpaCandidates.length > 0
+          ? toFiniteNullable(posCgpaCandidates[posCgpaCandidates.length - 1].cgpa)
+          : latestAcadCgpa !== null
+            ? latestAcadCgpa
+            : cgpaCandidates.length > 0
+              ? toFiniteNullable(cgpaCandidates[cgpaCandidates.length - 1].cgpa)
+              : null;
 
     let liveAttendancePct: number | null = null;
     let attendanceHalfDayCount = 0;
@@ -3508,10 +3539,7 @@ export const supabaseSemesterWorkflowApi = {
           : null,
       lastSemGpa,
       lastSemNo,
-      cgpa:
-        latestAcad && resultState.kind !== "INVALIDATED"
-          ? toFiniteNullable(latestAcad.cgpa)
-          : null,
+      cgpa: resolvedCgpa,
       overallSgi,
       attendancePct:
         liveAttendancePct !== null

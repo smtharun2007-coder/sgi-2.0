@@ -28,7 +28,7 @@
 --     x-sgi-cron-secret: ${SGI_CRON_SECRET}
 -- ============================================================================
 
-DO $$
+DO $sgi_sched$
 DECLARE
   v_has_cron    boolean;
   v_has_net     boolean;
@@ -165,7 +165,7 @@ BEGIN
   PERFORM cron.schedule(
     'sgi-daily-auth-rate-limit-cleanup',
     '30 21 * * *',
-    $$SELECT public.cleanup_expired_auth_rate_limits(500, 300);$$
+    $cleanup$SELECT public.cleanup_expired_auth_rate_limits(500, 300);$cleanup$
   );
 
   -- 6. Scheduled Web Push Outbox Dispatch Worker (every 2 minutes, batchLimit 50)
@@ -230,4 +230,4 @@ BEGIN
   );
 
   RAISE NOTICE 'SGI 2.0 scheduled pg_cron jobs registered cleanly.';
-END $$;
+END $sgi_sched$;

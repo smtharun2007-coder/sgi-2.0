@@ -154,6 +154,7 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(summary.activeSemesterNo).toBe(5);
     expect(summary.lastSemNo).toBe(4);
     expect(summary.lastSemGpa).toBe(8.75);
+    expect(summary.cgpa).toBe(8.43);
     expect(summary.overallSgi).toBe(8.65);
     // 3 half-day anchors (s1=PRESENT, s3=OD, s4=ABSENT; s2 is AM_OTHER so ignored for half-day denominator) -> 2/3 = 66.7%
     expect(summary.attendanceHalfDayCount).toBe(3);
@@ -250,6 +251,89 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(summary.cat3Avg).toBeNull();
     expect(summary.lastSemNo).toBe(3);
     expect(summary.lastSemGpa).toBe(8.85);
+    expect(summary.cgpa).toBe(8.78);
     expect(summary.overallSgi).toBe(8.1);
+  });
+
+  it("falls back past 0.00 GPA/CGPA placeholders to the latest published semester and wires AcademicsPage KPI cards", async () => {
+    const fakeClient = makeDashboardQueryClient({
+      batchNo: "86TCS25",
+      currentSemester: 4,
+      activeBatchSemesters: [
+        {
+          id: "sem-4",
+          batch_no: "86TCS25",
+          department: "CSE",
+          semester_no: 4,
+          academic_year_label: "2026 - 2027",
+          status: "OPEN",
+        },
+      ],
+      workflows: [
+        {
+          id: "wf-4",
+          semester_no: 4,
+          academic_year_label: "2026 - 2027",
+          workflow_status: "ACTIVE",
+        },
+      ],
+      academics: [
+        {
+          semester_no: 1,
+          gpa: 8.96,
+          cgpa: 8.96,
+          final_sgi: 6.24,
+          sgi_grade: "C (Average)",
+          approval_status: "VERIFIED",
+          is_current: true,
+          invalidated_at: null,
+          projects_approval_status: "APPROVED",
+        },
+        {
+          semester_no: 2,
+          gpa: 9.0,
+          cgpa: 8.98,
+          final_sgi: 6.82,
+          sgi_grade: "C (Average)",
+          approval_status: "VERIFIED",
+          is_current: true,
+          invalidated_at: null,
+          projects_approval_status: "APPROVED",
+        },
+        {
+          semester_no: 3,
+          gpa: 0.0,
+          cgpa: 0.0,
+          final_sgi: 5.13,
+          sgi_grade: "D (Needs Improvement)",
+          approval_status: "VERIFIED",
+          is_current: true,
+          invalidated_at: null,
+          projects_approval_status: "APPROVED",
+        },
+      ],
+    });
+
+    vi.resetModules();
+    vi.doMock("@/lib/supabase", () => ({
+      getSupabaseClient: () => fakeClient,
+      isPreviewAuthEnabled: () => false,
+    }));
+    const { supabaseSemesterWorkflowApi } = await import("@/services/semesterWorkflowService");
+    const summary = await supabaseSemesterWorkflowApi.fetchStudentDashboardSummary("stu-25csr326");
+
+    expect(summary.activeSemesterNo).toBe(4);
+    expect(summary.lastSemNo).toBe(2);
+    expect(summary.lastSemGpa).toBe(9.0);
+    expect(summary.cgpa).toBe(8.98);
+    expect(summary.overallSgi).toBe(6.06);
+
+    const academicsPageSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/academics/AcademicsPage.tsx"),
+      "utf8"
+    );
+    expect(academicsPageSrc).toContain("const kpiGpaSem");
+    expect(academicsPageSrc).toContain("const kpiCgpaSem");
+    expect(academicsPageSrc).toContain("const kpiSgiSem");
   });
 });

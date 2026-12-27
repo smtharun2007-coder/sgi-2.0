@@ -330,6 +330,32 @@ export function AcademicsPage() {
     semesters.find((s) => s.status === "In Progress") ??
     semesters[semesters.length - 1] ??
     null;
+  const kpiGpaSem: SemesterRecord | null =
+    (currentSem?.gpa !== null && currentSem?.gpa !== undefined && currentSem.gpa > 0
+      ? currentSem
+      : null) ??
+    [...semesters]
+      .reverse()
+      .find((s) => s.gpa !== null && s.gpa !== undefined && s.gpa > 0) ??
+    (currentSem?.gpa !== null && currentSem?.gpa !== undefined ? currentSem : null) ??
+    [...semesters].reverse().find((s) => s.gpa !== null && s.gpa !== undefined) ??
+    null;
+  const kpiCgpaSem: SemesterRecord | null =
+    (currentSem?.cgpa !== null && currentSem?.cgpa !== undefined && currentSem.cgpa > 0
+      ? currentSem
+      : null) ??
+    [...semesters]
+      .reverse()
+      .find((s) => s.cgpa !== null && s.cgpa !== undefined && s.cgpa > 0) ??
+    (currentSem?.cgpa !== null && currentSem?.cgpa !== undefined ? currentSem : null) ??
+    [...semesters].reverse().find((s) => s.cgpa !== null && s.cgpa !== undefined) ??
+    null;
+  const kpiSgiSem: SemesterRecord | null =
+    (currentSem?.sgiScore !== null && currentSem?.sgiScore !== undefined ? currentSem : null) ??
+    [...semesters]
+      .reverse()
+      .find((s) => s.sgiScore !== null && s.sgiScore !== undefined) ??
+    null;
   const earnedCredits = semesters.reduce((sum, s) => sum + s.earnedCredits, 0);
   const plannedProgrammeCredits = semesters.reduce((sum, s) => sum + s.plannedCredits, 0);
   const creditProgressPct =
@@ -593,25 +619,43 @@ export function AcademicsPage() {
         )}
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <KpiCard
-            label={currentSem ? `Sem ${currentSem.semesterNumber} SGPA` : "Current SGPA"}
+            label={
+              kpiGpaSem
+                ? currentSem && kpiGpaSem.semesterNumber !== currentSem.semesterNumber
+                  ? `Last Sem SGPA (Sem ${kpiGpaSem.semesterNumber})`
+                  : `Sem ${kpiGpaSem.semesterNumber} SGPA`
+                : currentSem
+                  ? `Sem ${currentSem.semesterNumber} SGPA`
+                  : "Current SGPA"
+            }
             value={
-              currentSem?.gpa !== null && currentSem?.gpa !== undefined
-                ? currentSem.gpa.toFixed(2)
+              kpiGpaSem?.gpa !== null && kpiGpaSem?.gpa !== undefined
+                ? kpiGpaSem.gpa.toFixed(2)
                 : "—"
             }
-            subtext={currentSem ? `AY ${currentSem.academicYear}` : "No semester registered yet"}
-            badgeText={currentSem?.status ?? "Not Started"}
+            subtext={
+              kpiGpaSem
+                ? `AY ${kpiGpaSem.academicYear}`
+                : currentSem
+                  ? `AY ${currentSem.academicYear}`
+                  : "No semester registered yet"
+            }
+            badgeText={kpiGpaSem?.status ?? currentSem?.status ?? "Not Started"}
             badgeTone="neutral"
             icon={BookOpen}
           />
           <KpiCard
             label="Cumulative CGPA"
             value={
-              currentSem?.cgpa !== null && currentSem?.cgpa !== undefined
-                ? currentSem.cgpa.toFixed(2)
+              kpiCgpaSem?.cgpa !== null && kpiCgpaSem?.cgpa !== undefined
+                ? kpiCgpaSem.cgpa.toFixed(2)
                 : "—"
             }
-            subtext="Institutional standing"
+            subtext={
+              kpiCgpaSem
+                ? `As of Semester ${kpiCgpaSem.semesterNumber}`
+                : "Institutional standing"
+            }
             badgeText="Out of 10"
             badgeTone="positive"
             icon={FileCheck2}
@@ -619,13 +663,13 @@ export function AcademicsPage() {
           <KpiCard
             label="Latest SGI Snapshot"
             value={
-              currentSem?.sgiScore !== null && currentSem?.sgiScore !== undefined
-                ? currentSem.sgiScore.toFixed(2)
+              kpiSgiSem?.sgiScore !== null && kpiSgiSem?.sgiScore !== undefined
+                ? kpiSgiSem.sgiScore.toFixed(2)
                 : "—"
             }
             subtext={
-              currentSem?.sgiScore !== null && currentSem?.sgiScore !== undefined
-                ? getSgiGradeLabel(currentSem.sgiScore)
+              kpiSgiSem?.sgiScore !== null && kpiSgiSem?.sgiScore !== undefined
+                ? `Sem ${kpiSgiSem.semesterNumber} · ${getSgiGradeLabel(kpiSgiSem.sgiScore)}`
                 : "Pending / Not Finalized"
             }
             badgeText="SGI History"
