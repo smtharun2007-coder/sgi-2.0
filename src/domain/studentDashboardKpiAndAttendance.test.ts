@@ -336,4 +336,23 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(academicsPageSrc).toContain("const kpiCgpaSem");
     expect(academicsPageSrc).toContain("const kpiSgiSem");
   });
+
+  it("includes per-semester SGI Component Scores and Subject Grade column in Semester-Wise Performance Report", () => {
+    const reportsPageSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/reports/ReportsPage.tsx"),
+      "utf8"
+    );
+    const liveServiceSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/services/liveStudentPortalService.ts"),
+      "utf8"
+    );
+
+    expect(liveServiceSrc).toContain("sgiPillars:");
+    expect(liveServiceSrc).toContain("acad.academic_score");
+    expect(liveServiceSrc).toContain("acad.discipline_score");
+    expect(reportsPageSrc).toContain("selectedSemesterPillars");
+    expect(reportsPageSrc).toContain("SGI Component Scores");
+    expect(reportsPageSrc).toContain(">Grade</th>");
+    expect(reportsPageSrc).toContain('sub.grade ?? "—"');
+  });
 });

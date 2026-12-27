@@ -322,6 +322,46 @@ export async function fetchLiveStudentAcademicsOverview(
         (approvalStatus === "Approved"
           ? "Verified by assigned faculty mentor."
           : "Progress synced with live semester workflow."),
+      sgiPillars:
+        resolvedState?.isCurrentVerified && acad
+          ? [
+              {
+                pillar: "Academic",
+                weightLabel: "40%",
+                weightPercent: 40,
+                score: Number(acad.academic_score ?? 0),
+                maxScore: 10,
+              },
+              {
+                pillar: "Skills",
+                weightLabel: "20%",
+                weightPercent: 20,
+                score: Number(acad.skills_score ?? 0),
+                maxScore: 10,
+              },
+              {
+                pillar: "Projects",
+                weightLabel: "10%",
+                weightPercent: 10,
+                score: Number(acad.projects_score ?? 0),
+                maxScore: 10,
+              },
+              {
+                pillar: "Activities",
+                weightLabel: "20%",
+                weightPercent: 20,
+                score: Number(acad.activities_score ?? 0),
+                maxScore: 10,
+              },
+              {
+                pillar: "Discipline",
+                weightLabel: "10%",
+                weightPercent: 10,
+                score: Number(acad.discipline_score ?? 0),
+                maxScore: 10,
+              },
+            ]
+          : undefined,
       subjects: semSubjs,
     };
   });

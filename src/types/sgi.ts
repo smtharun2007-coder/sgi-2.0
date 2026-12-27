@@ -87,6 +87,7 @@ export interface SemesterRecord {
   plannedCredits: number;
   approvalStatus: "Approved" | "Pending Review" | "Returned" | "Not Started";
   mentorRemarks: string;
+  sgiPillars?: SgiPillarBreakdown[];
   subjects: SemesterSubjectRecord[];
 }
 

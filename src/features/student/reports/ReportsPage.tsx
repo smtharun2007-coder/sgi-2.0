@@ -298,6 +298,12 @@ export function ReportsPage() {
   const prevSemesterObj = selectedSemesterObj
     ? allSemesters.find((s) => s.semesterNumber === selectedSemesterObj.semesterNumber - 1)
     : undefined;
+  const selectedSemesterPillars =
+    selectedSemesterObj?.sgiPillars && selectedSemesterObj.sgiPillars.length > 0
+      ? selectedSemesterObj.sgiPillars
+      : isLiveSupabase
+        ? []
+        : activePillars;
 
   const semesterSubjects = sortSubjectsDefaultOrder(selectedSemesterObj?.subjects ?? []);
   const semesterInternalSubjects = semesterSubjects.filter((s) => s.isInternal);
@@ -681,6 +687,7 @@ export function ReportsPage() {
                       <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CA Scored</th>
                       <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CA Max</th>
                       <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CA %</th>
+                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">Grade</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -748,6 +755,9 @@ export function ReportsPage() {
                           </td>
                           <td className="border-b border-[#eee] px-2.5 py-2 text-center font-semibold">
                             {caPercent !== null ? `${caPercent}%` : "—"}
+                          </td>
+                          <td className="border-b border-[#eee] px-2.5 py-2 text-center font-semibold text-[#1a1a2e]">
+                            {sub.grade ?? "—"}
                           </td>
                         </tr>
                       );
@@ -878,22 +888,26 @@ export function ReportsPage() {
               {/* SGI Component Scores & Dark Navy Banner */}
               {selectedSemesterObj?.sgiScore !== null && selectedSemesterObj?.sgiScore !== undefined && (
                 <div className="sgi-print-avoid-break">
-                  <SectionHeading>SGI Component Scores</SectionHeading>
-                  <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
-                    {activePillars.map((pillar) => (
-                      <div
-                        key={pillar.pillar}
-                        className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center"
-                      >
-                        <label className="mb-1 block text-[11px] uppercase text-[#888]">
-                          {pillar.pillar}
-                        </label>
-                        <span className="text-[22px] font-bold text-[#1a1a2e]">
-                          {pillar.score.toFixed(2)}
-                        </span>
+                  {selectedSemesterPillars.length > 0 && (
+                    <>
+                      <SectionHeading>SGI Component Scores</SectionHeading>
+                      <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                        {selectedSemesterPillars.map((pillar) => (
+                          <div
+                            key={pillar.pillar}
+                            className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center"
+                          >
+                            <label className="mb-1 block text-[11px] uppercase text-[#888]">
+                              {pillar.pillar}
+                            </label>
+                            <span className="text-[22px] font-bold text-[#1a1a2e]">
+                              {pillar.score.toFixed(2)}
+                            </span>
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
+                    </>
+                  )}
 
                   <div className="sgi-print-avoid-break my-4 flex flex-wrap items-center justify-between gap-4 rounded-[10px] bg-[#1a1a2e] px-7 py-5 text-white">
                     <div>
