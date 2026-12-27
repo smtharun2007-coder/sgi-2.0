@@ -1459,42 +1459,6 @@ export function AttendancePage() {
                   )}
                 </CardContent>
               </Card>
-
-              {(liveCalendar.holidays.length > 0 || liveCalendar.specialWorkingDays.length > 0) && (
-                <Card>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-base">
-                      Institutional Holidays &amp; Special Working Days
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs">
-                    <div className="space-y-1.5">
-                      <div className="font-semibold text-foreground">
-                        Holidays ({liveCalendar.holidays.length})
-                      </div>
-                      {liveCalendar.holidays.map((h) => (
-                        <div key={h.id} className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
-                          <span className="font-mono font-semibold text-primary">{formatDateDDMMYYYY(h.date)}</span>
-                          <span>{h.name}</span>
-                          <Badge variant="outline" className="text-[10px]">{h.type}</Badge>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="space-y-1.5">
-                      <div className="font-semibold text-foreground">
-                        Special Working Days ({liveCalendar.specialWorkingDays.length})
-                      </div>
-                      {liveCalendar.specialWorkingDays.map((sw) => (
-                        <div key={sw.id} className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
-                          <span className="font-mono font-semibold text-primary">{formatDateDDMMYYYY(sw.date)}</span>
-                          <span>{sw.reason}</span>
-                          <Badge variant="secondary" className="text-[10px]">{sw.templateDayOfWeek} Order</Badge>
-                        </div>
-                      ))}
-                    </div>
-                  </CardContent>
-                </Card>
-              )}
             </TabsContent>
           </Tabs>
 

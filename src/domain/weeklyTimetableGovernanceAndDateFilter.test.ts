@@ -37,6 +37,7 @@ describe("Attendance date filter bounds, Holiday->Working conversion, Day-Order 
     expect(widgetsSource).not.toContain('"All Dates"');
     expect(widgetsSource).not.toContain('mode: "all"');
     expect(studentPageSource).not.toContain('mode: "all"');
+    expect(studentPageSource).not.toContain("Institutional Holidays");
     expect(mentorPageSource).not.toContain('mode: "all"');
 
     const defFilter = getDefaultSingleDateFilter("2026-12-10");
