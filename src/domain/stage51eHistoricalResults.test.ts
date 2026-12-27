@@ -589,6 +589,10 @@ describe("Stage 5.1E — Historical & Invalidated Academic Results UI", () => {
     );
     expect(studentAcademicsTsx).toContain("HistoricalAcademicResultsPanel");
     expect(studentAcademicsTsx).toContain('value="history"');
+    expect(studentAcademicsTsx.indexOf("const historicalEntries = React.useMemo")).toBeGreaterThan(-1);
+    expect(studentAcademicsTsx.indexOf("const historicalEntries = React.useMemo")).toBeLessThan(
+      studentAcademicsTsx.indexOf("if (loading)")
+    );
     expect(semesterTsx).not.toContain("HistoricalAcademicResultsPanel");
     expect(semesterTsx).toContain("resolveAcademicResultState");
     expect(semesterTsx).toContain("Current SGI Invalidated");

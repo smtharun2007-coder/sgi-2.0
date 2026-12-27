@@ -280,6 +280,16 @@ export function AcademicsPage() {
     };
   }, [addSemOpen, newSemNo, isLiveSupabase, session?.department, session?.batch]);
 
+  const historicalEntries = React.useMemo(() => {
+    const workflows = data?.manageableWorkflows ?? [];
+    const docs = data?.studentDocs ?? [];
+    if (workflows.length === 0 && docs.length === 0) return [];
+    return buildHistoricalAcademicEntries({
+      workflows,
+      documents: docs,
+    });
+  }, [data?.manageableWorkflows, data?.studentDocs]);
+
   const showToast = (msg: string) => {
     setActionErr("");
     setActionToast(msg);
@@ -330,16 +340,6 @@ export function AcademicsPage() {
     yearFilter === "all"
       ? semesters
       : semesters.filter((s) => s.academicYear === yearFilter);
-
-  const historicalEntries = React.useMemo(() => {
-    const workflows = data?.manageableWorkflows ?? [];
-    const docs = data?.studentDocs ?? [];
-    if (workflows.length === 0 && docs.length === 0) return [];
-    return buildHistoricalAcademicEntries({
-      workflows,
-      documents: docs,
-    });
-  }, [data?.manageableWorkflows, data?.studentDocs]);
 
   const activeSubjectsForCat = (currentSem?.subjects ?? []).filter((s) => s.isInternal);
   const catChartData = activeSubjectsForCat.map((s) => ({
