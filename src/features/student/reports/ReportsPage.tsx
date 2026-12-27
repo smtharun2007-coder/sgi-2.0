@@ -25,10 +25,12 @@ import { usePortalQuery } from "@/hooks/usePortalQuery";
 import {
   calculateCaPercent,
   calculateCatTotals,
+  calculateCreditPointTotalSummary,
   calculateSubjectCatSummary,
   extractCatCellValue,
   formatCatOutOf100Total,
   getSgiGradeLabel,
+  getSubjectGradePoint,
   normalizeCatScoreTo100,
   sortSubjectsDefaultOrder,
 } from "@/domain/sgiRules";
@@ -354,41 +356,105 @@ export function ReportsPage() {
     (acc, sem) => acc + sem.earnedCredits,
     0
   );
+  const lastCgpaSem =
+    [...allSemesters]
+      .filter((s) => s.cgpa !== null && s.cgpa !== undefined && s.cgpa > 0)
+      .sort((a, b) => b.semesterNumber - a.semesterNumber)[0] ??
+    [...allSemesters]
+      .filter((s) => s.cgpa !== null && s.cgpa !== undefined)
+      .sort((a, b) => b.semesterNumber - a.semesterNumber)[0];
+  const lastSemCgpa =
+    lastCgpaSem?.cgpa !== null && lastCgpaSem?.cgpa !== undefined
+      ? lastCgpaSem.cgpa.toFixed(2)
+      : allTrends.length > 0
+        ? [...allTrends].sort((a, b) => b.semesterNumber - a.semesterNumber)[0].cgpa.toFixed(2)
+        : "—";
+
   const bestSem = [...allTrends].sort((a, b) => b.sgi - a.sgi)[0];
   const worstSem = [...allTrends].sort((a, b) => a.sgi - b.sgi)[0];
 
-  const allSubjectStats = completedSemesters
-    .flatMap((sem) =>
-      sem.subjects
-        .filter((sub) => sub.isInternal)
-        .map((sub) => {
-          const c1 = extractCatCellValue(sub.cat1);
-          const c2 = extractCatCellValue(sub.cat2);
-          const c3 = extractCatCellValue(sub.cat3);
-          const catSummary = calculateSubjectCatSummary(c1.mark, c2.mark, c3.mark, {
-            cat1Max: c1.maxScore,
-            cat2Max: c2.maxScore,
-            cat3Max: c3.maxScore,
-          });
-          const caPct =
-            sub.finalCa.state === "published" &&
-            sub.finalCa.maxScore > 0 &&
-            sub.finalCa.score >= 0 &&
-            sub.finalCa.score <= sub.finalCa.maxScore
-              ? calculateCaPercent(sub.finalCa.score, sub.finalCa.maxScore)
-              : null;
-          return {
-            sem: sem.semesterNumber,
-            code: sub.code,
-            name: sub.shortName || sub.name,
-            avgCat: catSummary.percentage ?? 0,
-            caPct,
-          };
-        })
+  const subjectReportSemesters = [...allSemesters]
+    .filter(
+      (sem) =>
+        sem.sgiScore !== null ||
+        sem.subjects.some(
+          (sub) => sub.finalCa.state === "published" || Boolean(sub.grade)
+        )
     )
-    .sort((a, b) => b.avgCat - a.avgCat);
-  const bestSubject = allSubjectStats[0];
-  const worstSubject = allSubjectStats[allSubjectStats.length - 1];
+    .sort((a, b) => a.semesterNumber - b.semesterNumber);
+
+  const allSubjectRawRows = subjectReportSemesters.flatMap((sem) =>
+    sortSubjectsDefaultOrder(sem.subjects).map((sub) => {
+      const c1 = extractCatCellValue(sub.cat1);
+      const c2 = extractCatCellValue(sub.cat2);
+      const c3 = extractCatCellValue(sub.cat3);
+      const catSummary = calculateSubjectCatSummary(c1.mark, c2.mark, c3.mark, {
+        cat1Max: c1.maxScore,
+        cat2Max: c2.maxScore,
+        cat3Max: c3.maxScore,
+      });
+      const caScored =
+        sub.finalCa.state === "published" ? sub.finalCa.score : null;
+      const caMax =
+        sub.finalCa.state === "published" ? sub.finalCa.maxScore : null;
+      const caPct =
+        caScored !== null &&
+        caMax &&
+        caMax > 0 &&
+        caScored >= 0 &&
+        caScored <= caMax
+          ? calculateCaPercent(caScored, caMax)
+          : null;
+      const hasCatMarks =
+        sub.isInternal &&
+        catSummary.conducted > 0 &&
+        catSummary.percentage !== null;
+      const gradePoint = getSubjectGradePoint(sub.grade);
+      const creditPoints =
+        gradePoint !== null
+          ? Math.round(sub.credits * gradePoint * 100) / 100
+          : null;
+      return {
+        sem: sem.semesterNumber,
+        code: sub.code,
+        name: sub.shortName || sub.name,
+        credits: sub.credits,
+        isInternal: sub.isInternal,
+        avgCat: hasCatMarks ? catSummary.percentage : null,
+        caScored,
+        caMax,
+        caPct,
+        grade: sub.grade ?? null,
+        gradePoint,
+        creditPoints,
+      };
+    })
+  );
+
+  const rankedCaSubjects = [...allSubjectRawRows]
+    .filter((item): item is typeof item & { caPct: number } => item.caPct !== null)
+    .sort((a, b) => b.caPct - a.caPct || b.credits - a.credits || a.sem - b.sem);
+  const rankByCaPct = new Map<number, number>();
+  rankedCaSubjects.forEach((item, index) => {
+    if (!rankByCaPct.has(item.caPct)) {
+      rankByCaPct.set(item.caPct, index + 1);
+    }
+  });
+
+  const allSubjectStats = allSubjectRawRows.map((item) => ({
+    ...item,
+    caRank: item.caPct !== null ? (rankByCaPct.get(item.caPct) ?? null) : null,
+  }));
+
+  const semesterCreditPointSummary = calculateCreditPointTotalSummary(semesterSubjects);
+  const allSubjectCreditPointSummary = calculateCreditPointTotalSummary(allSubjectStats);
+  const computedSubjectCgpa =
+    allSubjectCreditPointSummary.gpa !== null
+      ? allSubjectCreditPointSummary.gpa.toFixed(2)
+      : lastSemCgpa;
+
+  const bestSubject = rankedCaSubjects[0];
+  const worstSubject = rankedCaSubjects[rankedCaSubjects.length - 1];
 
   const openPrintPreview = (targetType: ReportType, semNo?: number) => {
     setCategoryFilter("All");
@@ -677,20 +743,22 @@ export function ReportsPage() {
             <div>
               <SectionHeading>Subject Marks — Semester {selectedSemNo}</SectionHeading>
               <div className="overflow-x-auto print:overflow-visible">
-                <table className="mb-4 w-full border-collapse text-[11.5px] tabular-nums print:text-[10.5px]">
+                <table className="mb-4 w-full border-collapse text-[11px] tabular-nums print:text-[10px]">
                   <thead className="table-header-group">
                     <tr>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-left text-white">Subject</th>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-left text-white">Code</th>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Cr</th>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CAT 1 (100)</th>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CAT 2 (100)</th>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CAT 3 (100)</th>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Total</th>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">%</th>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CA Marks</th>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CA %</th>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Grade</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-left text-white">Subject</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-left text-white">Code</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">Cr</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">CAT 1 (100)</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">CAT 2 (100)</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">CAT 3 (100)</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">Total</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">%</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">CA Marks</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">CA %</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">Grade</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">GP</th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">Cr × GP</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -715,54 +783,86 @@ export function ReportsPage() {
                         caScored <= caMax
                           ? calculateCaPercent(caScored, caMax)
                           : null;
+                      const gp = getSubjectGradePoint(sub.grade);
+                      const crGp =
+                        gp !== null
+                          ? Math.round(sub.credits * gp * 100) / 100
+                          : null;
                       return (
                         <tr key={sub.id} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
-                          <td className="border-b border-[#eee] px-2 py-2 font-medium text-[#1a1a2e]">
+                          <td className="border-b border-[#eee] px-1.5 py-2 font-medium text-[#1a1a2e]">
                             {sub.shortName || sub.name}
                           </td>
-                          <td className="border-b border-[#eee] px-2 py-2 font-mono whitespace-nowrap">{sub.code}</td>
-                          <td className="border-b border-[#eee] px-2 py-2 text-center">
+                          <td className="border-b border-[#eee] px-1.5 py-2 font-mono whitespace-nowrap">{sub.code}</td>
+                          <td className="border-b border-[#eee] px-1.5 py-2 text-center">
                             {sub.credits}
                           </td>
                           {sub.isInternal ? (
                             <>
-                              <td className="border-b border-[#eee] px-2 py-2 text-center">
+                              <td className="border-b border-[#eee] px-1.5 py-2 text-center">
                                 {formatCell(sub.cat1, true)}
                               </td>
-                              <td className="border-b border-[#eee] px-2 py-2 text-center">
+                              <td className="border-b border-[#eee] px-1.5 py-2 text-center">
                                 {formatCell(sub.cat2, true)}
                               </td>
-                              <td className="border-b border-[#eee] px-2 py-2 text-center">
+                              <td className="border-b border-[#eee] px-1.5 py-2 text-center">
                                 {formatCell(sub.cat3, true)}
                               </td>
-                              <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold">
+                              <td className="border-b border-[#eee] px-1.5 py-2 text-center font-semibold">
                                 {catSummary.conducted > 0 ? catSummary.total : "—"}
                               </td>
-                              <td className="border-b border-[#eee] px-2 py-2 text-center whitespace-nowrap">
+                              <td className="border-b border-[#eee] px-1.5 py-2 text-center whitespace-nowrap">
                                 {catSummary.percentage !== null ? `${catSummary.percentage}%` : "—"}
                               </td>
                             </>
                           ) : (
                             <td
                               colSpan={5}
-                              className="border-b border-[#eee] px-2 py-2 text-center text-[#999]"
+                              className="border-b border-[#eee] px-1.5 py-2 text-center text-[#999]"
                             >
                               No Internal
                             </td>
                           )}
-                          <td className="border-b border-[#eee] px-2 py-2 text-center whitespace-nowrap">
+                          <td className="border-b border-[#eee] px-1.5 py-2 text-center whitespace-nowrap">
                             {caScored !== null && caMax !== null ? `${caScored}/${caMax}` : caScored ?? "—"}
                           </td>
-                          <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold whitespace-nowrap">
+                          <td className="border-b border-[#eee] px-1.5 py-2 text-center font-semibold whitespace-nowrap">
                             {caPercent !== null ? `${caPercent}%` : "—"}
                           </td>
-                          <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold text-[#1a1a2e] whitespace-nowrap">
+                          <td className="border-b border-[#eee] px-1.5 py-2 text-center font-semibold text-[#1a1a2e] whitespace-nowrap">
                             {sub.grade ?? "—"}
+                          </td>
+                          <td className="border-b border-[#eee] px-1.5 py-2 text-center font-medium whitespace-nowrap">
+                            {gp !== null ? gp : "—"}
+                          </td>
+                          <td className="border-b border-[#eee] px-1.5 py-2 text-center font-semibold text-[#1a1a2e] whitespace-nowrap">
+                            {crGp !== null ? crGp : "—"}
                           </td>
                         </tr>
                       );
                     })}
                   </tbody>
+                  <tfoot>
+                    <tr className="bg-[#f3f4f6] font-bold text-[#1a1a2e]">
+                      <td colSpan={2} className="border-t-2 border-[#1a1a2e] px-1.5 py-2 text-left">
+                        Total
+                      </td>
+                      <td className="border-t-2 border-[#1a1a2e] px-1.5 py-2 text-center">
+                        {semesterCreditPointSummary.totalCredits}
+                      </td>
+                      <td colSpan={8} className="border-t-2 border-[#1a1a2e] px-1.5 py-2 text-right text-[10.5px] font-semibold text-[#555]">
+                        {semesterCreditPointSummary.gpa !== null
+                          ? `SGPA (${semesterCreditPointSummary.totalCreditPoints} / ${semesterCreditPointSummary.gradedCredits}) = ${semesterCreditPointSummary.gpa.toFixed(2)}`
+                          : "—"}
+                      </td>
+                      <td className="border-t-2 border-[#1a1a2e] px-1.5 py-2 text-center">—</td>
+                      <td className="border-t-2 border-[#1a1a2e] px-1.5 py-2 text-center">
+                        {semesterCreditPointSummary.gradedCredits > 0
+                          ? semesterCreditPointSummary.totalCreditPoints
+                          : "—"}
+                      </td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
 
@@ -1055,13 +1155,12 @@ export function ReportsPage() {
             <div>
               <div className="sgi-print-avoid-break">
                 <SectionHeading>Overall Summary</SectionHeading>
-                <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4 print:grid-cols-4">
                   {[
-                    { label: "Average GPA", val: avgGpa },
-                    { label: "Average CGPA", val: avgCgpa },
+                    { label: "CGPA", val: computedSubjectCgpa },
                     { label: "Average SGI", val: avgSgi },
                     { label: "Total Semesters", val: String(trendCount) },
-                    { label: "Total Credits", val: String(totalCreditsAllSemesters) },
+                    { label: "Total Credits", val: String(allSubjectCreditPointSummary.totalCredits || totalCreditsAllSemesters) },
                   ].map((item) => (
                     <div
                       key={item.label}
@@ -1078,7 +1177,7 @@ export function ReportsPage() {
 
               <div className="sgi-print-avoid-break">
                 <SectionHeading>Performance Highlights</SectionHeading>
-                <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 print:grid-cols-2">
                   {bestSem && (
                     <div className="rounded-[10px] border-2 border-[#27ae60] bg-[#eafaf1] px-4 py-3.5">
                       <label className="mb-1 block text-[11px] font-bold uppercase text-[#27ae60]">
@@ -1114,7 +1213,9 @@ export function ReportsPage() {
                         {bestSubject.name}
                       </span>
                       <small className="mt-0.5 block text-[12px] text-[#666]">
-                        Avg CAT: {bestSubject.avgCat}%
+                        {bestSubject.caScored !== null && bestSubject.caMax !== null
+                          ? `CA Marks: ${bestSubject.caScored}/${bestSubject.caMax} (${bestSubject.caPct}%) · Sem ${bestSubject.sem}`
+                          : `CA %: ${bestSubject.caPct}% · Sem ${bestSubject.sem}`}
                       </small>
                     </div>
                   )}
@@ -1127,54 +1228,110 @@ export function ReportsPage() {
                         {worstSubject.name}
                       </span>
                       <small className="mt-0.5 block text-[12px] text-[#666]">
-                        Avg CAT: {worstSubject.avgCat}%
+                        {worstSubject.caScored !== null && worstSubject.caMax !== null
+                          ? `CA Marks: ${worstSubject.caScored}/${worstSubject.caMax} (${worstSubject.caPct}%) · Sem ${worstSubject.sem}`
+                          : `CA %: ${worstSubject.caPct}% · Sem ${worstSubject.sem}`}
                       </small>
                     </div>
                   )}
                 </div>
               </div>
 
-              <SectionHeading>All Subject Averages</SectionHeading>
-              <table className="w-full border-collapse text-[12px]">
-                <thead>
-                  <tr>
-                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">S.No</th>
-                    <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Subject</th>
-                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Semester</th>
-                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Avg CAT Marks (100)</th>
-                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CA Mark (100)</th>
-                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Performance</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {allSubjectStats.map((item, idx) => (
-                    <tr
-                      key={`${item.sem}-${item.code}`}
-                      className={idx % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}
-                    >
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{idx + 1}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-left font-medium">
-                        {item.name}
+              <SectionHeading>All Subjects Summary</SectionHeading>
+              <div className="overflow-x-auto print:overflow-visible">
+                <table className="w-full border-collapse text-[11px] tabular-nums print:text-[10px]">
+                  <thead className="table-header-group">
+                    <tr>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">S.No</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-left text-white">Subject</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Sem</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Avg CAT (100)</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CA Marks</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CA %</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Grade</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Cr</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">GP</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Cr × GP</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CA Rank</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {allSubjectStats.map((item, idx) => (
+                      <tr
+                        key={`${item.sem}-${item.code}`}
+                        className={idx % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}
+                      >
+                        <td className="border-b border-[#eee] px-2 py-2 text-center">{idx + 1}</td>
+                        <td className="border-b border-[#eee] px-2 py-2 text-left font-medium text-[#1a1a2e]">
+                          {item.name}
+                        </td>
+                        <td className="border-b border-[#eee] px-2 py-2 text-center whitespace-nowrap">
+                          Sem {item.sem}
+                        </td>
+                        <td className="border-b border-[#eee] px-2 py-2 text-center font-medium">
+                          {item.avgCat !== null ? item.avgCat : "NC"}
+                        </td>
+                        <td className="border-b border-[#eee] px-2 py-2 text-center whitespace-nowrap">
+                          {item.caScored !== null && item.caMax !== null
+                            ? `${item.caScored}/${item.caMax}`
+                            : (item.caScored ?? "—")}
+                        </td>
+                        <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold whitespace-nowrap">
+                          {item.caPct !== null ? `${item.caPct}%` : "—"}
+                        </td>
+                        <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold text-[#1a1a2e] whitespace-nowrap">
+                          {item.grade ?? "—"}
+                        </td>
+                        <td className="border-b border-[#eee] px-2 py-2 text-center">
+                          {item.credits}
+                        </td>
+                        <td className="border-b border-[#eee] px-2 py-2 text-center font-medium">
+                          {item.gradePoint !== null ? item.gradePoint : "—"}
+                        </td>
+                        <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold text-[#1a1a2e]">
+                          {item.creditPoints !== null ? item.creditPoints : "—"}
+                        </td>
+                        <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold text-[#1a1a2e]">
+                          {item.caRank !== null ? item.caRank : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-[#f3f4f6] font-bold text-[#1a1a2e]">
+                      <td colSpan={7} className="border-t-2 border-[#1a1a2e] px-2 py-2 text-right">
+                        Total (Credits &amp; Grade Points)
                       </td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">
-                        Sem {item.sem}
+                      <td className="border-t-2 border-[#1a1a2e] px-2 py-2 text-center">
+                        {allSubjectCreditPointSummary.totalCredits}
                       </td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{item.avgCat}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">
-                        {item.caPct ?? "—"}
+                      <td className="border-t-2 border-[#1a1a2e] px-2 py-2 text-center">—</td>
+                      <td className="border-t-2 border-[#1a1a2e] px-2 py-2 text-center">
+                        {allSubjectCreditPointSummary.gradedCredits > 0
+                          ? allSubjectCreditPointSummary.totalCreditPoints
+                          : "—"}
                       </td>
-                      <td className="border-b border-[#eee] px-3 py-2">
-                        <div className="h-2 w-full rounded-full bg-[#eee]">
-                          <div
-                            className="h-2 rounded-full bg-[#1a1a2e]"
-                            style={{ width: `${Math.min(100, item.avgCat)}%` }}
-                          />
-                        </div>
+                      <td className="border-t-2 border-[#1a1a2e] px-2 py-2 text-center whitespace-nowrap">
+                        {allSubjectCreditPointSummary.gpa !== null
+                          ? `CGPA: ${allSubjectCreditPointSummary.gpa.toFixed(2)}`
+                          : "—"}
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </tfoot>
+                </table>
+              </div>
+              <div className="sgi-print-avoid-break mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[#e5e7eb] bg-[#f8f9fa] px-3 py-2 text-[11px] text-[#555]">
+                <span>
+                  <strong className="text-[#1a1a2e]">NC</strong> — NO CAT Exams (Non-Internal / no CAT exams conducted)
+                </span>
+                <span>
+                  <strong className="text-[#1a1a2e]">GP Scale</strong> — S:10, A+:9, A:8, B+:7, B:6.5, C+:6, C:5, U/SC:0 ·{" "}
+                  <strong className="text-[#1a1a2e]">CGPA</strong> = Σ(Cr × GP) / Total Credits
+                </span>
+                <span>
+                  <strong className="text-[#1a1a2e]">CA Rank</strong> — Subject rank based on CA % across semesters
+                </span>
+              </div>
             </div>
           )}
 

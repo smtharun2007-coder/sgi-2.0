@@ -344,8 +344,13 @@
 
 @page {
   size: A4 portrait;
-  /* Zero @page margin suppresses browser-injected date/title headers and URL/page footers on print */
-  margin: 0;
+  /* Keep @page margins below Chrome's header/footer threshold to suppress browser date/URL chrome while giving Page 2+ extra top spacing */
+  margin: 8mm 11mm 6mm 11mm;
+}
+
+@page :first {
+  /* Preserve 10mm total top spacing on Page 1 (2mm @page + 8mm cloned body padding-top) */
+  margin-top: 2mm;
 }
 
 .sgi-print-avoid-break {
@@ -370,7 +375,9 @@
 
   body {
     margin: 0 !important;
-    padding: 10mm 11mm !important;
+    padding: 8mm 0 4mm 0 !important;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
   }
 
   main {

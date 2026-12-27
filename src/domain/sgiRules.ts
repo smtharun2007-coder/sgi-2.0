@@ -812,6 +812,82 @@ export const SUBJECT_GRADE_OPTIONS = [
 
 export type SubjectGradeOption = (typeof SUBJECT_GRADE_OPTIONS)[number];
 
+/**
+ * Official institutional Grade Point mapping:
+ * S=10, A+=9, A=8, B+=7, B=6.5, C+=6, C=5, U=0, SC=0; AB/WH/WC have no numeric grade point (---).
+ */
+export const SUBJECT_GRADE_POINTS: Record<SubjectGradeOption, number | null> = {
+  S: 10,
+  "A+": 9,
+  A: 8,
+  "B+": 7,
+  B: 6.5,
+  "C+": 6,
+  C: 5,
+  U: 0,
+  SC: 0,
+  AB: null,
+  WH: null,
+  WC: null,
+};
+
+/**
+ * Returns the numeric Grade Point for a letter grade, or null when ungraded / AB / WH / WC.
+ */
+export function getSubjectGradePoint(grade: string | null | undefined): number | null {
+  if (!grade) return null;
+  const normalized = grade.trim().toUpperCase();
+  if (!normalized) return null;
+  if (Object.prototype.hasOwnProperty.call(SUBJECT_GRADE_POINTS, normalized)) {
+    return SUBJECT_GRADE_POINTS[normalized as SubjectGradeOption];
+  }
+  return null;
+}
+
+export interface CreditPointTotalSummary {
+  totalCredits: number;
+  gradedCredits: number;
+  totalCreditPoints: number;
+  gpa: number | null;
+}
+
+/**
+ * Computes total credits, total (credit * gradePoint), and weighted GPA/CGPA
+ * across subjects with numeric grade points.
+ */
+export function calculateCreditPointTotalSummary(
+  rows: ReadonlyArray<{ credits: number; grade: string | null | undefined }>
+): CreditPointTotalSummary {
+  let totalCredits = 0;
+  let gradedCredits = 0;
+  let totalCreditPoints = 0;
+
+  for (const row of rows) {
+    const cr = Number.isFinite(row.credits) && row.credits >= 0 ? row.credits : 0;
+    totalCredits += cr;
+    const gp = getSubjectGradePoint(row.grade);
+    if (gp !== null) {
+      gradedCredits += cr;
+      totalCreditPoints += cr * gp;
+    }
+  }
+
+  const roundedTotalCredits = round2(totalCredits);
+  const roundedGradedCredits = round2(gradedCredits);
+  const roundedTotalCreditPoints = round2(totalCreditPoints);
+  const gpa =
+    roundedGradedCredits > 0
+      ? round2(roundedTotalCreditPoints / roundedGradedCredits)
+      : null;
+
+  return {
+    totalCredits: roundedTotalCredits,
+    gradedCredits: roundedGradedCredits,
+    totalCreditPoints: roundedTotalCreditPoints,
+    gpa,
+  };
+}
+
 export interface FinalCaSubjectEntryInput {
   id: string;
   code: string;

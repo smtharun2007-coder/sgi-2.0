@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  calculateCreditPointTotalSummary,
+  getSubjectGradePoint,
+} from "./sgiRules";
 
 function makeDashboardQueryClient(config: {
   batchNo?: string;
@@ -393,5 +397,53 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(semesterDetailSrc).toContain("Previous Semester GPA (0–10)");
     expect(workflowServiceSrc).toContain("final_ca_max_marks");
     expect(liveServiceSrc).toContain("final_ca_max_marks");
+  });
+
+  it("formats All Subject Performance Report with grades, short names, NC legend, CA Rank, semester/internal/credit order, and no Performance bar column", () => {
+    const reportsPageSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/reports/ReportsPage.tsx"),
+      "utf8"
+    );
+
+    expect(reportsPageSrc).toContain("sortSubjectsDefaultOrder(sem.subjects)");
+    expect(reportsPageSrc).toContain("rankByCaPct");
+    expect(reportsPageSrc).toContain(">CA Rank</th>");
+    expect(reportsPageSrc).toContain("NO CAT Exams");
+    expect(reportsPageSrc).toContain('item.avgCat !== null ? item.avgCat : "NC"');
+    expect(reportsPageSrc).toContain('item.grade ?? "—"');
+    expect(reportsPageSrc).not.toContain(">Performance</th>");
+    expect(reportsPageSrc).toContain('{ label: "CGPA", val: computedSubjectCgpa }');
+    expect(reportsPageSrc).toContain("CA Marks: ${bestSubject.caScored}/${bestSubject.caMax}");
+    expect(reportsPageSrc).toContain("CA Marks: ${worstSubject.caScored}/${worstSubject.caMax}");
+    expect(reportsPageSrc).toContain(">GP</th>");
+    expect(reportsPageSrc).toContain(">Cr × GP</th>");
+    expect(reportsPageSrc).toContain("calculateCreditPointTotalSummary");
+  });
+
+  it("maps official grade points (S=10, A+=9, A=8, B+=7, B=6.5, C+=6, C=5, U=0, SC=0, AB/WH/WC=null) and computes weighted GPA/CGPA", () => {
+    expect(getSubjectGradePoint("S")).toBe(10);
+    expect(getSubjectGradePoint("A+")).toBe(9);
+    expect(getSubjectGradePoint("A")).toBe(8);
+    expect(getSubjectGradePoint("B+")).toBe(7);
+    expect(getSubjectGradePoint("B")).toBe(6.5);
+    expect(getSubjectGradePoint("C+")).toBe(6);
+    expect(getSubjectGradePoint("C")).toBe(5);
+    expect(getSubjectGradePoint("U")).toBe(0);
+    expect(getSubjectGradePoint("SC")).toBe(0);
+    expect(getSubjectGradePoint("AB")).toBeNull();
+    expect(getSubjectGradePoint("WH")).toBeNull();
+    expect(getSubjectGradePoint("WC")).toBeNull();
+
+    const summary = calculateCreditPointTotalSummary([
+      { credits: 4, grade: "A+" }, // 36
+      { credits: 3, grade: "B" },  // 19.5
+      { credits: 1, grade: "S" },  // 10
+      { credits: 0, grade: "SC" }, // 0
+      { credits: 2, grade: "AB" }, // excluded from gradedCredits
+    ]);
+    expect(summary.totalCredits).toBe(10);
+    expect(summary.gradedCredits).toBe(8);
+    expect(summary.totalCreditPoints).toBe(65.5);
+    expect(summary.gpa).toBe(8.19);
   });
 });
