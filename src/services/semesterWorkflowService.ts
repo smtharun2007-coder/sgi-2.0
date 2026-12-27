@@ -1771,6 +1771,12 @@ export function mapLiveStudentWorkflowBundle(params: {
           s.final_ca_marks !== null && s.final_ca_marks !== undefined
             ? Number.parseFloat(String(s.final_ca_marks))
             : null;
+        const caMaxRaw =
+          s.final_ca_max_marks !== null && s.final_ca_max_marks !== undefined
+            ? Number.parseFloat(String(s.final_ca_max_marks))
+            : null;
+        const subCaMax =
+          caMaxRaw !== null && Number.isFinite(caMaxRaw) && caMaxRaw > 0 ? caMaxRaw : caMax;
         return {
           id: String(s.id),
           semesterNumber: Number(s.semester_no ?? params.semesterNo),
@@ -1791,7 +1797,7 @@ export function mapLiveStudentWorkflowBundle(params: {
           assignmentOrPractical: { state: "not_published" },
           finalCa:
             caVal !== null && Number.isFinite(caVal)
-              ? { state: "published", score: caVal, maxScore: caMax }
+              ? { state: "published", score: caVal, maxScore: subCaMax }
               : { state: "not_published" },
           endSemExam: { state: "not_published" },
           grade: s.grade ? String(s.grade) : null,
@@ -2404,7 +2410,7 @@ export const supabaseSemesterWorkflowApi = {
       client
         .from("student_subject_records")
         .select(
-          "id, semester_no, code, full_name, short_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, grade"
+          "id, semester_no, code, full_name, short_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, final_ca_max_marks, grade"
         )
         .eq("workflow_id", wfRow.id)
         .order("code", { ascending: true }),
@@ -2736,7 +2742,7 @@ export const supabaseSemesterWorkflowApi = {
       client
         .from("student_subject_records")
         .select(
-          "id, workflow_id, semester_no, code, full_name, short_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, grade"
+          "id, workflow_id, semester_no, code, full_name, short_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, final_ca_max_marks, grade"
         )
         .eq("student_id", studentId)
         .order("semester_no", { ascending: true })
@@ -2986,7 +2992,12 @@ export const supabaseSemesterWorkflowApi = {
 
   async submitFinalCaAndGrades(
     workflowId: string,
-    entries: Array<{ subject_record_id: string; final_ca_marks: number; grade: string }>,
+    entries: Array<{
+      subject_record_id: string;
+      final_ca_marks: number;
+      final_ca_max_marks?: number;
+      grade: string;
+    }>,
     remarks?: string
   ) {
     const client = getSupabaseClient();
@@ -3385,7 +3396,7 @@ export const supabaseSemesterWorkflowApi = {
       const { data: subjRows, error: subjErr } = await client
         .from("student_subject_records")
         .select(
-          "code, full_name, is_internal, credits, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks"
+          "code, full_name, is_internal, credits, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, final_ca_max_marks"
         )
         .eq("workflow_id", latestWf.id)
         .order("code", { ascending: true });
@@ -3417,7 +3428,13 @@ export const supabaseSemesterWorkflowApi = {
 
       subjects = sortSubjectsDefaultOrder(
         ((subjRows ?? []) as Array<Record<string, any>>).map((s) => {
-          const finalCaPercent = toFiniteNullable(s.final_ca_marks);
+          const caScored = toFiniteNullable(s.final_ca_marks);
+          const caMaxRaw = toFiniteNullable(s.final_ca_max_marks);
+          const caMaxVal = caMaxRaw !== null && caMaxRaw > 0 ? caMaxRaw : 100;
+          const finalCaPercent =
+            caScored !== null && caScored >= 0 && caScored <= caMaxVal
+              ? Math.round((caScored / caMaxVal) * 10000) / 100
+              : null;
           return {
             code: String(s.code ?? ""),
             name: String(s.full_name ?? s.code ?? ""),

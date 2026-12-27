@@ -185,7 +185,7 @@ export async function fetchLiveStudentAcademicsOverview(
     client
       .from("student_subject_records")
       .select(
-        "id, workflow_id, semester_no, code, full_name, short_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, grade"
+        "id, workflow_id, semester_no, code, full_name, short_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, final_ca_max_marks, grade"
       )
       .eq("student_id", studentId)
       .neq("credit_status", "REMOVED")
@@ -285,6 +285,12 @@ export async function fetchLiveStudentAcademicsOverview(
             s.final_ca_marks !== null && s.final_ca_marks !== undefined
               ? Number.parseFloat(String(s.final_ca_marks))
               : null;
+          const caMaxRaw =
+            s.final_ca_max_marks !== null && s.final_ca_max_marks !== undefined
+              ? Number.parseFloat(String(s.final_ca_max_marks))
+              : null;
+          const subCaMax =
+            caMaxRaw !== null && Number.isFinite(caMaxRaw) && caMaxRaw > 0 ? caMaxRaw : caMax;
           const code = String(s.code);
           const fullName = String(s.full_name);
           const catalogShort =
@@ -312,7 +318,7 @@ export async function fetchLiveStudentAcademicsOverview(
             assignmentOrPractical: { state: "not_applicable" },
             finalCa:
               caVal !== null && Number.isFinite(caVal)
-                ? { state: "published", score: caVal, maxScore: caMax }
+                ? { state: "published", score: caVal, maxScore: subCaMax }
                 : { state: "not_published" },
             endSemExam: { state: "not_applicable" },
             grade: s.grade ? String(s.grade) : null,

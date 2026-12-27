@@ -1366,6 +1366,7 @@ export function SemesterDetailPage() {
           subjectsState.map((sub) => ({
             subject_record_id: sub.id,
             final_ca_marks: validation.validated[sub.id].scored,
+            final_ca_max_marks: validation.validated[sub.id].max,
             grade: validation.validated[sub.id].grade,
           })),
           `GPA: ${parsedGpa.toFixed(2)}, CGPA: ${parsedCgpa.toFixed(2)}`

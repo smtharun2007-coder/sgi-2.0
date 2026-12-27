@@ -364,4 +364,30 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(reportsPageSrc).toContain("sub.shortName || sub.name");
     expect(reportsPageSrc).toContain("matched?.shortName || sub.subject");
   });
+
+  it("persists and reads per-subject final_ca_max_marks across Migration 0044, SemesterDetailPage, and workflow services", () => {
+    const sql0044 = fs.readFileSync(
+      path.join(process.cwd(), "supabase/migrations/202612060044_per_subject_final_ca_max_marks.sql"),
+      "utf8"
+    );
+    const semesterDetailSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/academics/SemesterDetailPage.tsx"),
+      "utf8"
+    );
+    const workflowServiceSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/services/semesterWorkflowService.ts"),
+      "utf8"
+    );
+    const liveServiceSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/services/liveStudentPortalService.ts"),
+      "utf8"
+    );
+
+    expect(sql0044).toContain("ADD COLUMN IF NOT EXISTS final_ca_max_marks numeric(8,2)");
+    expect(sql0044).toContain("COALESCE(NULLIF(final_ca_max_marks, 0), v_cfg.ca_max)");
+    expect(sql0044).toContain("SET final_ca_marks = v_ca,\n           final_ca_max_marks = v_entry_ca_max");
+    expect(semesterDetailSrc).toContain("final_ca_max_marks: validation.validated[sub.id].max");
+    expect(workflowServiceSrc).toContain("final_ca_max_marks");
+    expect(liveServiceSrc).toContain("final_ca_max_marks");
+  });
 });
