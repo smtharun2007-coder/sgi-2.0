@@ -58,6 +58,7 @@ export interface SemesterSubjectRecord {
   semesterNumber: number;
   code: string;
   name: string;
+  shortName?: string | null;
   category: "Core Theory" | "Lab / Practical" | "Open Elective" | "Professional Elective" | "Audit / Seminar";
   credits: number;
   isInternal: boolean;
@@ -112,6 +113,7 @@ export interface SgiPillarBreakdown {
 export interface SubjectMarkRow {
   code: string;
   name: string;
+  shortName?: string | null;
   credits: number;
   isInternal: boolean;
   cat1: number | "NIL" | null;

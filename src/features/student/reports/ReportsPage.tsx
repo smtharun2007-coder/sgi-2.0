@@ -80,7 +80,7 @@ const REPORT_OPTIONS: Array<{ id: ReportType; label: string; group: string }> = 
 function formatCell(cell: MarkCellValue, normalizeTo100 = false): string {
   if (cell.state === "published") {
     return normalizeTo100
-      ? `${normalizeCatScoreTo100(cell.score, cell.maxScore)}/100`
+      ? String(normalizeCatScoreTo100(cell.score, cell.maxScore))
       : String(cell.score);
   }
   if (cell.state === "absent") return "AB";
@@ -166,6 +166,7 @@ export function ReportsPage() {
         return {
           code: sub.code,
           name: sub.name,
+          shortName: sub.shortName ?? null,
           credits: sub.credits,
           isInternal: sub.isInternal,
           cat1: toSubjectCatVal(sub.cat1, c1),
@@ -325,12 +326,15 @@ export function ReportsPage() {
     })
   );
 
-  const semesterCatChartData = semesterInternalSubjects.map((sub) => ({
-    subject: sub.name.length > 18 ? `${sub.name.slice(0, 16)}…` : sub.name,
-    cat1: sub.cat1.state === "published" ? normalizeCatScoreTo100(sub.cat1.score, sub.cat1.maxScore) : 0,
-    cat2: sub.cat2.state === "published" ? normalizeCatScoreTo100(sub.cat2.score, sub.cat2.maxScore) : 0,
-    cat3: sub.cat3.state === "published" ? normalizeCatScoreTo100(sub.cat3.score, sub.cat3.maxScore) : 0,
-  }));
+  const semesterCatChartData = semesterInternalSubjects.map((sub) => {
+    const label = sub.shortName || sub.name;
+    return {
+      subject: label.length > 18 ? `${label.slice(0, 16)}…` : label,
+      cat1: sub.cat1.state === "published" ? normalizeCatScoreTo100(sub.cat1.score, sub.cat1.maxScore) : 0,
+      cat2: sub.cat2.state === "published" ? normalizeCatScoreTo100(sub.cat2.score, sub.cat2.maxScore) : 0,
+      cat3: sub.cat3.state === "published" ? normalizeCatScoreTo100(sub.cat3.score, sub.cat3.maxScore) : 0,
+    };
+  });
 
   const completedSemesters = allSemesters.filter((s) => s.sgiScore !== null);
   const trendCount = allTrends.length;
@@ -376,7 +380,7 @@ export function ReportsPage() {
           return {
             sem: sem.semesterNumber,
             code: sub.code,
-            name: sub.name,
+            name: sub.shortName || sub.name,
             avgCat: catSummary.percentage ?? 0,
             caPct,
           };
@@ -402,7 +406,7 @@ export function ReportsPage() {
       return {
         id: sub.id,
         code: sub.code,
-        subject: sub.subject,
+        subject: matched?.shortName || sub.subject,
         isInternal: matched?.isInternal ?? sub.isInternal,
         credits: matched?.credits ?? sub.credits ?? 0,
         conducted: sub.conducted,
@@ -616,9 +620,9 @@ export function ReportsPage() {
             ==================================================================== */}
         <div className="sgi-print-sheet mx-auto max-w-[900px] border border-[#ddd] bg-white p-4 text-[13px] text-[#333] shadow-sm sm:p-[30px] print:border-0 print:p-0 print:shadow-none">
           {/* REPORT HEADER (matches print_report / print_dashboard / print_subjects) */}
-          <div className="sgi-print-avoid-break mb-5 flex flex-wrap items-start justify-between gap-4 border-b-[3px] border-[#1a1a2e] pb-4">
-            <div className="flex items-start gap-5">
-              <div className="flex h-[180px] w-[132px] shrink-0 items-center justify-center overflow-hidden rounded-[6px] border-2 border-[#1a1a2e] bg-[#f8f9fa]">
+          <div className="sgi-print-avoid-break mb-5 flex flex-wrap items-start justify-between gap-4 border-b-[3px] border-[#1a1a2e] pb-4 sm:flex-nowrap print:flex-nowrap">
+            <div className="flex min-w-0 items-start gap-4 sm:gap-5">
+              <div className="flex h-[165px] w-[124px] shrink-0 items-center justify-center overflow-hidden rounded-[6px] border-2 border-[#1a1a2e] bg-[#f8f9fa] print:h-[156px] print:w-[116px]">
                 {resolvedProfile.photoUrl ? (
                   <img
                     src={resolvedProfile.photoUrl}
@@ -647,7 +651,7 @@ export function ReportsPage() {
               </div>
             </div>
 
-            <div className="ml-auto text-right">
+            <div className="ml-auto shrink-0 text-right">
               <img
                 src="/assets/branding/th-logo-2.png"
                 alt="TH Logo 2"
@@ -672,22 +676,21 @@ export function ReportsPage() {
           {reportType === "semester_academic" && (
             <div>
               <SectionHeading>Subject Marks — Semester {selectedSemNo}</SectionHeading>
-              <div className="overflow-x-auto">
-                <table className="mb-4 w-full border-collapse text-[12px]">
-                  <thead>
+              <div className="overflow-x-auto print:overflow-visible">
+                <table className="mb-4 w-full border-collapse text-[11.5px] tabular-nums print:text-[10.5px]">
+                  <thead className="table-header-group">
                     <tr>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-left text-white">Subject Name</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-left text-white">Code</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">Credits</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 1 (100)</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 2 (100)</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CAT 3 (100)</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">Total</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">%</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CA Scored</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CA Max</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">CA %</th>
-                      <th className="bg-[#1a1a2e] px-2.5 py-2 text-center text-white">Grade</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-left text-white">Subject</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-left text-white">Code</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Cr</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CAT 1 (100)</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CAT 2 (100)</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CAT 3 (100)</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Total</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">%</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CA Marks</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CA %</th>
+                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Grade</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -714,49 +717,46 @@ export function ReportsPage() {
                           : null;
                       return (
                         <tr key={sub.id} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
-                          <td className="border-b border-[#eee] px-2.5 py-2 font-medium text-[#1a1a2e]">
-                            {sub.name}
+                          <td className="border-b border-[#eee] px-2 py-2 font-medium text-[#1a1a2e]">
+                            {sub.shortName || sub.name}
                           </td>
-                          <td className="border-b border-[#eee] px-2.5 py-2 font-mono">{sub.code}</td>
-                          <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                          <td className="border-b border-[#eee] px-2 py-2 font-mono whitespace-nowrap">{sub.code}</td>
+                          <td className="border-b border-[#eee] px-2 py-2 text-center">
                             {sub.credits}
                           </td>
                           {sub.isInternal ? (
                             <>
-                              <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                              <td className="border-b border-[#eee] px-2 py-2 text-center">
                                 {formatCell(sub.cat1, true)}
                               </td>
-                              <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                              <td className="border-b border-[#eee] px-2 py-2 text-center">
                                 {formatCell(sub.cat2, true)}
                               </td>
-                              <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                              <td className="border-b border-[#eee] px-2 py-2 text-center">
                                 {formatCell(sub.cat3, true)}
                               </td>
-                              <td className="border-b border-[#eee] px-2.5 py-2 text-center font-semibold">
+                              <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold">
                                 {catSummary.conducted > 0 ? catSummary.total : "—"}
                               </td>
-                              <td className="border-b border-[#eee] px-2.5 py-2 text-center">
+                              <td className="border-b border-[#eee] px-2 py-2 text-center whitespace-nowrap">
                                 {catSummary.percentage !== null ? `${catSummary.percentage}%` : "—"}
                               </td>
                             </>
                           ) : (
                             <td
                               colSpan={5}
-                              className="border-b border-[#eee] px-2.5 py-2 text-center text-[#999]"
+                              className="border-b border-[#eee] px-2 py-2 text-center text-[#999]"
                             >
                               No Internal
                             </td>
                           )}
-                          <td className="border-b border-[#eee] px-2.5 py-2 text-center">
-                            {caScored ?? "—"}
+                          <td className="border-b border-[#eee] px-2 py-2 text-center whitespace-nowrap">
+                            {caScored !== null && caMax !== null ? `${caScored}/${caMax}` : caScored ?? "—"}
                           </td>
-                          <td className="border-b border-[#eee] px-2.5 py-2 text-center">
-                            {caMax ?? "—"}
-                          </td>
-                          <td className="border-b border-[#eee] px-2.5 py-2 text-center font-semibold">
+                          <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold whitespace-nowrap">
                             {caPercent !== null ? `${caPercent}%` : "—"}
                           </td>
-                          <td className="border-b border-[#eee] px-2.5 py-2 text-center font-semibold text-[#1a1a2e]">
+                          <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold text-[#1a1a2e] whitespace-nowrap">
                             {sub.grade ?? "—"}
                           </td>
                         </tr>
@@ -768,7 +768,7 @@ export function ReportsPage() {
 
               {/* CAT Summary Cards (3 equal 2px #1a1a2e bordered boxes) */}
               {semesterCatTotals.cat1Max > 0 && (
-                <div className="sgi-print-avoid-break my-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sgi-print-avoid-break my-4 grid grid-cols-1 gap-3 sm:grid-cols-3 print:grid-cols-3">
                   {[
                     {
                       label: "CAT 1 Total",
@@ -855,7 +855,7 @@ export function ReportsPage() {
               {/* Academic Summary */}
               <div className="sgi-print-avoid-break">
                 <SectionHeading>Academic Summary</SectionHeading>
-                <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4 print:grid-cols-4">
                   <div className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center">
                     <label className="mb-1 block text-[11px] uppercase text-[#888]">GPA</label>
                     <span className="text-[22px] font-bold text-[#1a1a2e]">
@@ -891,7 +891,7 @@ export function ReportsPage() {
                   {selectedSemesterPillars.length > 0 && (
                     <>
                       <SectionHeading>SGI Component Scores</SectionHeading>
-                      <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                      <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-5 print:grid-cols-5">
                         {selectedSemesterPillars.map((pillar) => (
                           <div
                             key={pillar.pillar}
@@ -1229,10 +1229,10 @@ export function ReportsPage() {
                   {resolvedProfile.catRows.map((sub, i) => (
                     <tr key={sub.code} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
                       <td className="border-b border-[#eee] px-3 py-2 font-mono">{sub.code}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 font-medium">{sub.name}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat1 === "number" ? `${sub.cat1}/100` : (sub.cat1 ?? "—")}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat2 === "number" ? `${sub.cat2}/100` : (sub.cat2 ?? "—")}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat3 === "number" ? `${sub.cat3}/100` : (sub.cat3 ?? "—")}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 font-medium">{sub.shortName || sub.name}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat1 === "number" ? sub.cat1 : (sub.cat1 ?? "—")}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat2 === "number" ? sub.cat2 : (sub.cat2 ?? "—")}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat3 === "number" ? sub.cat3 : (sub.cat3 ?? "—")}</td>
                       <td className="border-b border-[#eee] px-3 py-2 text-center font-semibold">
                         {sub.finalCaPercent !== null ? `${sub.finalCaPercent}%` : "—"}
                       </td>
@@ -1362,7 +1362,7 @@ export function ReportsPage() {
           <div className="sgi-print-avoid-break mt-7 rounded-[8px] border border-[#ddd] px-5 py-4">
             <p className="text-[12px] leading-[1.8] text-[#444]">{declarationText}</p>
 
-            <div className="mt-9 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+            <div className="mt-9 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between print:flex-row print:items-end print:justify-between">
               {/* Student Signature Box — placed automatically by default using uploaded student image */}
               <div className="text-center sm:flex-[0.7]">
                 <div className="mb-1 flex h-[50px] items-end justify-center">

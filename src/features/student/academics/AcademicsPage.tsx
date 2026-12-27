@@ -191,6 +191,7 @@ export function AcademicsPage() {
   const [newSubjects, setNewSubjects] = React.useState<
     Array<{
       name: string;
+      shortName?: string;
       code: string;
       credits: string;
       subjectType: "Theory" | "Lab" | "Integrated" | "Elective";
@@ -246,6 +247,7 @@ export function AcademicsPage() {
             catalog.map((c) => ({
               code: c.code,
               name: c.fullName,
+              shortName: c.shortName,
               credits: String(c.credits),
               subjectType: c.subjectType,
               internal: c.isInternal ? "yes" : "no",
@@ -479,7 +481,7 @@ export function AcademicsPage() {
         preparedSubjects.push({
           code,
           fullName,
-          shortName: fullName.slice(0, 16),
+          shortName: (row.shortName?.trim() || fullName).slice(0, 16),
           subjectType: row.subjectType,
           credits,
           isInternal: row.internal === "yes",

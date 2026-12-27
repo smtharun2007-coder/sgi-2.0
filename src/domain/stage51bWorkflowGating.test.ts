@@ -1058,7 +1058,7 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
       });
 
       expect(capturedSelect).toBe(
-        "id, workflow_id, semester_no, code, full_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, grade"
+        "id, workflow_id, semester_no, code, full_name, short_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, grade"
       );
       expect(capturedReqSelect).toBe(
         "id, workflow_id, semester_no, approval_type, status, student_remarks, reviewer_remarks, created_at, reviewed_at"

@@ -354,5 +354,14 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(reportsPageSrc).toContain("SGI Component Scores");
     expect(reportsPageSrc).toContain(">Grade</th>");
     expect(reportsPageSrc).toContain('sub.grade ?? "—"');
+    expect(reportsPageSrc).not.toContain("normalizeCatScoreTo100(cell.score, cell.maxScore)}/100");
+    expect(reportsPageSrc).not.toContain("${sub.cat1}/100");
+    expect(reportsPageSrc).toContain(">CA Marks</th>");
+    expect(reportsPageSrc).not.toContain(">CA Scored</th>");
+    expect(reportsPageSrc).not.toContain(">CA Max</th>");
+    expect(reportsPageSrc).toContain("`${caScored}/${caMax}`");
+    expect(liveServiceSrc).toContain("resolveSubjectShortName");
+    expect(reportsPageSrc).toContain("sub.shortName || sub.name");
+    expect(reportsPageSrc).toContain("matched?.shortName || sub.subject");
   });
 });

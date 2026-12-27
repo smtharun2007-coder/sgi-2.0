@@ -148,6 +148,23 @@ export interface LiveStudentAcademicsOverview {
   openBatchSemesters?: LiveBatchSemesterAvailability[];
 }
 
+function resolveSubjectShortName(
+  catalogShortName: unknown,
+  recordShortName: unknown,
+  fullName: string
+): string | null {
+  const cat = typeof catalogShortName === "string" ? catalogShortName.trim() : "";
+  if (cat) return cat;
+  const rawRec = typeof recordShortName === "string" ? recordShortName : "";
+  const rec = rawRec.trim();
+  if (!rec) return null;
+  // Ignore 16-char prefix slices auto-generated from full_name when no real short_name existed
+  if (rawRec.length === 16 && fullName.length > 16 && fullName.startsWith(rawRec)) {
+    return null;
+  }
+  return rec;
+}
+
 export async function fetchLiveStudentAcademicsOverview(
   session: MockUserSession | null | undefined
 ): Promise<LiveStudentAcademicsOverview> {
@@ -157,7 +174,7 @@ export async function fetchLiveStudentAcademicsOverview(
     throw new Error("Authenticated student user ID is missing.");
   }
 
-  const [wfRes, subjRes, acadRes, reqRes, identity, activeRuleRes] = await Promise.all([
+  const [wfRes, subjRes, acadRes, reqRes, identity, activeRuleRes, catalogRes] = await Promise.all([
     client
       .from("student_semester_workflows")
       .select(
@@ -168,7 +185,7 @@ export async function fetchLiveStudentAcademicsOverview(
     client
       .from("student_subject_records")
       .select(
-        "id, workflow_id, semester_no, code, full_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, grade"
+        "id, workflow_id, semester_no, code, full_name, short_name, subject_type, credits, category, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, grade"
       )
       .eq("student_id", studentId)
       .neq("credit_status", "REMOVED")
@@ -193,6 +210,12 @@ export async function fetchLiveStudentAcademicsOverview(
       .select("cat1_max_marks, cat2_max_marks, cat3_max_marks, ca_max_marks")
       .eq("is_active", true)
       .maybeSingle(),
+    Promise.resolve(
+      client
+        .from("subjects")
+        .select("semester_no, code, short_name, department, batch_no, is_active")
+        .eq("is_active", true)
+    ).catch(() => ({ data: [], error: null })),
   ]);
 
   if (wfRes.error) throw new Error(wfRes.error.message);
@@ -205,6 +228,37 @@ export async function fetchLiveStudentAcademicsOverview(
   const acadRows = (acadRes.data ?? []) as Array<Record<string, any>>;
   const reqRows = (reqRes.data ?? []) as Array<Record<string, any>>;
   const defaultRule = (activeRuleRes.data ?? {}) as Record<string, any>;
+  const catalogRows =
+    !catalogRes?.error && Array.isArray(catalogRes?.data)
+      ? (catalogRes.data as Array<Record<string, any>>)
+      : [];
+
+  const catalogTargetDept = (identity?.student?.department || session?.department || "").trim().toUpperCase();
+  const catalogTargetBatch = (identity?.student?.batchNo || session?.batch || "").trim().toUpperCase();
+  const catalogShortBySemCode = new Map<string, { priority: number; shortName: string }>();
+  const catalogShortByCode = new Map<string, { priority: number; shortName: string }>();
+
+  for (const row of catalogRows) {
+    const code = String(row.code ?? "").trim().toUpperCase();
+    const shortName = String(row.short_name ?? "").trim();
+    if (!code || !shortName) continue;
+    const rowDept = String(row.department ?? "").trim().toUpperCase();
+    if (catalogTargetDept && rowDept && rowDept !== catalogTargetDept && rowDept !== "ALL") continue;
+    const rowBatch = String(row.batch_no ?? "").trim().toUpperCase();
+    if (catalogTargetBatch && rowBatch && rowBatch !== catalogTargetBatch && rowBatch !== "ALL") continue;
+    const priority =
+      (catalogTargetBatch && rowBatch === catalogTargetBatch ? 0 : 2) +
+      (catalogTargetDept && rowDept === catalogTargetDept ? 0 : 1);
+    const semKey = `${Number(row.semester_no ?? 0)}:${code}`;
+    const existingSem = catalogShortBySemCode.get(semKey);
+    if (!existingSem || priority < existingSem.priority) {
+      catalogShortBySemCode.set(semKey, { priority, shortName });
+    }
+    const existingCode = catalogShortByCode.get(code);
+    if (!existingCode || priority < existingCode.priority) {
+      catalogShortByCode.set(code, { priority, shortName });
+    }
+  }
 
   const acadBySem = new Map<number, Record<string, any>>();
   for (const row of acadRows) {
@@ -231,11 +285,18 @@ export async function fetchLiveStudentAcademicsOverview(
             s.final_ca_marks !== null && s.final_ca_marks !== undefined
               ? Number.parseFloat(String(s.final_ca_marks))
               : null;
+          const code = String(s.code);
+          const fullName = String(s.full_name);
+          const catalogShort =
+            catalogShortBySemCode.get(`${semNo}:${code.trim().toUpperCase()}`)?.shortName ??
+            catalogShortByCode.get(code.trim().toUpperCase())?.shortName;
+          const shortName = resolveSubjectShortName(catalogShort, s.short_name, fullName);
           return {
             id: String(s.id),
             semesterNumber: semNo,
-            code: String(s.code),
-            name: String(s.full_name),
+            code,
+            name: fullName,
+            shortName,
             category: mapSubjectCategory(s.category, s.subject_type),
             credits: Number(s.credits ?? 0),
             isInternal: Boolean(s.is_internal ?? true),
