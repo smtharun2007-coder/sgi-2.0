@@ -16,7 +16,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { formatDateDDMMYYYY, formatDateTime12h } from "@/lib/dateTimeFormat";
+import { formatDateDDMMYYYY, formatDateTime12h, formatLocalIsoDate } from "@/lib/dateTimeFormat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -415,14 +415,14 @@ export function MentorAttendancePage() {
   } | null>(null);
   const [liveTtDeleteReason, setLiveTtDeleteReason] = React.useState("");
   const [liveCalRuleKind, setLiveCalRuleKind] = React.useState<"HOLIDAY" | "SPECIAL_WORKING">("HOLIDAY");
-  const [liveCalDate, setLiveCalDate] = React.useState(() => new Date().toISOString().slice(0, 10));
+  const [liveCalDate, setLiveCalDate] = React.useState(() => formatLocalIsoDate());
   const [liveCalHolidayDates, setLiveCalHolidayDates] = React.useState<string[]>([]);
   const [liveCalHolidayType, setLiveCalHolidayType] = React.useState<"PLANNED_HOLIDAY" | "SPECIAL_HOLIDAY">("PLANNED_HOLIDAY");
   const [liveCalTemplateDay, setLiveCalTemplateDay] = React.useState<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat">("Mon");
   const [liveCalReason, setLiveCalReason] = React.useState("");
   const [liveConfirmNoHolidays, setLiveConfirmNoHolidays] = React.useState(false);
   const [mentorMonthCursor, setMentorMonthCursor] = React.useState(() =>
-    new Date().toISOString().slice(0, 7)
+    formatLocalIsoDate().slice(0, 7)
   );
   const [mentorTtViewMode, setMentorTtViewMode] = React.useState<"weekly" | "monthly">("weekly");
   const [liveSlotDialogOpen, setLiveSlotDialogOpen] = React.useState(false);
@@ -435,7 +435,7 @@ export function MentorAttendancePage() {
   const [liveTtRoom, setLiveTtRoom] = React.useState("");
 
   const [liveAltType, setLiveAltType] = React.useState<DailyAlterationType>("FACULTY_SUBSTITUTION");
-  const [liveAltDate, setLiveAltDate] = React.useState(() => new Date().toISOString().slice(0, 10));
+  const [liveAltDate, setLiveAltDate] = React.useState(() => formatLocalIsoDate());
   const [liveAltPeriods, setLiveAltPeriods] = React.useState<string[]>(["H1"]);
   const [liveAltCollegeFullDay, setLiveAltCollegeFullDay] = React.useState(false);
   const [liveAltExchangePeriod, setLiveAltExchangePeriod] = React.useState("H5");
@@ -503,7 +503,9 @@ export function MentorAttendancePage() {
   const [selectedBatchCode, setSelectedBatchCode] = React.useState<string>(
     authorizedBatches[0]?.batchCode ?? ""
   );
-  const [selectedDate, setSelectedDate] = React.useState<string>(attState.referenceDateIso);
+  const [selectedDate, setSelectedDate] = React.useState<string>(() =>
+    isLiveSupabase ? formatLocalIsoDate() : attState.referenceDateIso
+  );
 
   React.useEffect(() => {
     if (
@@ -2756,7 +2758,10 @@ export function MentorAttendancePage() {
                           <Input
                             type="date"
                             value={liveAltDate}
-                            onChange={(e) => setLiveAltDate(e.target.value)}
+                            onChange={(e) => {
+                              setLiveAltDate(e.target.value);
+                              if (e.target.value) setSelectedDate(e.target.value);
+                            }}
                             className="mt-1 h-9 text-xs"
                             required
                           />
@@ -2923,38 +2928,50 @@ export function MentorAttendancePage() {
                       </Button>
                     </form>
 
-                    {liveAlterations.length > 0 && (
-                      <div className="space-y-1.5 border-t border-border pt-3">
-                        <div className="font-semibold text-foreground">
-                          Recent Alterations ({liveAlterations.length})
-                        </div>
-                        <div className="max-h-56 space-y-1.5 overflow-y-auto">
-                          {liveAlterations.map((alt) => (
-                            <div
-                              key={alt.id}
-                              className="flex items-start justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 p-2.5"
-                            >
-                              <div>
-                                <div className="font-mono font-semibold text-primary">
-                                  {formatDateDDMMYYYY(alt.effectiveDate)} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
+                    {(() => {
+                      const selectedDateLiveAlterations = liveAlterations.filter(
+                        (alt) => alt.effectiveDate === effectiveLiveDate
+                      );
+                      return (
+                        <div className="space-y-1.5 border-t border-border pt-3">
+                          <div className="font-semibold text-foreground">
+                            Published Daily Alterations — {formatDateDDMMYYYY(effectiveLiveDate)} (
+                            {selectedDateLiveAlterations.length})
+                          </div>
+                          {selectedDateLiveAlterations.length === 0 ? (
+                            <p className="text-muted-foreground">
+                              No daily alterations published for {formatDateDDMMYYYY(effectiveLiveDate)}. Select another date in the calendar or Effective Date field.
+                            </p>
+                          ) : (
+                            <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                              {selectedDateLiveAlterations.map((alt) => (
+                                <div
+                                  key={alt.id}
+                                  className="flex items-start justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 p-2.5"
+                                >
+                                  <div>
+                                    <div className="font-mono font-semibold text-primary">
+                                      {formatDateDDMMYYYY(alt.effectiveDate)} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
+                                    </div>
+                                    <div className="text-muted-foreground">{alt.reason}</div>
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={liveBusy}
+                                    onClick={() => void handleLiveDeleteAlteration(alt.id)}
+                                    className="h-6 px-2 text-[10px] text-destructive"
+                                  >
+                                    Remove
+                                  </Button>
                                 </div>
-                                <div className="text-muted-foreground">{alt.reason}</div>
-                              </div>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                disabled={liveBusy}
-                                onClick={() => void handleLiveDeleteAlteration(alt.id)}
-                                className="h-6 px-2 text-[10px] text-destructive"
-                              >
-                                Remove
-                              </Button>
+                              ))}
                             </div>
-                          ))}
+                          )}
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </CardContent>
                 </Card>
 
@@ -4702,13 +4719,24 @@ export function MentorAttendancePage() {
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
                   <Sparkles className="h-4 w-4 text-primary" />
-                  Published Daily Timetable Alterations
+                  Published Daily Alterations — {formatDateDDMMYYYY(selectedDate)}
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                {attState.alterations
-                  .filter((a) => a.batchCodes.some((bc) => authorizedBatchCodes.has(bc)))
-                  .map((alt) => (
+                {(() => {
+                  const dateScopedAlts = attState.alterations.filter(
+                    (a) =>
+                      a.batchCodes.some((bc) => authorizedBatchCodes.has(bc)) &&
+                      a.effectiveDate === selectedDate
+                  );
+                  if (dateScopedAlts.length === 0) {
+                    return (
+                      <p className="text-xs text-muted-foreground">
+                        No daily alterations published for {formatDateDDMMYYYY(selectedDate)}. Select another date in the calendar above.
+                      </p>
+                    );
+                  }
+                  return dateScopedAlts.map((alt) => (
                     <div
                       key={alt.id}
                       className="rounded-xl border border-border/80 bg-muted/20 p-3.5 text-xs"
@@ -4731,7 +4759,8 @@ export function MentorAttendancePage() {
                       </div>
                       <p className="mt-1.5 text-foreground">{alt.reason}</p>
                     </div>
-                  ))}
+                  ));
+                })()}
               </CardContent>
             </Card>
           </TabsContent>

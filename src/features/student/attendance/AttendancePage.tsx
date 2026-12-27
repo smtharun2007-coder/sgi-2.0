@@ -23,7 +23,7 @@ import {
   YAxis,
 } from "recharts";
 import { AppShell } from "@/components/layout/AppShell";
-import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
+import { formatDateDDMMYYYY, formatLocalIsoDate } from "@/lib/dateTimeFormat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -173,10 +173,10 @@ export function AttendancePage() {
   const [liveDateLogLoading, setLiveDateLogLoading] = React.useState(false);
   const hasAutoSelectedLiveLogDate = React.useRef(false);
   const [timetableSelectedDate, setTimetableSelectedDate] = React.useState<string>(() =>
-    new Date().toISOString().slice(0, 10)
+    formatLocalIsoDate()
   );
   const [timetableMonthCursor, setTimetableMonthCursor] = React.useState<string>(() =>
-    new Date().toISOString().slice(0, 7)
+    formatLocalIsoDate().slice(0, 7)
   );
   const [timetableViewMode, setTimetableViewMode] = React.useState<"monthly" | "weekly">(
     "monthly"
@@ -292,16 +292,6 @@ export function AttendancePage() {
   const studentOds = React.useMemo(
     () => attState.odRequests.filter((o) => o.studentRoll === studentObj.rollNo),
     [attState.odRequests, studentObj.rollNo]
-  );
-
-  const batchAlterations = React.useMemo(
-    () =>
-      attState.alterations.filter(
-        (a) =>
-          a.batchCodes.includes(studentBatch) &&
-          a.effectiveDate >= attState.referenceDateIso
-      ),
-    [attState.alterations, studentBatch, attState.referenceDateIso]
   );
 
   const selectedDateAlterations = React.useMemo(
@@ -632,7 +622,11 @@ export function AttendancePage() {
       specialWorkingDays: [],
     };
     const liveStudentBatch = liveBundle?.batchNo ?? session?.batch ?? "";
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = formatLocalIsoDate();
+    const activeAlterationDate = timetableSelectedDate || todayIso;
+    const selectedDateLiveAlterations = liveAlterations.filter(
+      (alt) => alt.effectiveDate === activeAlterationDate
+    );
     const liveDailySchedule = liveStudentBatch && hasOpenSemester
       ? resolveDailyTimetable({
           date: timetableSelectedDate || todayIso,
@@ -1432,16 +1426,21 @@ export function AttendancePage() {
                 </Card>
               )}
 
-              {liveAlterations.length > 0 && (
-                <Card>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="flex items-center gap-2 text-base">
-                      <Sparkles className="h-4 w-4 text-primary" />
-                      Published Daily Alterations ({liveAlterations.length})
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-2.5">
-                    {liveAlterations.map((alt) => (
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Sparkles className="h-4 w-4 text-primary" />
+                    Published Daily Alterations — {formatDateDDMMYYYY(activeAlterationDate)} (
+                    {selectedDateLiveAlterations.length})
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2.5">
+                  {selectedDateLiveAlterations.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No daily alterations published for {formatDateDDMMYYYY(activeAlterationDate)}. Select another date in the calendar above to check its alterations.
+                    </p>
+                  ) : (
+                    selectedDateLiveAlterations.map((alt) => (
                       <div
                         key={alt.id}
                         className="rounded-xl border border-primary/25 bg-primary/5 p-3 text-xs"
@@ -1456,10 +1455,10 @@ export function AttendancePage() {
                         </div>
                         <p className="mt-1 text-foreground">{alt.reason}</p>
                       </div>
-                    ))}
-                  </CardContent>
-                </Card>
-              )}
+                    ))
+                  )}
+                </CardContent>
+              </Card>
 
               {(liveCalendar.holidays.length > 0 || liveCalendar.specialWorkingDays.length > 0) && (
                 <Card>
@@ -2427,38 +2426,6 @@ export function AttendancePage() {
 
           {/* TAB 4: Weekly Timetable & Approved Daily Alterations */}
           <TabsContent value="timetable" className="space-y-6">
-            {batchAlterations.length > 0 && (
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Sparkles className="h-4 w-4 text-primary" />
-                    Today&apos;s &amp; Upcoming Timetable Alterations ({batchAlterations.length})
-                  </CardTitle>
-                  <p className="text-xs text-muted-foreground">
-                    Only active changes for today ({formatDateDDMMYYYY(attState.referenceDateIso)}) or future dates appear here. Past date changes are visible on their exact date &amp; period in Date &amp; Period Inspector.
-                  </p>
-                </CardHeader>
-                <CardContent className="space-y-2.5">
-                  {batchAlterations.map((alt) => (
-                    <div
-                      key={alt.id}
-                      className="rounded-xl border border-primary/25 bg-primary/5 p-3 text-xs"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono font-bold text-primary">
-                          {formatDateDDMMYYYY(alt.effectiveDate)} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
-                        </span>
-                        <span className="text-[11px] text-muted-foreground">
-                          Published by {alt.publishedByName}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-foreground">{alt.reason}</p>
-                    </div>
-                  ))}
-                </CardContent>
-              </Card>
-            )}
-
             <Card>
               <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2 pb-3">
                 <CardTitle className="text-base">
@@ -2513,6 +2480,40 @@ export function AttendancePage() {
                     timeSlots={attState.timeSlots}
                     saturdayHoliday={attState.calendar.saturdayMode === "HOLIDAY"}
                   />
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Sparkles className="h-4 w-4 text-primary" />
+                  Published Daily Alterations — {formatDateDDMMYYYY(selectedDate)} (
+                  {selectedDateAlterations.length})
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2.5">
+                {selectedDateAlterations.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    No daily alterations published for {formatDateDDMMYYYY(selectedDate)}. Select another date in the calendar above to check its alterations.
+                  </p>
+                ) : (
+                  selectedDateAlterations.map((alt) => (
+                    <div
+                      key={alt.id}
+                      className="rounded-xl border border-primary/25 bg-primary/5 p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-primary">
+                          {formatDateDDMMYYYY(alt.effectiveDate)} · {alt.periodCode} · {alt.type.replace(/_/g, " ")}
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">
+                          Published by {alt.publishedByName}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-foreground">{alt.reason}</p>
+                    </div>
+                  ))
                 )}
               </CardContent>
             </Card>

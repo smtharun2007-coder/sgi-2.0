@@ -169,25 +169,6 @@ export function AttendanceDateFilterBar({
             onChange={(e) => onChange({ ...value, mode: "single", singleDate: e.target.value })}
             className="h-8 w-40 font-mono text-xs"
           />
-          {distinctRecent.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="text-[11px] text-muted-foreground">Quick select:</span>
-              {distinctRecent.map((dt) => (
-                <button
-                  key={dt}
-                  type="button"
-                  onClick={() => onChange({ ...value, mode: "single", singleDate: dt })}
-                  className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
-                    value.singleDate === dt
-                      ? "border-primary bg-primary/15 font-semibold text-primary"
-                      : "border-border bg-card text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {formatDateDDMMYYYY(dt)}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       )}
 

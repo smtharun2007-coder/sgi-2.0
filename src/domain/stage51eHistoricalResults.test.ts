@@ -583,9 +583,32 @@ describe("Stage 5.1E — Historical & Invalidated Academic Results UI", () => {
     expect(panelTsx).not.toContain("reopenStep");
     expect(panelTsx).not.toContain("decide_academic_approval");
 
-    expect(semesterTsx).toContain("HistoricalAcademicResultsPanel");
+    const studentAcademicsTsx = fs.readFileSync(
+      path.join(ROOT_DIR, "src/features/student/academics/AcademicsPage.tsx"),
+      "utf8"
+    );
+    expect(studentAcademicsTsx).toContain("HistoricalAcademicResultsPanel");
+    expect(studentAcademicsTsx).toContain('value="history"');
+    expect(semesterTsx).not.toContain("HistoricalAcademicResultsPanel");
     expect(semesterTsx).toContain("resolveAcademicResultState");
     expect(semesterTsx).toContain("Current SGI Invalidated");
+
+    const attendanceWidgetsTsx = fs.readFileSync(
+      path.join(ROOT_DIR, "src/features/shared/AttendanceCalendarWidgets.tsx"),
+      "utf8"
+    );
+    expect(attendanceWidgetsTsx).not.toContain("Quick select:");
+
+    const studentAttendanceTsx = fs.readFileSync(
+      path.join(ROOT_DIR, "src/features/student/attendance/AttendancePage.tsx"),
+      "utf8"
+    );
+    const mentorAttendanceTsx = fs.readFileSync(
+      path.join(ROOT_DIR, "src/features/mentor/attendance/MentorAttendancePage.tsx"),
+      "utf8"
+    );
+    expect(studentAttendanceTsx).toContain("alt.effectiveDate === activeAlterationDate");
+    expect(mentorAttendanceTsx).toContain("alt.effectiveDate === effectiveLiveDate");
 
     expect(controlListTsx).toContain("onViewHistorical");
     expect(controlListTsx).toContain("Historical Results");

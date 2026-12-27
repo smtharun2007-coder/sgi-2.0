@@ -518,5 +518,16 @@ describe("Stage 5.1D.1 — CA & Result Photo Uploads (JPG, JPEG, PNG & PDF)", ()
     expect(sql0040).toContain("SET search_path = pg_catalog, public, pg_temp");
     expect(sql0040).toContain("GRANT EXECUTE ON FUNCTION public.register_verified_academic_document_server(uuid, uuid, text, text, text, text, integer, text) TO service_role;");
     expect(sql0040).toContain("UPDATE public.student_semester_documents");
+
+    const sql0043 = fs.readFileSync(
+      path.join(
+        ROOT_DIR,
+        "supabase/migrations/202612060043_fix_ssd_storage_path_scope_roll_prefix.sql"
+      ),
+      "utf8"
+    );
+    expect(sql0043).toContain("DROP CONSTRAINT IF EXISTS chk_ssd_storage_path_scope");
+    expect(sql0043).toContain("ADD CONSTRAINT chk_ssd_storage_path_scope");
+    expect(sql0043).toContain("([a-z0-9][a-z0-9._-]{1,64}_)?[0-9]{13}_[0-9a-f-]{8,36}\\.(pdf|jpg|jpeg|png)$");
   });
 });

@@ -41,10 +41,6 @@ import {
   DocumentPreviewModal,
   type ViewableDocument,
 } from "@/features/shared/DocumentViewer";
-import {
-  HistoricalAcademicResultsPanel,
-  buildHistoricalAcademicEntries,
-} from "@/features/shared/HistoricalAcademicResultsPanel";
 import { SignedAcademicDocumentCard } from "@/features/shared/SignedAcademicDocumentCard";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
 import {
@@ -54,14 +50,12 @@ import {
   uploadAndRegisterAcademicDocument,
   validateAcademicDocumentFile,
   type AcademicDocumentType,
-  type StudentSemesterDocumentRecord,
 } from "@/services/academicDocumentService";
 import {
   isIsolatedWorkflowPreview,
   resolveAcademicResultState,
   supabaseSemesterWorkflowApi,
   type CatSlot,
-  type LiveManageableWorkflowItem,
   type LiveSemesterWorkflowBundle,
 } from "@/services/semesterWorkflowService";
 import { studentPortalService } from "@/services/studentPortalService";
@@ -136,43 +130,18 @@ export function SemesterDetailPage() {
   const { data: queryState, loading, error, reload } = usePortalQuery<{
     semester: SemesterRecord | null;
     bundle: LiveSemesterWorkflowBundle | null;
-    manageableWorkflows: LiveManageableWorkflowItem[];
-    studentDocs: StudentSemesterDocumentRecord[];
-    secondaryWarning: string | null;
   }>(async () => {
     if (isLiveSupabase) {
       if (!session?.userId) {
         return {
           semester: null,
           bundle: null,
-          manageableWorkflows: [],
-          studentDocs: [],
-          secondaryWarning: null,
         };
       }
-      const secondaryErrors: string[] = [];
-      const [bundle, manageableWorkflows, studentDocs] = await Promise.all([
-        supabaseSemesterWorkflowApi.fetchStudentSemesterState(
-          session.userId,
-          semesterNumber
-        ),
-        supabaseSemesterWorkflowApi
-          .fetchManageableWorkflows({ studentId: session.userId })
-          .catch((err) => {
-            secondaryErrors.push(
-              err instanceof Error ? err.message : "Unable to load historical workflow audit cycles."
-            );
-            return [];
-          }),
-        supabaseSemesterWorkflowApi
-          .fetchStudentSemesterDocuments(session.userId)
-          .catch((err) => {
-            secondaryErrors.push(
-              err instanceof Error ? err.message : "Unable to load archived semester documents."
-            );
-            return [];
-          }),
-      ]);
+      const bundle = await supabaseSemesterWorkflowApi.fetchStudentSemesterState(
+        session.userId,
+        semesterNumber
+      );
       const resolvedAcad = resolveAcademicResultState(bundle.academics);
       const validSgi = resolvedAcad.verifiedSgi;
       const plannedCredits = bundle.subjects.reduce((acc, s) => acc + (s.credits || 0), 0);
@@ -200,99 +169,23 @@ export function SemesterDetailPage() {
       return {
         semester: semRecord,
         bundle,
-        manageableWorkflows,
-        studentDocs,
-        secondaryWarning:
-          secondaryErrors.length > 0 ? secondaryErrors.join(" · ") : null,
       };
     }
     if (!allowMockPreview) {
       return {
         semester: null,
         bundle: null,
-        manageableWorkflows: [],
-        studentDocs: [],
-        secondaryWarning: null,
       };
     }
     const mockSem = await studentPortalService.fetchSemesterByNumber(semesterNumber);
     return {
       semester: mockSem ?? null,
       bundle: null,
-      manageableWorkflows: [],
-      studentDocs: [],
-      secondaryWarning: null,
     };
   }, [semesterNumber, isLiveSupabase, allowMockPreview, session?.userId]);
 
   const semester = queryState?.semester ?? null;
   const liveBundle = queryState?.bundle ?? null;
-
-  const studentHistoricalEntries = React.useMemo(() => {
-    const workflows = queryState?.manageableWorkflows ?? [];
-    const docs = queryState?.studentDocs ?? [];
-    if (workflows.length > 0 || docs.length > 0) {
-      return buildHistoricalAcademicEntries({
-        workflows,
-        documents: docs.length > 0 ? docs : liveBundle?.documents ?? [],
-      });
-    }
-    if (liveBundle) {
-      return buildHistoricalAcademicEntries({
-        workflows: [
-          {
-            workflowId: liveBundle.workflowId ?? `sem-${liveBundle.semesterNo}`,
-            studentId: session?.userId ?? "",
-            studentName: session?.name ?? "Student",
-            rollNo: session?.identifier ?? "",
-            regNo: null,
-            department: session?.department ?? "",
-            batchNo: session?.batch ?? "",
-            yearLabel: "",
-            section: "",
-            semesterNo: liveBundle.semesterNo,
-            academicYearLabel: liveBundle.academicYearLabel,
-            assignedMentorId: "",
-            assignedMentorCode: "",
-            workflowStatus: liveBundle.workflowStatus,
-            registrationApproved: liveBundle.registrationApproved,
-            cat1Saved: liveBundle.cat1Saved,
-            cat2Saved: liveBundle.cat2Saved,
-            cat3Saved: liveBundle.cat3Saved,
-            creditSubjectsSubmitted: liveBundle.creditSubjectsSubmitted,
-            creditSubjectsApproved: liveBundle.creditSubjectsApproved,
-            verificationSubmitted: liveBundle.verificationSubmitted,
-            verificationApproved: liveBundle.verificationApproved,
-            finalCaSubmitted: liveBundle.finalCaSubmitted,
-            finalCaApproved: liveBundle.finalCaApproved,
-            sgiSubmitted: liveBundle.sgiSubmitted,
-            sgiApproved: liveBundle.sgiApproved,
-            reopenedCount: liveBundle.reopenedCount,
-            lastReopenedReason: liveBundle.lastReopenedReason,
-            lastReopenedAt: liveBundle.lastReopenedAt,
-            hasPendingRequest: liveBundle.requests.some((r) => r.status === "PENDING"),
-            pendingRequestType: null,
-            updatedAt: new Date().toISOString(),
-            academics: liveBundle.academics
-              ? {
-                  verifiedFinalSgi: liveBundle.academics.verifiedFinalSgi,
-                  rawFinalSgi: liveBundle.academics.finalSgi,
-                  sgiGrade: liveBundle.academics.sgiGrade,
-                  approvalStatus: liveBundle.academics.approvalStatus,
-                  isCurrent: liveBundle.academics.isCurrent,
-                  invalidatedAt: liveBundle.academics.invalidatedAt,
-                  historicalSnapshots: liveBundle.academics.historicalSnapshots,
-                }
-              : null,
-            approvalHistory: liveBundle.requests,
-            documents: liveBundle.documents,
-          },
-        ],
-        documents: liveBundle.documents,
-      });
-    }
-    return [];
-  }, [queryState, liveBundle, session]);
 
   const [tab, setTab] = React.useState("overview");
   const [subjectsState, setSubjectsState] = React.useState<SemesterSubjectRecord[]>([]);
@@ -1815,11 +1708,6 @@ export function SemesterDetailPage() {
       ]}
     >
       <div className="space-y-6">
-        {queryState?.secondaryWarning && (
-          <div role="alert" className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
-            Warning: {queryState.secondaryWarning}
-          </div>
-        )}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Button asChild variant="outline" size="sm" className="gap-1.5 text-xs">
@@ -3838,19 +3726,6 @@ export function SemesterDetailPage() {
             </Card>
           </TabsContent>
         </Tabs>
-
-        {isLiveSupabase && (
-          <section aria-label="Historical Academic Results" className="pt-2">
-            <HistoricalAcademicResultsPanel
-              entries={studentHistoricalEntries}
-              loading={loading}
-              error={error}
-              onRetry={() => void reload()}
-              viewerRole="student"
-              onPreviewDocument={setPreviewDoc}
-            />
-          </section>
-        )}
 
         <Dialog
           open={editSubsOpen}

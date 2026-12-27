@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowRight,
@@ -7,6 +7,7 @@ import {
   BookOpen,
   CheckCircle2,
   FileCheck2,
+  History,
   Layers,
   MessageSquarePlus,
   Plus,
@@ -60,8 +61,20 @@ import {
   canMutatePreviewModule,
   ReadOnlyPreviewBanner,
 } from "@/features/shared/PreviewReadOnlyGuard";
+import {
+  DocumentPreviewModal,
+  type ViewableDocument,
+} from "@/features/shared/DocumentViewer";
+import {
+  HistoricalAcademicResultsPanel,
+  buildHistoricalAcademicEntries,
+} from "@/features/shared/HistoricalAcademicResultsPanel";
+import type { StudentSemesterDocumentRecord } from "@/services/academicDocumentService";
 import { fetchLiveStudentAcademicsOverview } from "@/services/liveStudentPortalService";
-import { supabaseSemesterWorkflowApi } from "@/services/semesterWorkflowService";
+import {
+  supabaseSemesterWorkflowApi,
+  type LiveManageableWorkflowItem,
+} from "@/services/semesterWorkflowService";
 import { studentPortalService } from "@/services/studentPortalService";
 import type { ApprovalItem, MarkCellValue, SemesterRecord } from "@/types/sgi";
 
@@ -100,13 +113,37 @@ function getSemesterStatusVariant(status: SemesterRecord["status"]) {
   }
 }
 
+type StudentAcademicsPageData = Awaited<
+  ReturnType<typeof fetchLiveStudentAcademicsOverview>
+> & {
+  manageableWorkflows: LiveManageableWorkflowItem[];
+  studentDocs: StudentSemesterDocumentRecord[];
+};
+
 export function AcademicsPage() {
   const { session } = useMockAuth();
   const isLiveSupabase = session?.authMode === "supabase";
   const canMutate = canMutatePreviewModule(session);
-  const { data, loading, error, reload } = usePortalQuery(async () => {
+  const { data, loading, error, reload } = usePortalQuery<StudentAcademicsPageData | null>(async () => {
     if (isLiveSupabase) {
-      return fetchLiveStudentAcademicsOverview(session);
+      const [overview, manageableWorkflows, studentDocs] = await Promise.all([
+        fetchLiveStudentAcademicsOverview(session),
+        session?.userId
+          ? supabaseSemesterWorkflowApi
+              .fetchManageableWorkflows({ studentId: session.userId })
+              .catch(() => [] as LiveManageableWorkflowItem[])
+          : Promise.resolve([] as LiveManageableWorkflowItem[]),
+        session?.userId
+          ? supabaseSemesterWorkflowApi
+              .fetchStudentSemesterDocuments(session.userId)
+              .catch(() => [] as StudentSemesterDocumentRecord[])
+          : Promise.resolve([] as StudentSemesterDocumentRecord[]),
+      ]);
+      return {
+        ...overview,
+        manageableWorkflows,
+        studentDocs,
+      };
     }
     if (!canMutate) {
       return null;
@@ -116,9 +153,23 @@ export function AcademicsPage() {
       ...mock,
       assignedMentorName: null,
       assignedMentorCode: session?.mentorCode ?? null,
+      batchNo: undefined,
+      openBatchSemesters: [],
+      manageableWorkflows: [] as LiveManageableWorkflowItem[],
+      studentDocs: [] as StudentSemesterDocumentRecord[],
     };
   }, [isLiveSupabase, canMutate, session?.userId]);
-  const [activeTab, setActiveTab] = React.useState("semesters");
+  const [searchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = React.useState(() => {
+    const requested = searchParams.get("tab");
+    return requested === "history" ||
+      requested === "cat" ||
+      requested === "analytics" ||
+      requested === "approvals"
+      ? requested
+      : "semesters";
+  });
+  const [previewDoc, setPreviewDoc] = React.useState<ViewableDocument | null>(null);
   const [approvalFilter, setApprovalFilter] = React.useState<string>("all");
   const [approvalSemFilter, setApprovalSemFilter] = React.useState<string>("all");
   const [yearFilter, setYearFilter] = React.useState<string>("all");
@@ -279,6 +330,16 @@ export function AcademicsPage() {
     yearFilter === "all"
       ? semesters
       : semesters.filter((s) => s.academicYear === yearFilter);
+
+  const historicalEntries = React.useMemo(() => {
+    const workflows = data?.manageableWorkflows ?? [];
+    const docs = data?.studentDocs ?? [];
+    if (workflows.length === 0 && docs.length === 0) return [];
+    return buildHistoricalAcademicEntries({
+      workflows,
+      documents: docs,
+    });
+  }, [data?.manageableWorkflows, data?.studentDocs]);
 
   const activeSubjectsForCat = (currentSem?.subjects ?? []).filter((s) => s.isInternal);
   const catChartData = activeSubjectsForCat.map((s) => ({
@@ -600,6 +661,10 @@ export function AcademicsPage() {
               <TabsTrigger value="cat">CAT Performance</TabsTrigger>
               <TabsTrigger value="analytics">All-Sem Analytics</TabsTrigger>
               <TabsTrigger value="approvals">Approvals ({approvalsList.length})</TabsTrigger>
+              <TabsTrigger value="history" className="gap-1.5">
+                <History className="h-3.5 w-3.5" />
+                Historical Results &amp; Archive ({historicalEntries.length})
+              </TabsTrigger>
             </TabsList>
             <div className="flex flex-wrap gap-2">
               <Button type="button" size="sm" className="gap-1.5 text-xs" onClick={() => setAddSemOpen(true)}>
@@ -1019,7 +1084,21 @@ export function AcademicsPage() {
               </div>
             )}
           </TabsContent>
+
+          {/* TAB 5: Common Historical Academic Results & Cycle Archive */}
+          <TabsContent value="history" className="space-y-4">
+            <HistoricalAcademicResultsPanel
+              entries={historicalEntries}
+              loading={loading}
+              error={error}
+              onRetry={() => void reload()}
+              viewerRole="student"
+              onPreviewDocument={setPreviewDoc}
+            />
+          </TabsContent>
         </Tabs>
+
+        <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
 
         {/* Add Semester Dialog (add_semester.php parity) */}
         <Dialog
