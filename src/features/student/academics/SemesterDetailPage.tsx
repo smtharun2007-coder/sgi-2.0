@@ -455,29 +455,71 @@ export function SemesterDetailPage() {
         const lastVerifiedSnap = [...(liveBundle.academics?.historicalSnapshots ?? [])]
           .reverse()
           .find((snap) => snap.wasVerifiedAtArchive || snap.approvalStatus === "VERIFIED");
-        const preservedGpa = liveBundle.academics?.gpa ?? lastVerifiedSnap?.gpa ?? null;
-        const preservedCgpa = liveBundle.academics?.cgpa ?? lastVerifiedSnap?.cgpa ?? null;
-        const canPrefillFinalCaMetrics =
-          liveBundle.verificationApproved && !liveBundle.finalCaApproved;
+        const latestApprovedVerifReq = liveBundle.requests.find(
+          (r) => r.approvalType === "VERIFICATION" && r.status === "APPROVED"
+        );
+        const latestApprovedFinalCaReq = liveBundle.requests.find(
+          (r) => r.approvalType === "FINAL_CA_GRADES" && r.status === "APPROVED"
+        );
+        const extractRemarkMetric = (text: string | undefined, pattern: RegExp): string | null => {
+          if (!text) return null;
+          const m = text.match(pattern);
+          return m?.[1] ?? null;
+        };
+        const remarkPrevGpa = extractRemarkMetric(
+          latestApprovedVerifReq?.studentRemarks,
+          /Prev\s*GPA:\s*([0-9]+(?:\.[0-9]+)?)/i
+        );
+        const remarkAttendance = extractRemarkMetric(
+          latestApprovedVerifReq?.studentRemarks,
+          /Attendance:\s*([0-9]+(?:\.[0-9]+)?)/i
+        );
+        const remarkGpa = extractRemarkMetric(
+          latestApprovedFinalCaReq?.studentRemarks,
+          /(?:^|[\s,])GPA:\s*([0-9]+(?:\.[0-9]+)?)/i
+        );
+        const remarkCgpa = extractRemarkMetric(
+          latestApprovedFinalCaReq?.studentRemarks,
+          /CGPA:\s*([0-9]+(?:\.[0-9]+)?)/i
+        );
 
-        setPrevGpa("");
+        const preservedPrevGpa =
+          remarkPrevGpa ??
+          (liveBundle.academics?.prevGpa !== null && liveBundle.academics?.prevGpa !== undefined
+            ? String(liveBundle.academics.prevGpa)
+            : lastVerifiedSnap?.prevGpa !== null && lastVerifiedSnap?.prevGpa !== undefined
+              ? String(lastVerifiedSnap.prevGpa)
+              : null);
+        const preservedGpa =
+          remarkGpa ??
+          (liveBundle.academics?.gpa !== null && liveBundle.academics?.gpa !== undefined
+            ? String(liveBundle.academics.gpa)
+            : lastVerifiedSnap?.gpa !== null && lastVerifiedSnap?.gpa !== undefined
+              ? String(lastVerifiedSnap.gpa)
+              : null);
+        const preservedCgpa =
+          remarkCgpa ??
+          (liveBundle.academics?.cgpa !== null && liveBundle.academics?.cgpa !== undefined
+            ? String(liveBundle.academics.cgpa)
+            : lastVerifiedSnap?.cgpa !== null && lastVerifiedSnap?.cgpa !== undefined
+              ? String(lastVerifiedSnap.cgpa)
+              : null);
+        const preservedManualAtt =
+          remarkAttendance ??
+          (lastVerifiedSnap?.attendancePct !== null && lastVerifiedSnap?.attendancePct !== undefined
+            ? String(lastVerifiedSnap.attendancePct)
+            : null);
+
+        setPrevGpa(preservedPrevGpa ?? "");
         setAttendanceInput(
           liveBundle.linkAttendanceWithSgi &&
             liveBundle.linkedAttendancePct !== null &&
             liveBundle.linkedAttendancePct !== undefined
             ? String(liveBundle.linkedAttendancePct)
-            : ""
+            : preservedManualAtt ?? ""
         );
-        setCaGpa(
-          canPrefillFinalCaMetrics && preservedGpa !== null && preservedGpa !== undefined
-            ? String(preservedGpa)
-            : ""
-        );
-        setCaCgpa(
-          canPrefillFinalCaMetrics && preservedCgpa !== null && preservedCgpa !== undefined
-            ? String(preservedCgpa)
-            : ""
-        );
+        setCaGpa(preservedGpa ?? "");
+        setCaCgpa(preservedCgpa ?? "");
         setCreditCourses(0);
         setCodingPlatforms(0);
         setNormalCourses(0);
@@ -1424,22 +1466,25 @@ export function SemesterDetailPage() {
       );
       return;
     }
+    if (!Number.isFinite(parsedGpa) || parsedGpa < 0 || parsedGpa > 10) {
+      setUploadError("Enter a valid Semester GPA (0–10) before submitting SGI.");
+      return;
+    }
+    if (!Number.isFinite(parsedCgpa) || parsedCgpa < 0 || parsedCgpa > 10) {
+      setUploadError("Enter a valid Cumulative CGPA (0–10) before submitting SGI.");
+      return;
+    }
+    if (!Number.isFinite(parsedPrevGpa) || parsedPrevGpa < 0 || parsedPrevGpa > 10) {
+      setUploadError("Enter a valid Previous Semester GPA (0–10) before submitting SGI.");
+      return;
+    }
     if (
-      !Number.isFinite(parsedGpa) ||
-      parsedGpa < 0 ||
-      parsedGpa > 10 ||
-      !Number.isFinite(parsedCgpa) ||
-      parsedCgpa < 0 ||
-      parsedCgpa > 10 ||
-      !Number.isFinite(parsedPrevGpa) ||
-      parsedPrevGpa < 0 ||
-      parsedPrevGpa > 10 ||
       parsedAttendance === null ||
       !Number.isFinite(parsedAttendance) ||
       parsedAttendance < 0 ||
       parsedAttendance > 100
     ) {
-      setUploadError("GPA/CGPA/Prev GPA (0–10) and Attendance % (0–100) must be valid before submitting SGI.");
+      setUploadError("Enter a valid Semester Attendance % (0–100) before submitting SGI.");
       return;
     }
     if (parsedMiniProjects === null || parsedMainProjects === null) {
@@ -3289,6 +3334,50 @@ export function SemesterDetailPage() {
               </CardHeader>
               <CardContent>
                 <form onSubmit={handleSubmitSgi} className="space-y-4">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <Label className="text-xs">Semester GPA (0–10)</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={10}
+                        disabled={!workflow.canSubmitCalculateSgi}
+                        value={caGpa}
+                        onChange={(e) => setCaGpa(e.target.value)}
+                        placeholder="0.00 – 10.00"
+                        className="mt-1 h-8 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <Label className="text-xs">Cumulative CGPA (0–10)</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={10}
+                        disabled={!workflow.canSubmitCalculateSgi}
+                        value={caCgpa}
+                        onChange={(e) => setCaCgpa(e.target.value)}
+                        placeholder="0.00 – 10.00"
+                        className="mt-1 h-8 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <Label className="text-xs">Previous Semester GPA (0–10)</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={10}
+                        disabled={!workflow.canSubmitCalculateSgi}
+                        value={prevGpa}
+                        onChange={(e) => setPrevGpa(e.target.value)}
+                        placeholder="0.00 – 10.00"
+                        className="mt-1 h-8 text-xs"
+                      />
+                    </div>
+                  </div>
                   <div className="rounded-xl border border-border/80 bg-muted/20 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <Label className="text-xs font-semibold">

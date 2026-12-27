@@ -387,6 +387,10 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(sql0044).toContain("COALESCE(NULLIF(final_ca_max_marks, 0), v_cfg.ca_max)");
     expect(sql0044).toContain("SET final_ca_marks = v_ca,\n           final_ca_max_marks = v_entry_ca_max");
     expect(semesterDetailSrc).toContain("final_ca_max_marks: validation.validated[sub.id].max");
+    expect(semesterDetailSrc).toContain("extractRemarkMetric");
+    expect(semesterDetailSrc).toContain("Semester GPA (0–10)");
+    expect(semesterDetailSrc).toContain("Cumulative CGPA (0–10)");
+    expect(semesterDetailSrc).toContain("Previous Semester GPA (0–10)");
     expect(workflowServiceSrc).toContain("final_ca_max_marks");
     expect(liveServiceSrc).toContain("final_ca_max_marks");
   });
