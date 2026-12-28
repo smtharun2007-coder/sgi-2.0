@@ -1720,30 +1720,44 @@ export function ReportsPage() {
 
               {/* CAT Performance Line Chart */}
               {semesterCatChartData.length > 0 && (
-                <div className="sgi-print-avoid-break mt-6 w-full min-w-0 overflow-hidden print:mt-8 print:overflow-visible">
+                <div className="sgi-print-avoid-break mt-6 w-full min-w-0 overflow-hidden print:mt-7 print:overflow-visible">
                   <SectionHeading>CAT Performance Chart</SectionHeading>
                   <PrintableReportChart
-                    height={285}
-                    printHeight={290}
+                    height={300}
+                    printHeight={305}
                     renderLineChart={(dimensions) => (
                       <LineChart
                         width={dimensions?.width}
                         height={dimensions?.height}
                         data={semesterCatChartData}
-                        margin={{ top: 10, right: 14, left: -12, bottom: 20 }}
+                        margin={{
+                          top: 8,
+                          right: 18,
+                          left: dimensions ? 26 : 14,
+                          bottom: 12,
+                        }}
                       >
                         <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                         <XAxis
                           dataKey="subject"
                           interval={0}
-                          angle={-22}
+                          angle={-20}
                           textAnchor="end"
-                          height={56}
-                          tick={{ fontSize: 9, fill: "#333" }}
+                          height={64}
+                          padding={{
+                            left: dimensions ? 38 : 26,
+                            right: dimensions ? 16 : 12,
+                          }}
+                          tick={{ fontSize: 8.5, fill: "#333" }}
                         />
-                        <YAxis width={38} domain={[0, 100]} tick={{ fontSize: 10, fill: "#333" }} />
+                        <YAxis width={36} domain={[0, 100]} tick={{ fontSize: 10, fill: "#333" }} />
                         <Tooltip />
-                        <Legend />
+                        <Legend
+                          verticalAlign="top"
+                          align="center"
+                          height={30}
+                          wrapperStyle={{ paddingBottom: 6 }}
+                        />
                         <Line
                           type="monotone"
                           dataKey="cat1"
@@ -1958,20 +1972,29 @@ export function ReportsPage() {
               <div className="sgi-print-avoid-break w-full min-w-0 overflow-hidden print:overflow-visible">
                 <SectionHeading>Performance Chart</SectionHeading>
                 <PrintableReportChart
-                  height={280}
+                  height={285}
                   printHeight={300}
                   renderLineChart={(dimensions) => (
                     <LineChart
                       width={dimensions?.width}
                       height={dimensions?.height}
                       data={allTrends}
-                      margin={{ top: 10, right: 16, left: -12, bottom: 10 }}
+                      margin={{ top: 8, right: 18, left: 6, bottom: 10 }}
                     >
                       <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                      <XAxis dataKey="semester" tick={{ fontSize: 10.5, fill: "#333" }} />
+                      <XAxis
+                        dataKey="semester"
+                        padding={{ left: 16, right: 16 }}
+                        tick={{ fontSize: 10.5, fill: "#333" }}
+                      />
                       <YAxis width={36} domain={[0, 10]} tick={{ fontSize: 10.5, fill: "#333" }} />
                       <Tooltip />
-                      <Legend />
+                      <Legend
+                        verticalAlign="top"
+                        align="center"
+                        height={30}
+                        wrapperStyle={{ paddingBottom: 6 }}
+                      />
                       <Line type="monotone" dataKey="gpa" name="GPA" stroke="#2563eb" strokeWidth={2.2} dot={{ r: 4 }} isAnimationActive={false} />
                       <Line type="monotone" dataKey="cgpa" name="CGPA" stroke="#27ae60" strokeWidth={2.2} dot={{ r: 4 }} isAnimationActive={false} />
                       <Line type="monotone" dataKey="sgi" name="SGI" stroke="#e94560" strokeWidth={2.6} dot={{ r: 4.5 }} isAnimationActive={false} />
