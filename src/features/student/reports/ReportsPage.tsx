@@ -1478,6 +1478,9 @@ export function ReportsPage() {
                 </div>
               </div>
             </div>
+            <p className="mt-2.5 text-[11px] text-muted-foreground">
+              When saving via <strong>Print</strong>, choose <strong>Save as PDF</strong> (rather than Microsoft Print to PDF / image-only drivers) so QR &amp; document verification can read the text layer.
+            </p>
           </CardContent>
         </Card>
 

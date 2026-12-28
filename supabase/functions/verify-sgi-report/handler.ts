@@ -347,8 +347,9 @@ export async function handleVerifySgiReport(
 
       if (ins.normalizedText.length < 20) {
         uploadFailedPrintCheck = true;
-        printFailureDetail =
-          "No readable SGI text layer was found inside the uploaded PDF.";
+        printFailureDetail = ins.hasTextOperators
+          ? "No readable SGI text layer was found inside the uploaded PDF."
+          : "This PDF has no searchable text layer (commonly caused by 'Microsoft Print to PDF' or image-only print drivers). Please re-print using your browser's 'Save as PDF' option, or scan the QR code on the report directly.";
       } else if (hasForeignReportNo || hasForeignVid) {
         uploadFailedPrintCheck = true;
         printFailureDetail =

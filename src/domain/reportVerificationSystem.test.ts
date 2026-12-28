@@ -976,5 +976,88 @@ describe("SGI 2.0 Universal Report Number & QR Document Verification System", ()
       )
     ).json()) as any;
     expect(foreignRes.status).toBe("INTEGRITY_FAILED");
+
+    // Indirect /Font ref + CID literal string (...) + Unicode minus sign (\u2212) -> VERIFIED
+    const buildIndirectLiteralPrintPdf = (text: string) => {
+      const charToCode = new Map<string, number>();
+      let nextCode = 1;
+      let literalEscaped = "";
+      for (const ch of text) {
+        if (!charToCode.has(ch)) charToCode.set(ch, nextCode++);
+        const c = charToCode.get(ch)!;
+        const hi = (c >> 8) & 0xff;
+        const lo = c & 0xff;
+        const esc = (b: number) => "\\" + b.toString(8).padStart(3, "0");
+        literalEscaped += `${esc(hi)}${esc(lo)}`;
+      }
+      const bfChars = Array.from(charToCode.entries())
+        .map(([ch, c]) => `<${c.toString(16).padStart(4, "0")}> <${ch.codePointAt(0)!.toString(16).padStart(4, "0")}>`)
+        .join("\n");
+      const contentStream = Buffer.from(`BT /F1 11 Tf (${literalEscaped}) Tj ET`, "latin1");
+      const cmapStream = Buffer.from(
+        `/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\nbegincodespacerange\n<0000> <FFFF>\nendcodespacerange\n${charToCode.size} beginbfchar\n${bfChars}\nendbfchar\nendcmap\n`,
+        "latin1"
+      );
+      const cZip = deflateSync(contentStream);
+      const mZip = deflateSync(cmapStream);
+      const parts: Array<string | Buffer> = [
+        "%PDF-1.4\n",
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        "3 0 obj << /Type /Page /Parent 2 0 R /Resources 7 0 R /Contents 4 0 R >> endobj\n",
+        `4 0 obj << /Filter /FlateDecode /Length ${cZip.length} >>\nstream\n`,
+        cZip,
+        "\nendstream\nendobj\n",
+        "5 0 obj << /Type /Font /Subtype /Type0 /ToUnicode 6 0 R >> endobj\n",
+        `6 0 obj << /Filter /FlateDecode /Length ${mZip.length} >>\nstream\n`,
+        mZip,
+        "\nendstream\nendobj\n",
+        "7 0 obj << /Font 8 0 R >> endobj\n",
+        "8 0 obj << /F1 5 0 R >> endobj\n",
+        "xref\n0 9\ntrailer << /Size 9 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n",
+      ];
+      return new Uint8Array(Buffer.concat(parts.map((p) => (typeof p === "string" ? Buffer.from(p) : p))));
+    };
+
+    const indirectPdf = buildIndirectLiteralPrintPdf(
+      `Tharun S M 25CSR326 SGI/2026\u221227/S03/00086 SGI 6.06 VERIFIED Mentor ID: MTG094 Seal ID: A1B2C3D4E5F6`
+    );
+    const indirectCopy = new Uint8Array(indirectPdf.byteLength);
+    indirectCopy.set(indirectPdf);
+    const indirectFd = new FormData();
+    indirectFd.set("pdf", new Blob([indirectCopy], { type: "application/pdf" }), "safari_print.pdf");
+    const indirectRes = (await (
+      await handleVerifySgiReport(
+        new Request("https://edge.local/verify-sgi-report", {
+          method: "POST",
+          headers: { Origin: "https://tgsgi.vercel.app" },
+          body: indirectFd,
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(indirectRes.status).toBe("VERIFIED");
+
+    // Flattened/image-only PDF (e.g. Microsoft Print to PDF without text layer) -> helpful Save-as-PDF diagnostic
+    const noTextPdf = new TextEncoder().encode(
+      "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n4 0 obj << /Length 12 >>\nstream\nq 0 0 10 10 re f Q\nendstream\nendobj\nxref\n0 5\ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n"
+    );
+    const noTextCopy = new Uint8Array(noTextPdf.byteLength);
+    noTextCopy.set(noTextPdf);
+    const noTextFd = new FormData();
+    noTextFd.set("verificationId", printRes.report.verification_id);
+    noTextFd.set("pdf", new Blob([noTextCopy], { type: "application/pdf" }), "ms_print.pdf");
+    const noTextRes = (await (
+      await handleVerifySgiReport(
+        new Request("https://edge.local/verify-sgi-report", {
+          method: "POST",
+          headers: { Origin: "https://tgsgi.vercel.app" },
+          body: noTextFd,
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(noTextRes.status).toBe("INTEGRITY_FAILED");
+    expect(noTextRes.explanation).toContain("Save as PDF");
   });
 });

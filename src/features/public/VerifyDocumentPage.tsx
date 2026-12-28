@@ -436,6 +436,9 @@ export function VerifyDocumentPage() {
                           ? "Verifying Printed PDF..."
                           : "Verify Printed PDF File (Laptop / Phone)"}
                       </Button>
+                      <p className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
+                        Print using browser <strong>Save as PDF</strong> (avoid Microsoft Print to PDF / image-only drivers so the text layer is preserved).
+                      </p>
                     </div>
                   </CardContent>
                 </Card>
