@@ -1357,6 +1357,7 @@ export async function triggerLiveAdminCodingSync(params: {
 export interface LiveRoleSapStudentInfo {
   id: string;
   rollNo: string;
+  regNo: string;
   name: string;
   department: string;
   batchCode: string;
@@ -1377,7 +1378,7 @@ export async function fetchLiveRoleSapBundle(session: MockUserSession): Promise<
 
   let stuQ = client
     .from("profiles")
-    .select("id, roll_no, identifier, name, department, batch_no, section, academic_years, assigned_mentor_code")
+    .select("id, roll_no, reg_no, identifier, name, department, batch_no, section, academic_years, assigned_mentor_code")
     .eq("role", "student")
     .order("identifier", { ascending: true });
   if (session.role === "mentor") stuQ = stuQ.eq("assigned_mentor_id", uid);
@@ -1399,6 +1400,7 @@ export async function fetchLiveRoleSapBundle(session: MockUserSession): Promise<
   const students: LiveRoleSapStudentInfo[] = studentsRaw.map((s) => ({
     id: String(s.id),
     rollNo: String(s.roll_no || s.identifier || ""),
+    regNo: String(s.reg_no || s.roll_no || s.identifier || ""),
     name: String(s.name ?? s.identifier ?? ""),
     department: String(s.department ?? ""),
     batchCode: String(s.batch_no ?? ""),

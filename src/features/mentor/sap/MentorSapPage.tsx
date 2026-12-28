@@ -792,13 +792,23 @@ export function MentorSapPage() {
             {selectedReportStu && reportSummary && (
               <SapPrintReportView
                 student={{
+                  studentId: "id" in selectedReportStu ? String(selectedReportStu.id) : undefined,
                   name: selectedReportStu.name,
                   rollNo: selectedReportStu.rollNo,
+                  regNo: "regNo" in selectedReportStu ? String(selectedReportStu.regNo) : undefined,
                   yearLabel: deriveYearLabel(reportSummary.semesterNumber),
                   classSection: selectedReportStu.classSection,
                   department: selectedReportStu.department,
                   academicYears: selectedReportStu.academicYears,
+                  batchNo:
+                    "batchCode" in selectedReportStu
+                      ? String(selectedReportStu.batchCode)
+                      : undefined,
                   mentorName,
+                  mentorCode:
+                    ("assignedMentorCode" in selectedReportStu &&
+                      String(selectedReportStu.assignedMentorCode)) ||
+                    mentorId,
                   photoUrl: resolvedDefaultPhoto,
                 }}
                 summary={reportSummary}

@@ -269,7 +269,13 @@ export async function fetchLiveStudentAcademicsOverview(
 
   const acadBySem = new Map<number, Record<string, any>>();
   for (const row of acadRows) {
-    acadBySem.set(Number(row.semester_no), row);
+    const semNo = Number(row.semester_no);
+    const prev = acadBySem.get(semNo);
+    const rowIsCurrent = row.is_current !== false && !row.invalidated_at;
+    const prevIsCurrent = prev ? prev.is_current !== false && !prev.invalidated_at : false;
+    if (!prev || (rowIsCurrent && !prevIsCurrent)) {
+      acadBySem.set(semNo, row);
+    }
   }
 
   const mentorLabel = identity?.mentor?.name
@@ -497,7 +503,10 @@ export async function fetchLiveStudentAcademicsOverview(
         gpa: asNumOrNull(a.gpa) ?? 0,
         cgpa: asNumOrNull(a.cgpa) ?? 0,
         attendancePct: asNumOrNull(a.attendance_pct) ?? 0,
-        credits: semRec?.plannedCredits ?? 0,
+        credits:
+          semRec && semRec.earnedCredits > 0
+            ? semRec.earnedCredits
+            : (semRec?.plannedCredits ?? 0),
       };
     })
     .filter((pt): pt is SemesterTrendPoint => pt !== null);

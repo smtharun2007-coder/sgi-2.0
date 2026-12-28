@@ -228,24 +228,30 @@ export function AdminSapPage() {
   const allStudents = React.useMemo(() => {
     if (isLiveSupabase) {
       return (liveSapBundle?.students ?? []).map((s) => ({
+        id: s.id,
         rollNo: s.rollNo,
+        regNo: s.regNo,
         name: s.name,
         department: s.department,
         batchCode: s.batchCode,
         classSection: s.classSection,
         mentorName: s.assignedMentorCode || "Assigned Mentor",
+        mentorCode: s.assignedMentorCode || "",
         academicYears: s.academicYears || "",
       }));
     }
     const map = new Map<
       string,
       {
+        id?: string;
         rollNo: string;
+        regNo?: string;
         name: string;
         department: string;
         batchCode: string;
         classSection: string;
         mentorName: string;
+        mentorCode?: string;
         academicYears: string;
       }
     >();
@@ -1392,13 +1398,17 @@ export function AdminSapPage() {
             <div className="max-h-[75vh] overflow-y-auto pr-1">
               <SapPrintReportView
                 student={{
+                  studentId: printTarget.student.id,
                   name: printTarget.student.name,
                   rollNo: printTarget.student.rollNo,
+                  regNo: printTarget.student.regNo,
                   yearLabel: deriveYearLabel(printTarget.summary.semesterNumber),
                   classSection: printTarget.student.classSection,
                   department: printTarget.student.department,
                   academicYears: printTarget.student.academicYears,
+                  batchNo: printTarget.student.batchCode,
                   mentorName: printTarget.student.mentorName,
+                  mentorCode: printTarget.student.mentorCode,
                   photoUrl:
                     !isLiveSupabase && printTarget.student.rollNo === "22CSE048"
                       ? getResolvedStudentProfile().photoUrl

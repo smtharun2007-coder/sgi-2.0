@@ -1237,6 +1237,7 @@ export function SapStudentSection() {
       {subView === "print" && (
         <SapPrintReportView
           student={{
+            studentId: session?.userId,
             name: studentName,
             rollNo: studentRoll,
             regNo: resolvedProfile?.regNo ?? "",
@@ -1245,12 +1246,19 @@ export function SapStudentSection() {
             department:
               resolvedProfile?.department ?? liveSapBundle?.department ?? session?.department ?? "",
             academicYears: resolvedProfile?.academicYears ?? activeSemester?.academicYear ?? "",
+            batchNo: resolvedProfile?.batchNo ?? liveSapBundle?.batchNo ?? "",
             mentorName:
               resolvedProfile?.mentorName ??
               liveSapBundle?.assignedMentorCode ??
               session?.mentorName ??
               "",
+            mentorCode:
+              resolvedProfile?.mentorId ??
+              liveSapBundle?.assignedMentorCode ??
+              session?.mentorCode ??
+              "",
             photoUrl: resolvedProfile?.photoUrl ?? null,
+            signatureUrl: resolvedProfile?.signatureUrl ?? null,
           }}
           summary={summary}
           submissions={effectiveSubmissions}

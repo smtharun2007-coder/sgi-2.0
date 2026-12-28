@@ -105,6 +105,20 @@ function createInMemoryVerificationBackend(options?: {
 
   const workflows = [
     {
+      id: "44444444-4444-4444-8444-444444444401",
+      student_id: STUDENT_UID,
+      semester_no: 1,
+      academic_year_label: "2025 - 2026",
+      workflow_status: options?.sem3Approved === false ? "ACTIVE" : "FINALIZED",
+      sgi_approved: options?.sem3Approved === false ? false : true,
+      final_ca_approved: options?.sem3Approved === false ? false : true,
+      sgi_snapshot_hash: "111122223333444455556666",
+      finalized_at: "2025-12-20T06:55:00Z",
+      updated_at: "2025-12-20T06:55:00Z",
+      reopened_count: 0,
+      assigned_mentor_code: "MTG094",
+    },
+    {
       id: WF_SEM3_ID,
       student_id: STUDENT_UID,
       semester_no: 3,
@@ -118,9 +132,45 @@ function createInMemoryVerificationBackend(options?: {
       reopened_count: options?.workflowReopened ? 1 : 0,
       assigned_mentor_code: "MTG094",
     },
+    {
+      id: "44444444-4444-4444-8444-444444444404",
+      student_id: STUDENT_UID,
+      semester_no: 4,
+      academic_year_label: "2026 - 2027",
+      workflow_status: "ACTIVE",
+      sgi_approved: false,
+      final_ca_approved: false,
+      sgi_snapshot_hash: null,
+      finalized_at: null,
+      updated_at: "2026-12-28T06:55:00Z",
+      reopened_count: 0,
+      assigned_mentor_code: "MTG094",
+    },
   ];
 
   const academics = [
+    {
+      student_id: STUDENT_UID,
+      semester_no: 1,
+      academic_year_label: "2025 - 2026",
+      approval_status: options?.sem3Approved === false ? "PENDING" : "VERIFIED",
+      projects_approval_status: "APPROVED",
+      is_current: true,
+      invalidated_at: null,
+      final_sgi: options?.sem3Approved === false ? null : 6.24,
+      updated_at: "2025-12-20T06:55:00Z",
+    },
+    {
+      student_id: STUDENT_UID,
+      semester_no: 3,
+      academic_year_label: "2026 - 2027",
+      approval_status: "INVALIDATED",
+      projects_approval_status: "PENDING",
+      is_current: false,
+      invalidated_at: "2026-12-26T06:55:00Z",
+      final_sgi: null,
+      updated_at: "2026-12-26T06:55:00Z",
+    },
     {
       student_id: STUDENT_UID,
       semester_no: 3,
@@ -133,6 +183,41 @@ function createInMemoryVerificationBackend(options?: {
       updated_at: "2026-12-27T06:55:00Z",
     },
   ];
+
+  const sapSubmissions: Array<Record<string, any>> = [];
+  const semesterConfigs = [
+    {
+      id: "55555555-5555-4555-8555-555555555501",
+      semester_no: 1,
+      academic_year_label: "2025 - 2026",
+      batch_no: "86TCS25",
+      department: "ALL",
+      status: "FINALIZED",
+      end_date: "2025-12-20",
+    },
+    {
+      id: "55555555-5555-4555-8555-555555555504",
+      semester_no: 4,
+      academic_year_label: "2026 - 2027",
+      batch_no: "86TCS25",
+      department: "CSE",
+      status: "OPEN",
+      end_date: "2027-04-30",
+    },
+  ];
+
+  const getRowsForTable = (table: string) =>
+    table === "profiles"
+      ? profiles
+      : table === "issued_reports"
+        ? reports
+        : table === "student_semester_workflows"
+          ? workflows
+          : table === "sap_submissions"
+            ? sapSubmissions
+            : table === "semesters"
+              ? semesterConfigs
+              : academics;
 
   const makeTableQuery = (table: string) => {
     const filters: Array<(row: Record<string, any>) => boolean> = [];
@@ -162,41 +247,17 @@ function createInMemoryVerificationBackend(options?: {
         return { error: null };
       },
       single: async () => {
-        const list = apply(
-          table === "profiles"
-            ? profiles
-            : table === "issued_reports"
-              ? reports
-              : table === "student_semester_workflows"
-                ? workflows
-                : academics
-        );
+        const list = apply(getRowsForTable(table));
         return list[0]
           ? { data: list[0], error: null }
           : { data: null, error: { message: "Not found" } };
       },
       maybeSingle: async () => {
-        const list = apply(
-          table === "profiles"
-            ? profiles
-            : table === "issued_reports"
-              ? reports
-              : table === "student_semester_workflows"
-                ? workflows
-                : academics
-        );
+        const list = apply(getRowsForTable(table));
         return { data: list[0] ?? null, error: null };
       },
       then: (resolve: (val: any) => void) => {
-        const list = apply(
-          table === "profiles"
-            ? profiles
-            : table === "issued_reports"
-              ? reports
-              : table === "student_semester_workflows"
-                ? workflows
-                : academics
-        );
+        const list = apply(getRowsForTable(table));
         resolve({ data: list, error: null });
       },
     };
@@ -258,7 +319,7 @@ function createInMemoryVerificationBackend(options?: {
           source_fingerprint: params.p_source_fingerprint,
           metadata_snapshot: params.p_metadata_snapshot,
           issued_by: params.p_issued_by,
-          issued_at: "2026-12-28T13:50:00Z",
+          issued_at: new Date().toISOString(),
           revoked_at: null,
           revocation_reason: null,
         };
@@ -693,5 +754,76 @@ describe("SGI 2.0 Universal Report Number & QR Document Verification System", ()
     ).json()) as any;
     expect(verifyJson.status).toBe("PENDING");
     expect(maskRegisterNumber("TG1561")).toBe("TG••••61");
+  });
+
+  it("supports old, current, and upcoming semesters across LPR, CAT, ATT, and SAP plus dedup", async () => {
+    const { adminClient } = createInMemoryVerificationBackend({ sem3Approved: true });
+    const allowedOrigins = "https://tgsgi.vercel.app";
+
+    const issueReserve = async (body: Record<string, unknown>) =>
+      (await (
+        await handleIssueSgiReport(
+          new Request("https://edge.local/issue-sgi-report", {
+            method: "POST",
+            headers: {
+              Origin: "https://tgsgi.vercel.app",
+              Authorization: "Bearer stu-jwt",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ action: "reserve", ...body }),
+          }),
+          { adminClient, allowedOrigins }
+        )
+      ).json()) as any;
+
+    // 1. Old Semester 1 (approved) & deduplication on immediate retry
+    const sem1First = await issueReserve({
+      reportType: "semester_academic",
+      semesterNo: 1,
+      academicYear: "2025 - 2026",
+    });
+    const sem1Retry = await issueReserve({
+      reportType: "semester_academic",
+      semesterNo: 1,
+      academicYear: "2025 - 2026",
+    });
+    expect(sem1First.report.report_number).toBe("SGI/2025-26/S01/00086");
+    expect(sem1First.report.approval_status).toBe("APPROVED");
+    expect(sem1Retry.report.id).toBe(sem1First.report.id);
+
+    // 2. Upcoming / Current Semester 4 (in progress) -> S04 PENDING
+    const sem4Res = await issueReserve({
+      reportType: "semester_academic",
+      semesterNo: 4,
+      academicYear: "2026 - 2027",
+    });
+    expect(sem4Res.report.report_number).toBe("SGI/2026-27/S04/00087");
+    expect(sem4Res.report.approval_status).toBe("PENDING");
+
+    // 3. Cumulative LEAP Participation resolves to latest verified Sem 3 -> APPROVED
+    const leapRes = await issueReserve({
+      reportType: "leap_participation",
+      semesterNo: 4,
+      academicYear: "2026 - 2027",
+    });
+    expect(leapRes.report.report_number).toBe("SGI/2026-27/LPR/00088");
+    expect(leapRes.report.approval_status).toBe("APPROVED");
+    expect(leapRes.report.semester_no).toBe(3);
+
+    // 4. SAP finalized old Sem 1 (with 0 submissions) -> APPROVED, vs open Sem 4 -> PENDING
+    const sapSem1 = await issueReserve({
+      reportType: "sap_report",
+      semesterNo: 1,
+      academicYear: "2025 - 2026",
+    });
+    const sapSem4 = await issueReserve({
+      reportType: "sap_report",
+      semesterNo: 4,
+      academicYear: "2026 - 2027",
+    });
+    expect(sapSem1.report.report_number).toBe("SGI/2025-26/SAP/00089");
+    expect(sapSem1.report.approval_status).toBe("APPROVED");
+    expect(sapSem4.report.report_number).toBe("SGI/2026-27/SAP/00090");
+    expect(sapSem4.report.approval_status).toBe("PENDING");
   });
 });

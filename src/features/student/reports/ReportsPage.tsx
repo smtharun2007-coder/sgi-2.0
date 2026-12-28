@@ -273,19 +273,21 @@ export function ReportsPage() {
 
   React.useEffect(() => {
     if (liveReportData && liveReportData.semesters.length > 0) {
-      const approvedSems = liveReportData.semesters
-        .filter((s) => s.sgiScore !== null && s.approvalStatus === "Approved")
-        .sort((a, b) => a.semesterNumber - b.semesterNumber);
-      const validScopeSems =
-        approvedSems.length > 0
-          ? approvedSems
-          : [...liveReportData.semesters].sort((a, b) => a.semesterNumber - b.semesterNumber);
-      const hasValid = validScopeSems.some(
+      const allSorted = [...liveReportData.semesters].sort(
+        (a, b) => a.semesterNumber - b.semesterNumber
+      );
+      const approvedSems = allSorted.filter(
+        (s) => s.sgiScore !== null && s.approvalStatus === "Approved"
+      );
+      const hasValid = allSorted.some(
         (s) => String(s.semesterNumber) === semesterFilter
       );
       if (!hasValid) {
-        const last = validScopeSems[validScopeSems.length - 1];
-        setSemesterFilter(String(last.semesterNumber));
+        const defaultTarget =
+          approvedSems.length > 0
+            ? approvedSems[approvedSems.length - 1]
+            : allSorted[allSorted.length - 1];
+        setSemesterFilter(String(defaultTarget.semesterNumber));
       }
     }
   }, [liveReportData, semesterFilter]);
@@ -299,6 +301,7 @@ export function ReportsPage() {
   const [qrByScope, setQrByScope] = React.useState<Record<string, string>>({});
   const sheetRef = React.useRef<HTMLDivElement | null>(null);
   const issuedAttemptRef = React.useRef<Set<string>>(new Set());
+  const inFlightIssueRef = React.useRef<Map<string, Promise<void>>>(new Map());
   const latestPdfIssuerRef = React.useRef<{
     scopeKey: string;
     isVerified: boolean;
@@ -314,11 +317,19 @@ export function ReportsPage() {
     }
     const snap = latestPdfIssuerRef.current;
     const scopeKey = snap.scopeKey;
-    if (issuedByScope[scopeKey]?.pdf_sha256 && qrByScope[scopeKey]) {
+    const expectedStatus = snap.isVerified ? "APPROVED" : "PENDING";
+    if (
+      issuedByScope[scopeKey]?.pdf_sha256 &&
+      issuedByScope[scopeKey]?.approval_status === expectedStatus &&
+      qrByScope[scopeKey]
+    ) {
+      return;
+    }
+    if (inFlightIssueRef.current.has(scopeKey)) {
       return;
     }
     let cancelled = false;
-    (async () => {
+    const task = (async () => {
       try {
         const existing = await fetchLatestIssuedReportForScope({
           studentId: studentUid,
@@ -327,15 +338,20 @@ export function ReportsPage() {
           academicYear: snap.academicYear,
         });
         if (cancelled) return;
-        if (existing && existing.pdf_sha256) {
+        if (
+          existing &&
+          existing.pdf_sha256 &&
+          existing.approval_status === expectedStatus
+        ) {
           const qr = await generateQrDataUrl(existing.verification_url);
           if (cancelled) return;
           setIssuedByScope((prev) => ({ ...prev, [scopeKey]: existing }));
           setQrByScope((prev) => ({ ...prev, [scopeKey]: qr }));
           return;
         }
-        if (snap.isVerified && !issuedAttemptRef.current.has(scopeKey)) {
-          issuedAttemptRef.current.add(scopeKey);
+        const attemptKey = `${scopeKey}:${expectedStatus}`;
+        if (!issuedAttemptRef.current.has(attemptKey)) {
+          issuedAttemptRef.current.add(attemptKey);
           const issuedRes = await issueAndBuildOfficialSgiPdf({
             reportType,
             semesterNo: snap.semesterNo,
@@ -360,8 +376,11 @@ export function ReportsPage() {
         }
       } catch {
         // Non-fatal on background sealing; print sheet still displays cleanly
+      } finally {
+        inFlightIssueRef.current.delete(scopeKey);
       }
     })();
+    inFlightIssueRef.current.set(scopeKey, task);
     return () => {
       cancelled = true;
     };
@@ -411,10 +430,9 @@ export function ReportsPage() {
     .filter((s) => s.sgiScore !== null && s.approvalStatus === "Approved")
     .sort((a, b) => a.semesterNumber - b.semesterNumber);
   const completedSemesters = approvedSgiSemesters;
-  const scopeSelectableSemesters =
-    approvedSgiSemesters.length > 0
-      ? approvedSgiSemesters
-      : [...allSemesters].sort((a, b) => a.semesterNumber - b.semesterNumber);
+  const scopeSelectableSemesters = [...allSemesters].sort(
+    (a, b) => a.semesterNumber - b.semesterNumber
+  );
 
   const selectedSemesterObj: SemesterRecord | null =
     scopeSelectableSemesters.find((s) => String(s.semesterNumber) === semesterFilter) ??
@@ -753,7 +771,15 @@ export function ReportsPage() {
       ? `SGI-SEM${verificationTargetSem.semesterNumber}-VERIFIED`
       : null);
 
-  const currentScopeKey = `${reportType}:${selectedSemNo}:${selectedAy}`;
+  const issueScopeSemNo =
+    isCumulativeReport && latestApprovedSemester
+      ? latestApprovedSemester.semesterNumber
+      : selectedSemNo;
+  const issueScopeAy =
+    isCumulativeReport && latestApprovedSemester
+      ? latestApprovedSemester.academicYear
+      : selectedAy;
+  const currentScopeKey = `${reportType}:${issueScopeSemNo}:${issueScopeAy}`;
   const activeIssuedReport = issuedByScope[currentScopeKey] ?? null;
   const activeQrUrl = qrByScope[currentScopeKey] ?? null;
 
@@ -1210,8 +1236,8 @@ export function ReportsPage() {
   latestPdfIssuerRef.current = {
     scopeKey: currentScopeKey,
     isVerified: Boolean(isDigitallyVerified),
-    semesterNo: selectedSemNo,
-    academicYear: selectedAy,
+    semesterNo: issueScopeSemNo,
+    academicYear: issueScopeAy,
     buildPayload: buildPdfPayload,
   };
 
@@ -1279,26 +1305,25 @@ export function ReportsPage() {
 
             <div>
               <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Print by Semester (SGI Verified Semesters)
+                Print by Semester (All Semesters — Old, Current &amp; Upcoming)
               </div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
-                {allSemesters.map((sem) => {
-                  const hasSgi = sem.sgiScore !== null;
+                {scopeSelectableSemesters.map((sem) => {
+                  const hasSgi = sem.sgiScore !== null && sem.approvalStatus === "Approved";
                   const isActive =
-                    String(sem.semesterNumber) === semesterFilter &&
+                    String(sem.semesterNumber) === String(selectedSemNo) &&
                     reportType === "semester_academic";
                   return (
                     <button
                       key={sem.id}
                       type="button"
-                      disabled={!hasSgi}
                       onClick={() => openPrintPreview("semester_academic", sem.semesterNumber)}
                       className={`flex flex-col items-center justify-center rounded-xl border px-2.5 py-2 text-center transition ${
-                        !hasSgi
-                          ? "cursor-not-allowed border-border/60 bg-muted/30 text-muted-foreground opacity-70"
-                          : isActive
-                            ? "border-[#1a1a2e] bg-[#1a1a2e] text-white shadow-sm"
-                            : "border-border bg-card hover:border-primary/50 hover:bg-muted/40"
+                        isActive
+                          ? "border-[#1a1a2e] bg-[#1a1a2e] text-white shadow-sm"
+                          : hasSgi
+                            ? "border-border bg-card hover:border-primary/50 hover:bg-muted/40"
+                            : "border-dashed border-border/80 bg-muted/25 text-muted-foreground hover:border-primary/40 hover:bg-muted/40"
                       }`}
                     >
                       <span className="text-xs font-bold">Semester {sem.semesterNumber}</span>
@@ -1309,7 +1334,7 @@ export function ReportsPage() {
                       ) : (
                         <span className="mt-0.5 inline-flex items-center gap-0.5 text-[10px]">
                           <Lock className="h-2.5 w-2.5" />
-                          SGI Pending
+                          {sem.status === "Upcoming" ? "Upcoming" : "In Progress"}
                         </span>
                       )}
                     </button>
@@ -1357,13 +1382,16 @@ export function ReportsPage() {
                 <Label htmlFor="repSem" className="text-xs">Semester Scope</Label>
                 <select
                   id="repSem"
-                  value={semesterFilter}
+                  value={String(selectedSemNo)}
                   onChange={(e) => setSemesterFilter(e.target.value)}
                   className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-3 text-xs"
                 >
                   {scopeSelectableSemesters.map((s) => (
                     <option key={s.id} value={String(s.semesterNumber)}>
                       Semester {s.semesterNumber} ({s.academicYear})
+                      {s.approvalStatus === "Approved" && s.sgiScore !== null
+                        ? " — Approved"
+                        : ` — ${s.status}`}
                     </option>
                   ))}
                 </select>
@@ -1372,7 +1400,11 @@ export function ReportsPage() {
                 <div className="min-w-[120px] flex-1 rounded-lg border border-border/80 bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground">
                   Scope:{" "}
                   <strong className="text-foreground">
-                    Sem {selectedSemNo} ({selectedAy})
+                    {isCumulativeReport
+                      ? approvedSgiSemesters.length > 0
+                        ? `Cumulative (${approvedSgiSemesters.length} Approved Sem)`
+                        : "All Semesters"
+                      : `Sem ${selectedSemNo} (${selectedAy})`}
                   </strong>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">

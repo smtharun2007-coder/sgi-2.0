@@ -67,9 +67,6 @@ export function SapPrintReportView({
 }: SapPrintReportViewProps) {
   const { session } = useMockAuth();
   const isLiveSupabase = session?.authMode === "supabase";
-  const [issuedReport, setIssuedReport] = React.useState<IssuedReportRecord | null>(null);
-  const [qrUrl, setQrUrl] = React.useState<string | null>(null);
-  const sapSheetRef = React.useRef<HTMLDivElement | null>(null);
 
   const semesterSubs = React.useMemo(
     () =>
@@ -82,30 +79,47 @@ export function SapPrintReportView({
     [submissions, student.rollNo, summary.academicYear, summary.semesterNumber]
   );
 
+  const [issuedReport, setIssuedReport] = React.useState<IssuedReportRecord | null>(null);
+  const [qrUrl, setQrUrl] = React.useState<string | null>(null);
+  const sapSheetRef = React.useRef<HTMLDivElement | null>(null);
+  const sapAttemptRef = React.useRef<Set<string>>(new Set());
+  const sapInFlightRef = React.useRef<Map<string, Promise<void>>>(new Map());
+
   const paccSubs = semesterSubs.filter((s) => s.categoryNumber === 9);
+  const hasApprovedSubmission = semesterSubs.some((s) => s.status === "APPROVED");
+  const isSapApproved = summary.semesterStatus === "FINALIZED" || hasApprovedSubmission;
+  const expectedSapApproval = isSapApproved ? "APPROVED" : "PENDING";
   const targetStudentId =
     student.studentId ?? (session?.role === "student" ? session.userId : null);
 
   React.useEffect(() => {
     if (!isLiveSupabase || !targetStudentId) return;
+    const scopeKey = `${targetStudentId}:${summary.semesterNumber}:${summary.academicYear}`;
+    if (sapInFlightRef.current.has(scopeKey)) return;
     let cancelled = false;
-    (async () => {
-      const existing = await fetchLatestIssuedReportForScope({
-        studentId: targetStudentId,
-        reportType: "sap_report",
-        semesterNo: summary.semesterNumber,
-        academicYear: summary.academicYear,
-      });
-      if (cancelled) return;
-      if (existing && existing.pdf_sha256) {
-        const qr = await generateQrDataUrl(existing.verification_url);
+    const task = (async () => {
+      try {
+        const existing = await fetchLatestIssuedReportForScope({
+          studentId: targetStudentId,
+          reportType: "sap_report",
+          semesterNo: summary.semesterNumber,
+          academicYear: summary.academicYear,
+        });
         if (cancelled) return;
-        setIssuedReport(existing);
-        setQrUrl(qr);
-        return;
-      }
-      if (summary.semesterStatus === "FINALIZED") {
-        try {
+        if (
+          existing &&
+          existing.pdf_sha256 &&
+          existing.approval_status === expectedSapApproval
+        ) {
+          const qr = await generateQrDataUrl(existing.verification_url);
+          if (cancelled) return;
+          setIssuedReport(existing);
+          setQrUrl(qr);
+          return;
+        }
+        const attemptKey = `${scopeKey}:${expectedSapApproval}`;
+        if (!sapAttemptRef.current.has(attemptKey)) {
+          sapAttemptRef.current.add(attemptKey);
           const res = await issueAndBuildOfficialSgiPdf({
             reportType: "sap_report",
             semesterNo: summary.semesterNumber,
@@ -128,15 +142,24 @@ export function SapPrintReportView({
           if (cancelled) return;
           setIssuedReport(res.issued);
           setQrUrl(qr);
-        } catch {
-          // Non-fatal in background auto-seal
         }
+      } catch {
+        // Non-fatal in background auto-seal
+      } finally {
+        sapInFlightRef.current.delete(scopeKey);
       }
     })();
+    sapInFlightRef.current.set(scopeKey, task);
     return () => {
       cancelled = true;
     };
-  }, [isLiveSupabase, targetStudentId, summary.semesterNumber, summary.academicYear]);
+  }, [
+    isLiveSupabase,
+    targetStudentId,
+    summary.semesterNumber,
+    summary.academicYear,
+    expectedSapApproval,
+  ]);
 
   const buildSapPdfPayload = (issued: IssuedReportRecord): UniversalReportPdfPayload => ({
     reportTitle: "Student Growth Index",
@@ -156,10 +179,10 @@ export function SapPrintReportView({
       signatureUrl: student.signatureUrl,
     },
     verification: {
-      isVerified: issued.approval_status === "APPROVED",
+      isVerified: isSapApproved,
       mentorId: issued.mentor_id || student.mentorCode || student.mentorName || "Assigned Mentor",
-      approvedAtLabel: issued.approved_at ? formatDateTime12h(issued.approved_at) : null,
-      sealId: issued.seal_id || `SGI-SAP-S${summary.semesterNumber}`,
+      approvedAtLabel: isSapApproved && issued.approved_at ? formatDateTime12h(issued.approved_at) : null,
+      sealId: isSapApproved ? (issued.seal_id || `SGI-SAP-S${summary.semesterNumber}`) : null,
       caoStatus: issued.cao_status,
     },
     sections: [

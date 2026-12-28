@@ -117,7 +117,7 @@ async function resolveAuthoritativeReportState(params: {
       caoApprovedAt: null,
       resolvedAyLabel: academicYearLabel,
       resolvedSemNo: semesterNo,
-      sourceFingerprint: `inst:${reportType}:${academicYearLabel}`,
+      sourceFingerprint: `inst:${reportType}:${semesterNo ?? "all"}:${academicYearLabel}`,
       safeMetadata: {
         studentName: "Institutional Cohort",
         maskedRegNo: "—",
@@ -199,7 +199,20 @@ async function resolveAuthoritativeReportState(params: {
     );
   };
 
-  const cumulativeTypes = new Set(["overall_sgi", "subject_performance", "gpa_history"]);
+  const cumulativeTypes = new Set([
+    "overall_sgi",
+    "subject_performance",
+    "gpa_history",
+    "leap_participation",
+  ]);
+  const findCurrentAcad = (semNo: number) =>
+    acads.find(
+      (a) =>
+        Number(a.semester_no) === semNo &&
+        a.is_current !== false &&
+        !a.invalidated_at
+    ) ?? acads.find((a) => Number(a.semester_no) === semNo);
+
   let targetWf: Record<string, any> | undefined;
   let targetAcad: Record<string, any> | undefined;
   let approvalStatus: "APPROVED" | "PENDING" = "PENDING";
@@ -209,30 +222,62 @@ async function resolveAuthoritativeReportState(params: {
   let resolvedAyLabel = academicYearLabel;
 
   if (reportType === "sap_report") {
-    const { data: sapSubs, error: sapSubErr } = await adminClient
-      .from("sap_submissions")
-      .select("id, status, reviewed_at, created_at")
-      .eq("student_id", studentId)
-      .eq("semester_no", semesterNo ?? 1)
-      .eq("status", "APPROVED")
-      .order("reviewed_at", { ascending: false })
-      .limit(1);
+    const targetSem = semesterNo ?? 1;
+    const stuBatch = String(stuProf.batch_no ?? "").trim();
+    const stuDept = String(stuProf.department ?? "").trim();
+    const [sapSubsRes, semCfgRes] = await Promise.all([
+      adminClient
+        .from("sap_submissions")
+        .select("id, status, reviewed_at, created_at")
+        .eq("student_id", studentId)
+        .eq("semester_no", targetSem)
+        .eq("status", "APPROVED")
+        .order("reviewed_at", { ascending: false })
+        .limit(1),
+      stuBatch
+        ? adminClient
+            .from("semesters")
+            .select("id, status, academic_year_label, end_date, department")
+            .eq("semester_no", targetSem)
+            .eq("batch_no", stuBatch)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
 
-    if (sapSubErr) {
-      throw new Error(`Unable to query SAP approvals: ${sapSubErr.message ?? "database error"}`);
+    if (sapSubsRes.error) {
+      throw new Error(`Unable to query SAP approvals: ${sapSubsRes.error.message ?? "database error"}`);
     }
 
-    const sapApproved = Array.isArray(sapSubs) && sapSubs.length > 0;
+    const sapSubs = (sapSubsRes.data ?? []) as Array<Record<string, any>>;
+    const semConfigs = ((semCfgRes?.data ?? []) as Array<Record<string, any>>).filter(
+      (cfg) =>
+        !stuDept ||
+        ["ALL", stuDept.toUpperCase()].includes(String(cfg.department ?? "").trim().toUpperCase())
+    );
+    const finalizedSemCfg = semConfigs.find(
+      (cfg) => String(cfg.status ?? "").toUpperCase() === "FINALIZED"
+    );
+    if (finalizedSemCfg?.academic_year_label) {
+      resolvedAyLabel = String(finalizedSemCfg.academic_year_label);
+    } else if (semConfigs[0]?.academic_year_label) {
+      resolvedAyLabel = String(semConfigs[0].academic_year_label);
+    }
+
+    const sapApproved = Boolean(finalizedSemCfg) || sapSubs.length > 0;
     approvalStatus = sapApproved ? "APPROVED" : "PENDING";
     approvedAt = sapApproved
-      ? String(sapSubs[0]?.reviewed_at ?? sapSubs[0]?.created_at ?? new Date().toISOString())
+      ? String(
+          sapSubs[0]?.reviewed_at ??
+            sapSubs[0]?.created_at ??
+            finalizedSemCfg?.end_date ??
+            new Date().toISOString()
+        )
       : null;
-    sealId = sapApproved ? `SGI-SAP-S${semesterNo ?? 1}` : null;
+    sealId = sapApproved ? `SGI-SAP-S${targetSem}` : null;
   } else if (cumulativeTypes.has(reportType)) {
     const verifiedPairs = wfs
       .map((w) => ({
         wf: w,
-        acad: acads.find((a) => Number(a.semester_no) === Number(w.semester_no)),
+        acad: findCurrentAcad(Number(w.semester_no)),
       }))
       .filter((pair) => isSemVerified(pair.wf, pair.acad));
     const latestVerified = verifiedPairs[verifiedPairs.length - 1];
@@ -245,7 +290,7 @@ async function resolveAuthoritativeReportState(params: {
     }
   } else {
     targetWf = wfs.find((w) => Number(w.semester_no) === Number(semesterNo ?? 0));
-    targetAcad = acads.find((a) => Number(a.semester_no) === Number(semesterNo ?? 0));
+    targetAcad = findCurrentAcad(Number(semesterNo ?? 0));
     if (targetWf?.academic_year_label) {
       resolvedAyLabel = String(targetWf.academic_year_label);
     }
@@ -557,6 +602,21 @@ export async function handleIssueSgiReport(
           reused: true,
           report: existingLatest,
           signedPdfUrl,
+        });
+      }
+
+      if (
+        existingLatest &&
+        existingLatest.approval_status !== "REVOKED" &&
+        !existingLatest.pdf_sha256 &&
+        existingLatest.source_fingerprint === authState.sourceFingerprint &&
+        existingLatest.issued_by === caller.id &&
+        Date.now() - Date.parse(String(existingLatest.issued_at ?? "")) < 15_000
+      ) {
+        return reqJson({
+          reused: false,
+          report: existingLatest,
+          signedPdfUrl: null,
         });
       }
     }

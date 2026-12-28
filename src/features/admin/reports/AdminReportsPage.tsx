@@ -106,6 +106,7 @@ export function AdminReportsPage() {
   const query = useDebouncedValue(searchInput, 200);
   const [deptFilter, setDeptFilter] = React.useState("All");
   const [batchFilter, setBatchFilter] = React.useState("All");
+  const [semFilter, setSemFilter] = React.useState<string>("All");
   const [sortBy, setSortBy] = React.useState<"roll" | "metric_desc" | "metric_asc">("metric_desc");
   const [page, setPage] = React.useState(1);
   const [adminPdfBusy, setAdminPdfBusy] = React.useState(false);
@@ -114,7 +115,7 @@ export function AdminReportsPage() {
 
   React.useEffect(() => {
     setPage(1);
-  }, [tab, query, deptFilter, batchFilter, sortBy]);
+  }, [tab, query, deptFilter, batchFilter, semFilter, sortBy]);
 
   const activeRule =
     govState?.sgiRuleVersions.find((r) => r.isActive) ?? govState?.sgiRuleVersions[0];
@@ -313,6 +314,17 @@ export function AdminReportsPage() {
     const rawStudents = (liveBundle?.profiles ?? []).filter((p) => p.role === "student");
     const liveDepts = ["All", ...Array.from(new Set(rawStudents.map((s) => String(s.department ?? "")).filter(Boolean)))];
     const liveBatches = ["All", ...Array.from(new Set(rawStudents.map((s) => String(s.batch_no ?? "")).filter(Boolean)))];
+    const availableSemNumbers = Array.from(
+      new Set([
+        ...(liveBundle?.academics ?? []).map((a) => Number(a.semester_no ?? 0)),
+        ...(liveBundle?.workflows ?? []).map((w) => Number(w.semester_no ?? 0)),
+        ...(liveBundle?.semesters ?? []).map((s) => Number(s.semester_no ?? 0)),
+        ...(liveBundle?.sapSubmissions ?? []).map((x) => Number(x.semester_no ?? 0)),
+      ])
+    )
+      .filter((n) => Number.isFinite(n) && n >= 1 && n <= 8)
+      .sort((a, b) => a - b);
+    const targetSemNo = semFilter === "All" ? null : Number(semFilter);
 
     const acadByStudent = new Map<string, Array<Record<string, any>>>();
     for (const a of liveBundle?.academics ?? []) {
@@ -334,10 +346,23 @@ export function AdminReportsPage() {
       })
       .map((s) => {
         const sid = String(s.id);
-        const recs = (acadByStudent.get(sid) ?? []).sort(
-          (a, b) => Number(b.semester_no ?? 0) - Number(a.semester_no ?? 0)
-        );
-        const latest = recs[0];
+        const recs = (acadByStudent.get(sid) ?? []).sort((a, b) => {
+          const aCur = a.is_current !== false && !a.invalidated_at ? 1 : 0;
+          const bCur = b.is_current !== false && !b.invalidated_at ? 1 : 0;
+          if (aCur !== bCur) return bCur - aCur;
+          return Number(b.semester_no ?? 0) - Number(a.semester_no ?? 0);
+        });
+        const matchedSemRec =
+          targetSemNo !== null
+            ? recs.find((a) => Number(a.semester_no) === targetSemNo)
+            : recs[0];
+        const latest = matchedSemRec;
+        const wfRow =
+          targetSemNo !== null
+            ? (liveBundle?.workflows ?? []).find(
+                (w) => String(w.student_id) === sid && Number(w.semester_no) === targetSemNo
+              )
+            : undefined;
         const resolved = latest
           ? resolveAcademicResultState({
               finalSgi: latest.final_sgi !== null && latest.final_sgi !== undefined ? Number(latest.final_sgi) : null,
@@ -353,7 +378,11 @@ export function AdminReportsPage() {
             ? Number(latest.attendance_pct)
             : null;
         const cp = (liveBundle?.codingProfiles ?? []).filter((c) => String(c.student_id) === sid);
-        const sap = (liveBundle?.sapSubmissions ?? []).filter((x) => String(x.student_id) === sid);
+        const sap = (liveBundle?.sapSubmissions ?? []).filter(
+          (x) =>
+            String(x.student_id) === sid &&
+            (targetSemNo === null || Number(x.semester_no) === targetSemNo)
+        );
 
         return {
           id: sid,
@@ -361,10 +390,18 @@ export function AdminReportsPage() {
           name: String(s.name ?? ""),
           department: String(s.department ?? "—"),
           batchNo: String(s.batch_no ?? "—"),
+          semesterLabel:
+            latest?.semester_no !== undefined && latest?.semester_no !== null
+              ? `Sem ${latest.semester_no}`
+              : targetSemNo !== null
+                ? `Sem ${targetSemNo}`
+                : wfRow?.semester_no
+                  ? `Sem ${wfRow.semester_no}`
+                  : "—",
           gpa: latest?.gpa !== null && latest?.gpa !== undefined ? Number(latest.gpa) : null,
           cgpa: latest?.cgpa !== null && latest?.cgpa !== undefined ? Number(latest.cgpa) : null,
           verifiedSgi: resolved?.isCurrentVerified ? resolved.verifiedSgi : null,
-          statusLabel: resolved?.badgeLabel ?? "Pending",
+          statusLabel: resolved?.badgeLabel ?? (wfRow ? String(wfRow.workflow_status ?? "In Progress") : "Pending"),
           attendancePct: attPct,
           sapApprovedPts: sap
             .filter((x) => x.status === "APPROVED")
@@ -375,13 +412,14 @@ export function AdminReportsPage() {
 
     const handleLiveCsv = () => {
       downloadCsvFile(
-        `sgi_live_${tab}_report`,
-        ["Roll No", "Student", "Department", "Batch", "GPA", "CGPA", "Verified SGI", "Attendance %", "SAP Approved Pts", "Coding Profiles"],
+        `sgi_live_${tab}${targetSemNo ? `_sem${targetSemNo}` : ""}_report`,
+        ["Roll No", "Student", "Department", "Batch", "Semester", "GPA", "CGPA", "Verified SGI", "Attendance %", "SAP Approved Pts", "Coding Profiles"],
         liveRows.map((r) => [
           r.identifier,
           r.name,
           r.department,
           r.batchNo,
+          r.semesterLabel,
           r.gpa?.toFixed(2) ?? "—",
           r.cgpa?.toFixed(2) ?? "—",
           r.verifiedSgi !== null ? r.verifiedSgi.toFixed(2) : r.statusLabel,
@@ -400,9 +438,10 @@ export function AdminReportsPage() {
       setAdminPdfBusy(true);
       try {
         const ayLabel = `${new Date().getFullYear()} - ${new Date().getFullYear() + 1}`;
+        const scopeLabel = targetSemNo !== null ? `Semester ${targetSemNo}` : "All Semesters (Latest)";
         const buildPayload = (issued: IssuedReportRecord): UniversalReportPdfPayload => ({
           reportTitle: "Student Growth Index",
-          reportSubtitle: "Institutional Summary Report",
+          reportSubtitle: `Institutional Summary Report — ${scopeLabel}`,
           reportNumber: issued.report_number,
           verificationUrl: issued.verification_url,
           downloadedAtLabel: formatDateTime12h(new Date()),
@@ -411,7 +450,7 @@ export function AdminReportsPage() {
             rollNo: session?.identifier || "ADMIN",
             regNo: deptFilter === "All" ? "All Departments" : deptFilter,
             classSection: batchFilter === "All" ? "All Batches" : batchFilter,
-            department: deptFilter,
+            department: `${deptFilter} · ${scopeLabel}`,
             academicYear: ayLabel,
             batchNo: `${liveRows.length} Students`,
           },
@@ -423,16 +462,17 @@ export function AdminReportsPage() {
             caoStatus: issued.cao_status,
           },
           sections: [
-            { kind: "heading", title: `Institutional Cohort Summary (${liveRows.length} Students)` },
+            { kind: "heading", title: `Institutional Cohort Summary — ${scopeLabel} (${liveRows.length} Students)` },
             {
               kind: "table",
-              head: ["Roll No", "Student", "Dept", "Batch", "GPA", "CGPA", "SGI", "Att %", "SAP"],
-              columnAligns: ["left", "left", "center", "center", "center", "center", "center", "center", "center"],
+              head: ["Roll No", "Student", "Dept", "Batch", "Sem", "GPA", "CGPA", "SGI", "Att %", "SAP"],
+              columnAligns: ["left", "left", "center", "center", "center", "center", "center", "center", "center", "center"],
               body: liveRows.map((r) => [
                 r.identifier,
                 r.name,
                 r.department,
                 r.batchNo,
+                r.semesterLabel,
                 r.gpa?.toFixed(2) ?? "—",
                 r.cgpa?.toFixed(2) ?? "—",
                 r.verifiedSgi !== null ? r.verifiedSgi.toFixed(2) : r.statusLabel,
@@ -447,7 +487,7 @@ export function AdminReportsPage() {
 
         const res = await issueAndBuildOfficialSgiPdf({
           reportType: "admin_report",
-          semesterNo: null,
+          semesterNo: targetSemNo,
           academicYear: ayLabel,
           buildPayload,
         });
@@ -503,7 +543,7 @@ export function AdminReportsPage() {
                 {adminPdfErr}
               </div>
             )}
-            <CardContent className="grid gap-3 sm:grid-cols-3">
+            <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="relative">
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
@@ -533,6 +573,19 @@ export function AdminReportsPage() {
                   <option key={b} value={b}>Batch: {b}</option>
                 ))}
               </select>
+              <select
+                aria-label="Filter report semester"
+                value={semFilter}
+                onChange={(e) => setSemFilter(e.target.value)}
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+              >
+                <option value="All">Semester: All (Latest)</option>
+                {availableSemNumbers.map((semNo) => (
+                  <option key={semNo} value={String(semNo)}>
+                    Semester {semNo}
+                  </option>
+                ))}
+              </select>
             </CardContent>
           </Card>
 
@@ -550,7 +603,7 @@ export function AdminReportsPage() {
                     <TableRow>
                       <TableHead>Roll No</TableHead>
                       <TableHead>Student</TableHead>
-                      <TableHead>Dept / Batch</TableHead>
+                      <TableHead>Dept / Batch / Sem</TableHead>
                       <TableHead className="text-center">GPA / CGPA</TableHead>
                       <TableHead className="text-center">Verified SGI</TableHead>
                       <TableHead className="text-center">Att %</TableHead>
@@ -562,7 +615,9 @@ export function AdminReportsPage() {
                       <TableRow key={r.id}>
                         <TableCell className="font-mono text-xs font-semibold">{r.identifier}</TableCell>
                         <TableCell className="text-xs font-medium">{r.name}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{r.department} · {r.batchNo}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {r.department} · {r.batchNo} · {r.semesterLabel}
+                        </TableCell>
                         <TableCell className="text-center font-mono text-xs">
                           {r.gpa !== null ? r.gpa.toFixed(2) : "—"} / {r.cgpa !== null ? r.cgpa.toFixed(2) : "—"}
                         </TableCell>
