@@ -27,9 +27,11 @@ import {
   fetchGitHubPublic,
   fetchHackerRankPublic,
   fetchLeetCodePublic,
+  fetchW3SchoolsPublic,
   HACKERRANK_PUBLIC_CACHE_TTL_MS,
   handleSyncCodingProfiles,
   parseCodeChefProfileHtml,
+  parseW3SchoolsPublicProfilePayload,
   syncProfileRow,
 } from "../../supabase/functions/sync-coding-profiles/handler";
 
@@ -3598,5 +3600,85 @@ describe("Supabase Edge Functions Deployment-Readiness Security & Telemetry", ()
     expect(sql0045).toContain("CREATE OR REPLACE FUNCTION public.connect_student_coding_profile");
     expect(sql0045).toContain("ELSIF v_platform = 'CodeChef' THEN");
     expect(sql0045).toContain("CREATE OR REPLACE FUNCTION public.disconnect_student_coding_profile");
+
+    const w3Payload = {
+      userId: "u-w3-1",
+      nickname: "tharun_w3",
+      personal: { firstName: "Tharun", lastName: "S M" },
+      activity: {
+        stars: 12,
+        totalPoints: 2450,
+        lessonsRead: 88,
+        exercisePoints: 900,
+        quizPoints: 620,
+        completedChallenges: 18,
+      },
+      skills: [
+        { id: "css", name: "CSS", activities: 32 },
+        { id: "html", name: "HTML", activities: 48 },
+        { id: "sql", name: "SQL", activities: 24 },
+      ],
+      certifications: [
+        {
+          id: "W3C-101",
+          title: "Certified HTML Developer",
+          dateCompleted: "2026-11-20",
+          verifyUrl: "https://verify.w3schools.com/101",
+        },
+      ],
+      interests: [{ tagName: "Web Development" }, "Databases"],
+    };
+    const parsedW3 = parseW3SchoolsPublicProfilePayload(
+      w3Payload,
+      "tharun_w3",
+      "https://www.w3profile.com/tharun_w3"
+    );
+    expect(parsedW3).toMatchObject({
+      username: "tharun_w3",
+      displayName: "Tharun S M",
+      stars: 12,
+      totalPoints: 2450,
+      lessonsRead: 88,
+      exercisePoints: 900,
+      quizPoints: 620,
+      completedChallenges: 18,
+      totalCourses: 3,
+      totalCertificates: 1,
+      interests: ["Web Development", "Databases"],
+    });
+    expect((parsedW3 as any).courses.map((c: any) => c.name)).toEqual(["HTML", "CSS", "SQL"]);
+
+    const origFetchW3 = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith("/public-profile-api/tharun_w3")) {
+        return new Response(JSON.stringify(w3Payload), { status: 200 });
+      }
+      if (u.endsWith("/public-profile-api/private_w3")) {
+        return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      }
+      return new Response("", { status: 429 });
+    }) as unknown as typeof fetch;
+
+    try {
+      const w3Ok = await fetchW3SchoolsPublic("tharun_w3", "https://www.w3profile.com/tharun_w3");
+      expect(w3Ok.status).toBe("Synced");
+      expect(w3Ok.w3schools?.totalCourses).toBe(3);
+
+      const w3Missing = await fetchW3SchoolsPublic("private_w3", "https://www.w3profile.com/private_w3");
+      expect(w3Missing.status).toBe("Data Unavailable");
+
+      const w3Rate = await fetchW3SchoolsPublic("rate_w3", "https://www.w3profile.com/rate_w3");
+      expect(w3Rate.status).toBe("Sync Failed");
+    } finally {
+      globalThis.fetch = origFetchW3;
+    }
+
+    const sql0046 = fs.readFileSync(
+      path.join(process.cwd(), "supabase/migrations/202612060046_add_w3schools_coding_platform.sql"),
+      "utf8"
+    );
+    expect(sql0046).toContain("CHECK (platform IN ('LeetCode', 'HackerRank', 'GitHub', 'CodeChef', 'W3Schools'))");
+    expect(sql0046).toContain("ELSIF v_platform = 'W3Schools' THEN");
   });
 });

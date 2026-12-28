@@ -147,6 +147,7 @@ export function createUnconnectedPlatformRecord(
     hackerrank: null,
     github: null,
     codechef: null,
+    w3schools: null,
   };
 }
 
@@ -345,6 +346,10 @@ export async function syncSinglePlatform(
       github: platform === "GitHub" ? result.github ?? latestRecord.github : latestRecord.github,
       codechef:
         platform === "CodeChef" ? result.codechef ?? latestRecord.codechef : latestRecord.codechef,
+      w3schools:
+        platform === "W3Schools"
+          ? result.w3schools ?? latestRecord.w3schools
+          : latestRecord.w3schools,
     };
   } else {
     // Crucial requirement: keep prior successful snapshot and lastSuccessfulSyncAt intact on failure!
@@ -380,6 +385,11 @@ export async function syncSinglePlatform(
         : platform === "CodeChef"
           ? result.codechef ?? null
           : latestRecord.codechef,
+      w3schools: hasPriorSnapshot
+        ? latestRecord.w3schools
+        : platform === "W3Schools"
+          ? result.w3schools ?? null
+          : latestRecord.w3schools,
     };
   }
 

@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FolderGit2,
   GitFork,
+  GraduationCap,
   Link2Off,
   Loader2,
   RefreshCw,
@@ -107,6 +108,7 @@ function PlatformIcon({ platform }: { platform: CodingPlatform }) {
   if (platform === "LeetCode") return <Code2 className="h-4 w-4 text-amber-600 dark:text-amber-400" />;
   if (platform === "HackerRank") return <Award className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />;
   if (platform === "CodeChef") return <Trophy className="h-4 w-4 text-orange-600 dark:text-orange-400" />;
+  if (platform === "W3Schools") return <GraduationCap className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />;
   return <FolderGit2 className="h-4 w-4 text-sky-600 dark:text-sky-400" />;
 }
 
@@ -114,6 +116,7 @@ function getPlatformPlaceholder(platform: CodingPlatform): string {
   if (platform === "LeetCode") return "https://leetcode.com/u/your_username/";
   if (platform === "HackerRank") return "https://www.hackerrank.com/profile/your_username";
   if (platform === "CodeChef") return "https://www.codechef.com/users/your_username";
+  if (platform === "W3Schools") return "https://www.w3profile.com/your_username";
   return "https://github.com/your-username";
 }
 
@@ -297,6 +300,8 @@ export function PlatformDetailCard({
           <HackerRankBody record={record} onSubmitManualClaim={onSubmitManualClaim} />
         ) : record.platform === "CodeChef" ? (
           <CodeChefBody record={record} onSubmitManualClaim={onSubmitManualClaim} />
+        ) : record.platform === "W3Schools" ? (
+          <W3SchoolsBody record={record} onSubmitManualClaim={onSubmitManualClaim} />
         ) : (
           <GitHubBody record={record} onSubmitManualClaim={onSubmitManualClaim} />
         )}
@@ -998,6 +1003,207 @@ function CodeChefBody({
         ) : (
           <p className="text-xs text-muted-foreground">
             Recent contest rating history unavailable or no rated contests participated yet.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function W3SchoolsBody({
+  record,
+  onSubmitManualClaim,
+}: {
+  record: ConnectedCodingPlatformRecord;
+  onSubmitManualClaim?: (platform: CodingPlatform) => void;
+}) {
+  const w3 = record.w3schools;
+  const courses = w3?.courses ?? [];
+  const certs = w3?.certificates ?? [];
+  const interests = w3?.interests ?? [];
+  const courseCount =
+    w3?.totalCourses !== null && w3?.totalCourses !== undefined
+      ? w3.totalCourses
+      : w3?.courses
+        ? courses.length
+        : null;
+  const certCount =
+    w3?.totalCertificates !== null && w3?.totalCertificates !== undefined
+      ? w3.totalCertificates
+      : w3?.certificates
+        ? certs.length
+        : null;
+  const maxCourseActivities = courses.reduce((max, c) => Math.max(max, c.activities), 0);
+  const totalCourseActivities = courses.reduce((sum, c) => sum + c.activities, 0);
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <MetricBox label="Total Points (XP)" value={w3?.totalPoints} tone="emerald" />
+        <MetricBox label="Courses Tracked" value={courseCount} tone="amber" />
+        <MetricBox label="Lessons Read" value={w3?.lessonsRead} />
+        <MetricBox label="Certificates" value={certCount} tone="emerald" />
+        <MetricBox label="Exercise Points" value={w3?.exercisePoints} />
+        <MetricBox label="Quiz Points" value={w3?.quizPoints} />
+        <MetricBox label="Challenges" value={w3?.completedChallenges} />
+        <MetricBox label="Stars" value={w3?.stars} tone="amber" />
+      </div>
+
+      {/* All Tracked W3Schools Courses & Activity Details */}
+      <div className="space-y-2 border-t border-border/70 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-foreground">
+            Courses &amp; Skill Progress
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {courseCount !== null && (
+              <Badge variant="outline" className="font-mono text-[10px]">
+                {courseCount} course{courseCount === 1 ? "" : "s"}
+              </Badge>
+            )}
+            {totalCourseActivities > 0 && (
+              <Badge variant="secondary" className="font-mono text-[10px]">
+                {totalCourseActivities} total activities
+              </Badge>
+            )}
+          </div>
+        </div>
+        {courses.length > 0 ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {courses.map((course, idx) => {
+              const widthPct =
+                maxCourseActivities > 0
+                  ? Math.max(8, Math.round((course.activities / maxCourseActivities) * 100))
+                  : 0;
+              const sharePct =
+                totalCourseActivities > 0
+                  ? Math.round((course.activities / totalCourseActivities) * 100)
+                  : null;
+              return (
+                <div
+                  key={`${course.id || course.name}-${idx}`}
+                  className="space-y-1.5 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <GraduationCap className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span className="truncate font-semibold text-foreground">
+                        {course.name}
+                      </span>
+                      {course.id && course.id.toLowerCase() !== course.name.toLowerCase() && (
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {course.id}
+                        </Badge>
+                      )}
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      {course.activities} {course.activities === 1 ? "activity" : "activities"}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-1.5 rounded-full bg-emerald-500"
+                      style={{ width: `${widthPct}%` }}
+                    />
+                  </div>
+                  {sharePct !== null && (
+                    <div className="text-[10px] text-muted-foreground">
+                      {sharePct}% of tracked W3Schools course activity
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : courseCount === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No public W3Schools course progress listed yet on this profile.
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Course details unavailable — ensure Public Profile is published on w3profile.com and click Refresh W3Schools.
+          </p>
+        )}
+      </div>
+
+      {interests.length > 0 && (
+        <div className="space-y-1.5 border-t border-border/70 pt-3">
+          <span className="text-xs font-semibold text-foreground">Learning Interests</span>
+          <div className="flex flex-wrap gap-1.5">
+            {interests.map((tag, idx) => (
+              <Badge key={`${tag}-${idx}`} variant="outline" className="text-[11px]">
+                {tag}
+              </Badge>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Earned W3Schools Certificates */}
+      <div className="space-y-2 border-t border-border/70 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-foreground">
+            Earned W3Schools Certificates
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {certCount !== null && (
+              <Badge variant="outline" className="font-mono text-[10px]">
+                {certCount} earned
+              </Badge>
+            )}
+            {onSubmitManualClaim && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => onSubmitManualClaim("W3Schools")}
+                className="h-7 text-xs text-primary"
+              >
+                Submit W3Schools Proof for Mentor Review
+              </Button>
+            )}
+          </div>
+        </div>
+        {certs.length > 0 ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {certs.map((cert, idx) => (
+              <div
+                key={cert.id ?? `${cert.title}-${idx}`}
+                className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Award className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span className="font-semibold text-foreground">{cert.title}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                    {cert.dateCompleted && (
+                      <span>Earned: {formatDateDDMMYYYY(cert.dateCompleted)}</span>
+                    )}
+                    {cert.id && <span className="font-mono text-[10px]">ID: {cert.id}</span>}
+                  </div>
+                </div>
+                {cert.verifyUrl && (
+                  <a
+                    href={cert.verifyUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+                  >
+                    Verify
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : certCount === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No public W3Schools certificates listed yet — submit certificate proof above for Mentor verification if needed.
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Certificate details unavailable — click Refresh W3Schools or submit manual proof above.
           </p>
         )}
       </div>

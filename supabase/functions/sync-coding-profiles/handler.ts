@@ -21,7 +21,7 @@ export const EXTERNAL_PROVIDER_TIMEOUT_MS = 8500;
 export const HACKERRANK_PUBLIC_CACHE_TTL_MS = 5 * 60 * 1000;
 const HACKERRANK_MAX_CACHE_ENTRIES = 200;
 const HACKERRANK_USER_AGENT = "SGI-2.0-CodingSync/1.0";
-export const VALID_PLATFORMS = new Set(["LeetCode", "HackerRank", "GitHub", "CodeChef"]);
+export const VALID_PLATFORMS = new Set(["LeetCode", "HackerRank", "GitHub", "CodeChef", "W3Schools"]);
 const INVALID_HANDLE_VALUES = new Set(["na", "n/a", "null", "undefined", "none", "-"]);
 const VALID_HANDLE_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 
@@ -45,12 +45,13 @@ async function fetchWithTimeout(
 }
 
 export interface PlatformFetchResult {
-  platform: "LeetCode" | "HackerRank" | "GitHub" | "CodeChef" | string;
+  platform: "LeetCode" | "HackerRank" | "GitHub" | "CodeChef" | "W3Schools" | string;
   status: "Synced" | "Sync Failed" | "Data Unavailable";
   leetcode?: Record<string, unknown>;
   hackerrank?: Record<string, unknown>;
   github?: Record<string, unknown>;
   codechef?: Record<string, unknown>;
+  w3schools?: Record<string, unknown>;
   recentAcSubmissions?: Array<{
     title: string;
     titleSlug?: string;
@@ -998,6 +999,172 @@ export async function fetchCodeChefPublic(
   }
 }
 
+export function parseW3SchoolsPublicProfilePayload(
+  json: unknown,
+  username: string,
+  profileUrl: string
+): Record<string, unknown> | null {
+  if (!isPlainRecord(json)) return null;
+  const hasProfileSignal =
+    typeof json.userId === "string" ||
+    typeof json.nickname === "string" ||
+    isPlainRecord(json.activity) ||
+    Array.isArray(json.skills) ||
+    Array.isArray(json.certifications);
+  if (!hasProfileSignal) return null;
+
+  const toNumOrNull = (val: unknown): number | null => {
+    const n = Number(val);
+    return val !== null && val !== undefined && val !== "" && Number.isFinite(n)
+      ? Math.round(n)
+      : null;
+  };
+
+  const personal = isPlainRecord(json.personal) ? json.personal : null;
+  const fullName = [
+    typeof personal?.firstName === "string" ? personal.firstName.trim() : "",
+    typeof personal?.lastName === "string" ? personal.lastName.trim() : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const displayName =
+    fullName ||
+    (typeof json.nickname === "string" && json.nickname.trim()
+      ? json.nickname.trim()
+      : null);
+
+  const act = isPlainRecord(json.activity) ? json.activity : null;
+  const stars = toNumOrNull(act?.stars);
+  const totalPoints = toNumOrNull(act?.totalPoints ?? json.xp);
+  const lessonsRead = toNumOrNull(act?.lessonsRead);
+  const exercisePoints = toNumOrNull(act?.exercisePoints);
+  const quizPoints = toNumOrNull(act?.quizPoints);
+  const completedChallenges = toNumOrNull(act?.completedChallenges);
+
+  const rawSkills = Array.isArray(json.skills) ? json.skills : [];
+  const courses = rawSkills
+    .filter((s) => isPlainRecord(s) && (typeof s.name === "string" || typeof s.id === "string"))
+    .map((s) => ({
+      id: String(s.id ?? s.name ?? "").trim(),
+      name: String(s.name ?? s.id ?? "").trim(),
+      activities: Math.max(0, Number(s.activities ?? 0) || 0),
+    }))
+    .filter((c) => c.name.length > 0)
+    .sort((a, b) => b.activities - a.activities || a.name.localeCompare(b.name));
+
+  const rawCerts = Array.isArray(json.certifications) ? json.certifications : [];
+  const certificates = rawCerts
+    .filter((c) => isPlainRecord(c) && (typeof c.title === "string" || typeof c.name === "string"))
+    .map((c) => ({
+      ...(typeof c.id === "string" && c.id.trim() ? { id: c.id.trim() } : {}),
+      title: String(c.title ?? c.name ?? "").trim(),
+      ...(typeof c.dateCompleted === "string" && c.dateCompleted.trim()
+        ? { dateCompleted: c.dateCompleted.trim() }
+        : {}),
+      ...(typeof c.verifyUrl === "string" && /^https?:\/\//i.test(c.verifyUrl.trim())
+        ? { verifyUrl: c.verifyUrl.trim() }
+        : {}),
+    }));
+
+  const rawInterests = Array.isArray(json.interests) ? json.interests : [];
+  const interests = rawInterests
+    .map((item) => {
+      if (typeof item === "string") return item.trim();
+      if (isPlainRecord(item) && typeof item.tagName === "string") return item.tagName.trim();
+      if (isPlainRecord(item) && typeof item.name === "string") return item.name.trim();
+      return "";
+    })
+    .filter(Boolean);
+
+  return {
+    username,
+    profileUrl,
+    displayName,
+    stars,
+    totalPoints,
+    lessonsRead,
+    exercisePoints,
+    quizPoints,
+    completedChallenges,
+    totalCourses: courses.length,
+    courses,
+    totalCertificates: certificates.length,
+    certificates,
+    interests,
+  };
+}
+
+export async function fetchW3SchoolsPublic(
+  username: string,
+  _profileUrl: string
+): Promise<PlatformFetchResult> {
+  const validHandle = validateCodingHandle(username);
+  if (!validHandle) {
+    return {
+      platform: "W3Schools",
+      status: "Data Unavailable",
+      error: "Invalid W3Schools public profile username.",
+    };
+  }
+  const canonicalUrl = `https://www.w3profile.com/${validHandle}`;
+
+  try {
+    const res = await fetchWithTimeout(
+      `https://pathfinder-api.kai.w3spaces.com/public-profile-api/${encodeURIComponent(validHandle)}`,
+      {
+        headers: {
+          Accept: "application/json",
+          "User-Agent": HACKERRANK_USER_AGENT,
+        },
+      }
+    );
+
+    if (res.status === 429) {
+      return {
+        platform: "W3Schools",
+        status: "Sync Failed",
+        error: "W3Schools rate limit reached.",
+      };
+    }
+    if (res.status === 404) {
+      return {
+        platform: "W3Schools",
+        status: "Data Unavailable",
+        error: `W3Schools public profile "${validHandle}" not found. Ensure Public Profile is enabled on w3profile.com, or submit proof below for Mentor verification.`,
+      };
+    }
+    if (!res.ok) {
+      return {
+        platform: "W3Schools",
+        status: res.status >= 500 ? "Sync Failed" : "Data Unavailable",
+        error: `W3Schools returned HTTP ${res.status}.`,
+      };
+    }
+
+    const json = await res.json().catch(() => null);
+    const parsed = parseW3SchoolsPublicProfilePayload(json, validHandle, canonicalUrl);
+    if (!parsed) {
+      return {
+        platform: "W3Schools",
+        status: "Data Unavailable",
+        error: `W3Schools public profile data for "${validHandle}" is unavailable.`,
+      };
+    }
+
+    return {
+      platform: "W3Schools",
+      status: "Synced",
+      w3schools: parsed,
+    };
+  } catch (err) {
+    return {
+      platform: "W3Schools",
+      status: "Sync Failed",
+      error: err instanceof Error ? err.message : "W3Schools sync network failure.",
+    };
+  }
+}
+
 export const defaultPlatformFetcher: PlatformFetcher = async (
   platform: string,
   username: string,
@@ -1008,6 +1175,7 @@ export const defaultPlatformFetcher: PlatformFetcher = async (
   if (platform === "HackerRank") return fetchHackerRankPublic(username, profileUrl);
   if (platform === "GitHub") return fetchGitHubPublic(username, profileUrl);
   if (platform === "CodeChef") return fetchCodeChefPublic(username, profileUrl, nowMs);
+  if (platform === "W3Schools") return fetchW3SchoolsPublic(username, profileUrl);
   return { platform, status: "Sync Failed", error: `Unsupported platform "${platform}".` };
 };
 
@@ -1016,6 +1184,7 @@ function extractSnapshot(res: PlatformFetchResult): Record<string, unknown> | nu
   if (res.platform === "HackerRank" && res.hackerrank) return res.hackerrank;
   if (res.platform === "GitHub" && res.github) return res.github;
   if (res.platform === "CodeChef" && res.codechef) return res.codechef;
+  if (res.platform === "W3Schools" && res.w3schools) return res.w3schools;
   return null;
 }
 

@@ -255,18 +255,20 @@ export function AdminReportsPage() {
 
     downloadCsvFile(
       "sgi_coding_profiles_report",
-      ["Roll No", "Student", "LeetCode", "HackerRank", "CodeChef", "GitHub", "Last Sync"],
+      ["Roll No", "Student", "LeetCode", "HackerRank", "CodeChef", "W3Schools", "GitHub", "Last Sync"],
       students.map((s) => {
         const recs = codingState ? getStudentPlatformRecords(codingState, s.identifier) : [];
         const lc = recs.find((r) => r.platform === "LeetCode");
         const hr = recs.find((r) => r.platform === "HackerRank");
         const cc = recs.find((r) => r.platform === "CodeChef");
+        const w3 = recs.find((r) => r.platform === "W3Schools");
         const gh = recs.find((r) => r.platform === "GitHub");
         const latest =
           [
             lc?.lastSuccessfulSyncAt,
             hr?.lastSuccessfulSyncAt,
             cc?.lastSuccessfulSyncAt,
+            w3?.lastSuccessfulSyncAt,
             gh?.lastSuccessfulSyncAt,
           ]
             .filter(Boolean)
@@ -278,6 +280,7 @@ export function AdminReportsPage() {
           lc?.syncStatus ?? "Not Connected",
           hr?.syncStatus ?? "Not Connected",
           cc?.syncStatus ?? "Not Connected",
+          w3?.syncStatus ?? "Not Connected",
           gh?.syncStatus ?? "Not Connected",
           formatSyncTimestamp(latest),
         ];
@@ -876,6 +879,7 @@ export function AdminReportsPage() {
                       <TableHead>LeetCode</TableHead>
                       <TableHead>HackerRank</TableHead>
                       <TableHead>CodeChef</TableHead>
+                      <TableHead>W3Schools</TableHead>
                       <TableHead>GitHub</TableHead>
                       <TableHead>Last Successful Sync</TableHead>
                     </TableRow>
@@ -886,12 +890,14 @@ export function AdminReportsPage() {
                       const lc = recs.find((r) => r.platform === "LeetCode")!;
                       const hr = recs.find((r) => r.platform === "HackerRank")!;
                       const cc = recs.find((r) => r.platform === "CodeChef")!;
+                      const w3 = recs.find((r) => r.platform === "W3Schools")!;
                       const gh = recs.find((r) => r.platform === "GitHub")!;
                       const latest =
                         [
                           lc.lastSuccessfulSyncAt,
                           hr.lastSuccessfulSyncAt,
                           cc.lastSuccessfulSyncAt,
+                          w3.lastSuccessfulSyncAt,
                           gh.lastSuccessfulSyncAt,
                         ]
                           .filter(Boolean)
@@ -920,6 +926,13 @@ export function AdminReportsPage() {
                             {cc.codechef?.currentRating !== null &&
                             cc.codechef?.currentRating !== undefined
                               ? `(${cc.codechef.currentRating})`
+                              : ""}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            <SyncStatusBadge status={w3.syncStatus} />{" "}
+                            {w3.w3schools?.totalCourses !== null &&
+                            w3.w3schools?.totalCourses !== undefined
+                              ? `(${w3.w3schools.totalCourses} courses)`
                               : ""}
                           </TableCell>
                           <TableCell className="text-xs">

@@ -1,4 +1,4 @@
-export type CodingPlatform = "LeetCode" | "HackerRank" | "GitHub" | "CodeChef";
+export type CodingPlatform = "LeetCode" | "HackerRank" | "GitHub" | "CodeChef" | "W3Schools";
 
 export type CodingSyncStatus =
   | "Not Connected"
@@ -171,6 +171,37 @@ export interface CodeChefProfileSnapshot {
   availabilityNote?: string;
 }
 
+export interface W3SchoolsCourseSkill {
+  id: string;
+  name: string;
+  activities: number;
+}
+
+export interface W3SchoolsCertificateItem {
+  id?: string;
+  title: string;
+  dateCompleted?: string;
+  verifyUrl?: string;
+}
+
+export interface W3SchoolsProfileSnapshot {
+  username: string;
+  profileUrl: string;
+  displayName?: string | null;
+  stars: number | null;
+  totalPoints: number | null;
+  lessonsRead: number | null;
+  exercisePoints: number | null;
+  quizPoints: number | null;
+  completedChallenges: number | null;
+  totalCourses: number | null;
+  courses: W3SchoolsCourseSkill[];
+  totalCertificates: number | null;
+  certificates: W3SchoolsCertificateItem[];
+  interests: string[];
+  availabilityNote?: string;
+}
+
 export interface ConnectedCodingPlatformRecord {
   studentRollNo: string;
   platform: CodingPlatform;
@@ -186,6 +217,7 @@ export interface ConnectedCodingPlatformRecord {
   hackerrank: HackerRankProfileSnapshot | null;
   github: GitHubProfileSnapshot | null;
   codechef: CodeChefProfileSnapshot | null;
+  w3schools: W3SchoolsProfileSnapshot | null;
 }
 
 export interface CodingManualClaim {
