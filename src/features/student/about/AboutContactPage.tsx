@@ -233,7 +233,7 @@ export function AboutContactPage() {
                     <strong>Best &amp; Worst Semester</strong> – Determined by your <strong>SGI Score</strong>; highest SGI is best and lowest is worst.
                   </li>
                   <li>
-                    <strong>Best &amp; Worst Subject</strong> – Determined solely by <strong>CA Marks (%)</strong>; highest Final CA percentage is best and lowest is worst.
+                    <strong>Best &amp; Worst Subject</strong> – Only subjects with <strong>Credits (&gt; 0), CAT Marks, and CA Marks</strong> (plus a valid Grade Point) are eligible. Ranked by <strong>50% Grade Point + 25% Avg CAT Marks + 25% CA Marks</strong> (out of 100); highest score is best and lowest is worst.
                   </li>
                   <li>
                     <strong>Avg CAT Marks</strong> – Mean of CAT 1, CAT 2, and CAT 3 scores (out of 100), excluding NIL.

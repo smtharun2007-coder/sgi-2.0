@@ -342,7 +342,9 @@ export async function fetchLiveStudentAcademicsOverview(
 
     const plannedCredits = semSubjs.reduce((sum, s) => sum + s.credits, 0);
     const earnedCredits = wf.final_ca_approved
-      ? semSubjs.filter((s) => s.grade && s.grade !== "U" && s.grade !== "RA").reduce((sum, s) => sum + s.credits, 0)
+      ? semSubjs
+          .filter((s) => s.grade && !["U", "RA", "AB", "WH", "WC"].includes(s.grade.toUpperCase()))
+          .reduce((sum, s) => sum + s.credits, 0)
       : 0;
 
     const resolvedState = acad
@@ -1176,6 +1178,127 @@ export async function fetchLiveStudentAttendanceBundle(
     alterations,
     calendar,
   };
+}
+
+/**
+ * Fetches subject-wise attendance summaries grouped by semester_no for printable reports,
+ * ensuring selecting Semester 1/2/3/4 never leaks another semester's subjects.
+ */
+export async function fetchLiveStudentAttendanceSubjectsBySemester(
+  session: MockUserSession | null | undefined
+): Promise<Record<number, AttendanceSubjectSummary[]>> {
+  const client = requireLiveClient();
+  const studentId = session?.userId;
+  if (!studentId) throw new Error("Authenticated student session required.");
+
+  const { data: prof } = await client
+    .from("profiles")
+    .select("batch_no")
+    .eq("id", studentId)
+    .maybeSingle();
+  const batchNo = String(prof?.batch_no ?? "").trim();
+  if (!batchNo) return {};
+
+  const [sessRes, recRes, catalogRes, stuSubjRes] = await Promise.all([
+    client
+      .from("attendance_sessions")
+      .select("id, semester_no, session_date, period_no, half_day_slot, subject_code, status")
+      .eq("batch_no", batchNo)
+      .order("session_date", { ascending: false }),
+    client
+      .from("attendance_records")
+      .select("id, session_id, mark_status")
+      .eq("student_id", studentId),
+    client
+      .from("subjects")
+      .select("semester_no, code, full_name, subject_type, credits, is_internal")
+      .eq("batch_no", batchNo),
+    client
+      .from("student_subject_records")
+      .select("semester_no, code, full_name, subject_type, credits, is_internal")
+      .eq("student_id", studentId)
+      .neq("credit_status", "REMOVED"),
+  ]);
+
+  if (sessRes.error) throw new Error(sessRes.error.message);
+  if (recRes.error) throw new Error(recRes.error.message);
+
+  const sessions = (sessRes.data ?? []) as Array<Record<string, any>>;
+  const records = ((recRes.data ?? []) as Array<Record<string, any>>).map((r) => ({
+    session_id: String(r.session_id ?? ""),
+    mark_status: r.mark_status ? String(r.mark_status) : null,
+  }));
+
+  const subjectNameBySem = new Map<number, Map<string, string>>();
+  const subjectMetaBySem = new Map<number, Map<string, { isInternal: boolean; credits: number }>>();
+  const registerMeta = (rows: Array<Record<string, any>>) => {
+    for (const s of rows) {
+      const semNo = Number(s.semester_no ?? 0);
+      const code = String(s.code ?? "").trim();
+      const codeKey = code.toUpperCase();
+      if (!semNo || !codeKey) continue;
+      if (!subjectNameBySem.has(semNo)) subjectNameBySem.set(semNo, new Map());
+      if (!subjectMetaBySem.has(semNo)) subjectMetaBySem.set(semNo, new Map());
+      const names = subjectNameBySem.get(semNo)!;
+      if (!names.has(code)) names.set(code, String(s.full_name ?? code));
+      subjectMetaBySem.get(semNo)!.set(codeKey, {
+        isInternal:
+          typeof s.is_internal === "boolean"
+            ? s.is_internal
+            : String(s.subject_type ?? "") !== "Lab",
+        credits: Number(s.credits ?? 0),
+      });
+    }
+  };
+  if (!catalogRes.error) registerMeta((catalogRes.data ?? []) as Array<Record<string, any>>);
+  if (!stuSubjRes.error) registerMeta((stuSubjRes.data ?? []) as Array<Record<string, any>>);
+
+  const sessionsBySem = new Map<number, Array<Record<string, any>>>();
+  for (const s of sessions) {
+    const semNo = Number(s.semester_no ?? 0);
+    if (!semNo) continue;
+    if (!sessionsBySem.has(semNo)) sessionsBySem.set(semNo, []);
+    sessionsBySem.get(semNo)!.push(s);
+  }
+
+  const out: Record<number, AttendanceSubjectSummary[]> = {};
+  for (const [semNo, semSessions] of sessionsBySem.entries()) {
+    const semSessionIds = new Set(semSessions.map((s) => String(s.id ?? "")));
+    const semRecords = records.filter((r) => semSessionIds.has(r.session_id));
+    const halfDay = computeLiveHalfDayStudentAttendance({
+      sessions: semSessions.map((s) => ({
+        id: String(s.id ?? ""),
+        session_date: String(s.session_date ?? ""),
+        period_no: s.period_no != null ? Number(s.period_no) : null,
+        half_day_slot: s.half_day_slot ? String(s.half_day_slot) : null,
+        subject_code: s.subject_code ? String(s.subject_code) : null,
+        status: s.status ? String(s.status) : null,
+      })),
+      records: semRecords,
+      subjectNamesByCode: subjectNameBySem.get(semNo),
+    });
+    const metaMap = subjectMetaBySem.get(semNo);
+    out[semNo] = sortSubjectsDefaultOrder(
+      halfDay.subjects.map((row) => {
+        const meta = metaMap?.get(String(row.code ?? "").trim().toUpperCase());
+        return {
+          id: row.code,
+          code: row.code,
+          subject: row.name,
+          credits: meta?.credits,
+          isInternal: meta?.isInternal,
+          conducted: row.conducted,
+          present: row.present,
+          absent: row.absent,
+          odApproved: row.odApproved,
+          percentage: row.pct,
+          publishState: row.conducted > 0 ? ("Published" as const) : ("Pending Sync" as const),
+        };
+      })
+    );
+  }
+
+  return out;
 }
 
 export async function fetchLiveStudentDateLogsByFilter(params: {

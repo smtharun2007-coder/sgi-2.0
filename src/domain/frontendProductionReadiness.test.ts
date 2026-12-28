@@ -65,7 +65,7 @@ describe("SGI 2.0 — Frontend Cleanup, Mock Removal & GitHub Readiness", () => 
       },
       {
         file: "src/features/student/reports/ReportsPage.tsx",
-        tokens: ["fetchLiveStudentAcademicsOverview", "fetchLiveStudentAttendanceBundle"],
+        tokens: ["fetchLiveStudentAcademicsOverview", "fetchLiveStudentAttendanceSubjectsBySemester"],
       },
       {
         file: "src/features/student/calendar/CalendarPage.tsx",

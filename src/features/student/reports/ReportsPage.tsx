@@ -28,6 +28,7 @@ import {
   calculateCatTotals,
   calculateCreditPointTotalSummary,
   calculateSubjectCatSummary,
+  calculateSubjectRankingScore,
   extractCatCellValue,
   formatCatOutOf100Total,
   getSgiGradeLabel,
@@ -37,7 +38,7 @@ import {
 } from "@/domain/sgiRules";
 import {
   fetchLiveStudentAcademicsOverview,
-  fetchLiveStudentAttendanceBundle,
+  fetchLiveStudentAttendanceSubjectsBySemester,
   fetchLiveStudentLeapBundle,
   fetchLiveStudentSgiGrowth,
 } from "@/services/liveStudentPortalService";
@@ -125,19 +126,24 @@ export function ReportsPage() {
     pillars: SgiPillarBreakdown[];
     catRows: SubjectMarkRow[];
     attendanceSubjects: AttendanceSubjectSummary[];
+    attendanceBySemester: Record<number, AttendanceSubjectSummary[]>;
     leapTests: LeapMockTestItem[];
     leapSummaryText: string | null;
   } | null>(async () => {
     if (isLiveSupabase) {
       if (!session?.userId) return null;
-      const [identity, acad, growth, att, leap] = await Promise.all([
+      const [identity, acad, growth, attBySem, leap] = await Promise.all([
         fetchLiveStudentAndMentorIdentity(session),
         fetchLiveStudentAcademicsOverview(session),
         fetchLiveStudentSgiGrowth(session.userId),
-        fetchLiveStudentAttendanceBundle(session),
+        fetchLiveStudentAttendanceSubjectsBySemester(session),
         fetchLiveStudentLeapBundle(session),
       ]);
+      const approvedSems = acad.semesters
+        .filter((s) => s.sgiScore !== null && s.approvalStatus === "Approved")
+        .sort((a, b) => a.semesterNumber - b.semesterNumber);
       const activeSem =
+        approvedSems[approvedSems.length - 1] ??
         acad.semesters.find((s) => s.status === "In Progress") ??
         acad.semesters[acad.semesters.length - 1];
       const catRows: SubjectMarkRow[] = sortSubjectsDefaultOrder(
@@ -186,7 +192,10 @@ export function ReportsPage() {
         department: identity?.student.department || session.department,
         classSection: identity?.student.classSection || "—",
         batchNo: identity?.student.batchNo || session.batch || "—",
-        academicYears: identity?.student.currentAcademicYear || "—",
+        academicYears:
+          identity?.student.academicYears ||
+          identity?.student.currentAcademicYear ||
+          "—",
         currentAcademicYear: identity?.student.currentAcademicYear || "—",
         currentSemester: identity?.student.currentSemester || activeSem?.semesterNumber || 1,
         mentorName: identity?.mentor?.name || acad.assignedMentorName || "Assigned Mentor",
@@ -197,8 +206,9 @@ export function ReportsPage() {
         trends: growth.trends,
         pillars: growth.pillars,
         catRows,
-        attendanceSubjects: att.subjects,
-        leapTests: [],
+        attendanceSubjects: activeSem ? (attBySem[activeSem.semesterNumber] ?? []) : [],
+        attendanceBySemester: attBySem,
+        leapTests: leap.mockTests,
         leapSummaryText: leap.application
           ? `Enrollment ${leap.application.enrollmentDecision} (${leap.application.lifecycleState}) · Registered Activities: ${leap.registeredActivityIds.length}`
           : "No LEAP enrollment application submitted yet.",
@@ -230,6 +240,7 @@ export function ReportsPage() {
       pillars: MOCK_SGI_PILLARS,
       catRows: MOCK_CURRENT_SUBJECTS,
       attendanceSubjects: MOCK_ATTENDANCE_SUBJECTS,
+      attendanceBySemester: { [mockProfile.currentSemester]: MOCK_ATTENDANCE_SUBJECTS },
       leapTests: MOCK_LEAP_TESTS,
       leapSummaryText: null,
     };
@@ -252,11 +263,18 @@ export function ReportsPage() {
 
   React.useEffect(() => {
     if (liveReportData && liveReportData.semesters.length > 0) {
-      const hasCurrent = liveReportData.semesters.some(
+      const approvedSems = liveReportData.semesters
+        .filter((s) => s.sgiScore !== null && s.approvalStatus === "Approved")
+        .sort((a, b) => a.semesterNumber - b.semesterNumber);
+      const validScopeSems =
+        approvedSems.length > 0
+          ? approvedSems
+          : [...liveReportData.semesters].sort((a, b) => a.semesterNumber - b.semesterNumber);
+      const hasValid = validScopeSems.some(
         (s) => String(s.semesterNumber) === semesterFilter
       );
-      if (!hasCurrent) {
-        const last = liveReportData.semesters[liveReportData.semesters.length - 1];
+      if (!hasValid) {
+        const last = validScopeSems[validScopeSems.length - 1];
         setSemesterFilter(String(last.semesterNumber));
       }
     }
@@ -299,9 +317,18 @@ export function ReportsPage() {
   const allTrends = liveReportData.trends;
   const activePillars = liveReportData.pillars;
 
+  const approvedSgiSemesters = [...allSemesters]
+    .filter((s) => s.sgiScore !== null && s.approvalStatus === "Approved")
+    .sort((a, b) => a.semesterNumber - b.semesterNumber);
+  const completedSemesters = approvedSgiSemesters;
+  const scopeSelectableSemesters =
+    approvedSgiSemesters.length > 0
+      ? approvedSgiSemesters
+      : [...allSemesters].sort((a, b) => a.semesterNumber - b.semesterNumber);
+
   const selectedSemesterObj: SemesterRecord | null =
-    allSemesters.find((s) => String(s.semesterNumber) === semesterFilter) ??
-    allSemesters[allSemesters.length - 1] ??
+    scopeSelectableSemesters.find((s) => String(s.semesterNumber) === semesterFilter) ??
+    scopeSelectableSemesters[scopeSelectableSemesters.length - 1] ??
     null;
 
   const prevSemesterObj = selectedSemesterObj
@@ -344,7 +371,6 @@ export function ReportsPage() {
     };
   });
 
-  const completedSemesters = allSemesters.filter((s) => s.sgiScore !== null);
   const trendCount = allTrends.length;
   const avgGpa =
     trendCount > 0
@@ -379,15 +405,18 @@ export function ReportsPage() {
   const bestSem = [...allTrends].sort((a, b) => b.sgi - a.sgi)[0];
   const worstSem = [...allTrends].sort((a, b) => a.sgi - b.sgi)[0];
 
-  const subjectReportSemesters = [...allSemesters]
-    .filter(
-      (sem) =>
-        sem.sgiScore !== null ||
-        sem.subjects.some(
-          (sub) => sub.finalCa.state === "published" || Boolean(sub.grade)
-        )
-    )
-    .sort((a, b) => a.semesterNumber - b.semesterNumber);
+  const subjectReportSemesters =
+    approvedSgiSemesters.length > 0
+      ? approvedSgiSemesters
+      : [...allSemesters]
+          .filter(
+            (sem) =>
+              sem.sgiScore !== null ||
+              sem.subjects.some(
+                (sub) => sub.finalCa.state === "published" || Boolean(sub.grade)
+              )
+          )
+          .sort((a, b) => a.semesterNumber - b.semesterNumber);
 
   const allSubjectRawRows = subjectReportSemesters.flatMap((sem) =>
     sortSubjectsDefaultOrder(sem.subjects).map((sub) => {
@@ -437,20 +466,38 @@ export function ReportsPage() {
     })
   );
 
-  const rankedCaSubjects = [...allSubjectRawRows]
-    .filter((item): item is typeof item & { caPct: number } => item.caPct !== null)
-    .sort((a, b) => b.caPct - a.caPct || b.credits - a.credits || a.sem - b.sem);
-  const rankByCaPct = new Map<number, number>();
-  rankedCaSubjects.forEach((item, index) => {
-    if (!rankByCaPct.has(item.caPct)) {
-      rankByCaPct.set(item.caPct, index + 1);
-    }
+  const allSubjectStats = allSubjectRawRows.map((item) => {
+    const isEligibleForBestWorst =
+      item.credits > 0 &&
+      item.avgCat !== null &&
+      item.caPct !== null &&
+      item.gradePoint !== null;
+    const rankingScore = isEligibleForBestWorst
+      ? calculateSubjectRankingScore(
+          item.gradePoint as number,
+          item.avgCat as number,
+          item.caPct as number
+        )
+      : null;
+    return {
+      ...item,
+      rankingScore,
+    };
   });
 
-  const allSubjectStats = allSubjectRawRows.map((item) => ({
-    ...item,
-    caRank: item.caPct !== null ? (rankByCaPct.get(item.caPct) ?? null) : null,
-  }));
+  const eligibleRankedSubjects = [...allSubjectStats]
+    .filter(
+      (item): item is typeof item & { rankingScore: number } =>
+        item.rankingScore !== null
+    )
+    .sort(
+      (a, b) =>
+        b.rankingScore - a.rankingScore ||
+        (b.caPct ?? 0) - (a.caPct ?? 0) ||
+        (b.avgCat ?? 0) - (a.avgCat ?? 0) ||
+        b.credits - a.credits ||
+        a.sem - b.sem
+    );
 
   const semesterCreditPointSummary = calculateCreditPointTotalSummary(semesterSubjects);
   const allSubjectCreditPointSummary = calculateCreditPointTotalSummary(allSubjectStats);
@@ -459,8 +506,8 @@ export function ReportsPage() {
       ? allSubjectCreditPointSummary.gpa.toFixed(2)
       : lastSemCgpa;
 
-  const bestSubject = rankedCaSubjects[0];
-  const worstSubject = rankedCaSubjects[rankedCaSubjects.length - 1];
+  const bestSubject = eligibleRankedSubjects[0];
+  const worstSubject = eligibleRankedSubjects[eligibleRankedSubjects.length - 1];
 
   const openPrintPreview = (targetType: ReportType, semNo?: number) => {
     setCategoryFilter("All");
@@ -470,28 +517,98 @@ export function ReportsPage() {
     }
   };
 
-  const semesterAttendanceRows = sortSubjectsDefaultOrder(
-    liveReportData.attendanceSubjects.map((sub) => {
-      const matched = semesterSubjects.find(
-        (s) => s.code.toUpperCase() === sub.code.toUpperCase()
-      );
-      return {
-        id: sub.id,
-        code: sub.code,
-        subject: matched?.shortName || sub.subject,
-        isInternal: matched?.isInternal ?? sub.isInternal,
-        credits: matched?.credits ?? sub.credits ?? 0,
-        conducted: sub.conducted,
-        present: sub.present,
-        odApproved: sub.odApproved,
-        absent: sub.absent,
-        percentage: sub.percentage,
-      };
-    })
-  );
-
   const selectedSemNo = selectedSemesterObj?.semesterNumber ?? resolvedProfile.currentSemester;
   const selectedAy = selectedSemesterObj?.academicYear ?? resolvedProfile.currentAcademicYear;
+
+  const selectedCatRows: Array<{
+    code: string;
+    name: string;
+    credits: number;
+    isInternal: boolean;
+    cat1: MarkCellValue;
+    cat2: MarkCellValue;
+    cat3: MarkCellValue;
+    avgCat: number | null;
+    caScored: number | null;
+    caMax: number | null;
+    caPct: number | null;
+  }> = semesterSubjects.map((sub) => {
+    const c1 = extractCatCellValue(sub.cat1);
+    const c2 = extractCatCellValue(sub.cat2);
+    const c3 = extractCatCellValue(sub.cat3);
+    const catSummary = calculateSubjectCatSummary(c1.mark, c2.mark, c3.mark, {
+      cat1Max: c1.maxScore,
+      cat2Max: c2.maxScore,
+      cat3Max: c3.maxScore,
+    });
+    const caScored = sub.finalCa.state === "published" ? sub.finalCa.score : null;
+    const caMax = sub.finalCa.state === "published" ? sub.finalCa.maxScore : null;
+    const caPct =
+      caScored !== null && caMax && caMax > 0 && caScored >= 0 && caScored <= caMax
+        ? calculateCaPercent(caScored, caMax)
+        : null;
+    return {
+      code: sub.code,
+      name: sub.shortName || sub.name,
+      credits: sub.credits,
+      isInternal: sub.isInternal,
+      cat1: sub.cat1,
+      cat2: sub.cat2,
+      cat3: sub.cat3,
+      avgCat: sub.isInternal && catSummary.conducted > 0 ? catSummary.percentage : null,
+      caScored,
+      caMax,
+      caPct,
+    };
+  });
+
+  const selectedSemAttSource = isLiveSupabase
+    ? (liveReportData.attendanceBySemester?.[selectedSemNo] ?? [])
+    : liveReportData.attendanceSubjects;
+  const hasSessionAttendanceLogs = selectedSemAttSource.some((sub) => sub.conducted > 0);
+  type ReportAttendanceRow = {
+    id: string;
+    code: string;
+    subject: string;
+    isInternal: boolean | undefined;
+    credits: number;
+    conducted: number | null;
+    present: number | null;
+    odApproved: number | null;
+    absent: number | null;
+    percentage: number | null;
+  };
+  const attendanceInputRows: ReportAttendanceRow[] = hasSessionAttendanceLogs
+    ? selectedSemAttSource.map((sub) => {
+        const matched = semesterSubjects.find(
+          (s) => s.code.toUpperCase() === sub.code.toUpperCase()
+        );
+        return {
+          id: sub.id,
+          code: sub.code,
+          subject: matched?.shortName || sub.subject,
+          isInternal: matched?.isInternal ?? sub.isInternal,
+          credits: matched?.credits ?? sub.credits ?? 0,
+          conducted: sub.conducted,
+          present: sub.present,
+          odApproved: sub.odApproved,
+          absent: sub.absent,
+          percentage: sub.percentage,
+        };
+      })
+    : semesterSubjects.map((sub) => ({
+        id: sub.id,
+        code: sub.code,
+        subject: sub.shortName || sub.name,
+        isInternal: sub.isInternal,
+        credits: sub.credits,
+        conducted: null,
+        present: null,
+        odApproved: null,
+        absent: null,
+        percentage: null,
+      }));
+  const semesterAttendanceRows = sortSubjectsDefaultOrder(attendanceInputRows);
 
   const reportHeaderSubtitle =
     reportType === "semester_academic"
@@ -692,7 +809,7 @@ export function ReportsPage() {
                   onChange={(e) => setSemesterFilter(e.target.value)}
                   className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-3 text-xs"
                 >
-                  {completedSemesters.map((s) => (
+                  {scopeSelectableSemesters.map((s) => (
                     <option key={s.id} value={String(s.semesterNumber)}>
                       Semester {s.semesterNumber} ({s.academicYear})
                     </option>
@@ -1252,9 +1369,7 @@ export function ReportsPage() {
                         {bestSubject.name}
                       </span>
                       <small className="mt-0.5 block text-[12px] text-[#666]">
-                        {bestSubject.caScored !== null && bestSubject.caMax !== null
-                          ? `CA Marks: ${bestSubject.caScored}/${bestSubject.caMax} (${bestSubject.caPct}%) · Sem ${bestSubject.sem}`
-                          : `CA %: ${bestSubject.caPct}% · Sem ${bestSubject.sem}`}
+                        {`Score: ${bestSubject.rankingScore}/100 (GP ${bestSubject.gradePoint} · CAT ${bestSubject.avgCat}% · CA ${bestSubject.caPct}%) · Sem ${bestSubject.sem}`}
                       </small>
                     </div>
                   )}
@@ -1267,9 +1382,7 @@ export function ReportsPage() {
                         {worstSubject.name}
                       </span>
                       <small className="mt-0.5 block text-[12px] text-[#666]">
-                        {worstSubject.caScored !== null && worstSubject.caMax !== null
-                          ? `CA Marks: ${worstSubject.caScored}/${worstSubject.caMax} (${worstSubject.caPct}%) · Sem ${worstSubject.sem}`
-                          : `CA %: ${worstSubject.caPct}% · Sem ${worstSubject.sem}`}
+                        {`Score: ${worstSubject.rankingScore}/100 (GP ${worstSubject.gradePoint} · CAT ${worstSubject.avgCat}% · CA ${worstSubject.caPct}%) · Sem ${worstSubject.sem}`}
                       </small>
                     </div>
                   )}
@@ -1291,7 +1404,6 @@ export function ReportsPage() {
                       <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Cr</th>
                       <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">GP</th>
                       <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">Cr × GP</th>
-                      <th className="bg-[#1a1a2e] px-2 py-2 text-center text-white">CA Rank</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1330,16 +1442,18 @@ export function ReportsPage() {
                         <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold text-[#1a1a2e]">
                           {item.creditPoints !== null ? item.creditPoints : "—"}
                         </td>
-                        <td className="border-b border-[#eee] px-2 py-2 text-center font-semibold text-[#1a1a2e]">
-                          {item.caRank !== null ? item.caRank : "—"}
-                        </td>
                       </tr>
                     ))}
                   </tbody>
                   <tfoot>
                     <tr className="bg-[#f3f4f6] font-bold text-[#1a1a2e]">
-                      <td colSpan={7} className="border-t-2 border-[#1a1a2e] px-2 py-2 text-right">
+                      <td colSpan={6} className="border-t-2 border-[#1a1a2e] px-2 py-2 text-right">
                         Total (Credits &amp; Grade Points)
+                      </td>
+                      <td className="border-t-2 border-[#1a1a2e] px-2 py-2 text-center whitespace-nowrap">
+                        {allSubjectCreditPointSummary.gpa !== null
+                          ? `CGPA: ${allSubjectCreditPointSummary.gpa.toFixed(2)}`
+                          : "—"}
                       </td>
                       <td className="border-t-2 border-[#1a1a2e] px-2 py-2 text-center">
                         {allSubjectCreditPointSummary.totalCredits}
@@ -1348,11 +1462,6 @@ export function ReportsPage() {
                       <td className="border-t-2 border-[#1a1a2e] px-2 py-2 text-center">
                         {allSubjectCreditPointSummary.gradedCredits > 0
                           ? allSubjectCreditPointSummary.totalCreditPoints
-                          : "—"}
-                      </td>
-                      <td className="border-t-2 border-[#1a1a2e] px-2 py-2 text-center whitespace-nowrap">
-                        {allSubjectCreditPointSummary.gpa !== null
-                          ? `CGPA: ${allSubjectCreditPointSummary.gpa.toFixed(2)}`
                           : "—"}
                       </td>
                     </tr>
@@ -1368,7 +1477,7 @@ export function ReportsPage() {
                   <strong className="text-[#1a1a2e]">CGPA</strong> = Σ(Cr × GP) / Total Credits
                 </span>
                 <span>
-                  <strong className="text-[#1a1a2e]">CA Rank</strong> — Subject rank based on CA % across semesters
+                  <strong className="text-[#1a1a2e]">Best / Worst Rule</strong> — Credited subjects with CAT &amp; CA marks · 50% GP + 25% Avg CAT + 25% CA
                 </span>
               </div>
             </div>
@@ -1409,7 +1518,9 @@ export function ReportsPage() {
 
           {reportType === "cat_performance" && (
             <div>
-              <SectionHeading>CAT Marks Summary — Active Cohort Snapshot</SectionHeading>
+              <SectionHeading>
+                CAT Marks Summary — Semester {selectedSemNo} ({selectedAy})
+              </SectionHeading>
               <table className="w-full border-collapse text-[12px]">
                 <thead>
                   <tr>
@@ -1418,22 +1529,42 @@ export function ReportsPage() {
                     <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 1 (100)</th>
                     <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 2 (100)</th>
                     <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CAT 3 (100)</th>
+                    <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Avg CAT %</th>
                     <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">CA %</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {resolvedProfile.catRows.map((sub, i) => (
-                    <tr key={sub.code} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
-                      <td className="border-b border-[#eee] px-3 py-2 font-mono">{sub.code}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 font-medium">{sub.shortName || sub.name}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat1 === "number" ? sub.cat1 : (sub.cat1 ?? "—")}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat2 === "number" ? sub.cat2 : (sub.cat2 ?? "—")}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{typeof sub.cat3 === "number" ? sub.cat3 : (sub.cat3 ?? "—")}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center font-semibold">
-                        {sub.finalCaPercent !== null ? `${sub.finalCaPercent}%` : "—"}
+                  {selectedCatRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="border-b border-[#eee] px-3 py-4 text-center text-[#666]">
+                        No subjects registered for Semester {selectedSemNo}.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    selectedCatRows.map((sub, i) => (
+                      <tr key={sub.code} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
+                        <td className="border-b border-[#eee] px-3 py-2 font-mono">{sub.code}</td>
+                        <td className="border-b border-[#eee] px-3 py-2 font-medium">{sub.name}</td>
+                        {sub.isInternal ? (
+                          <>
+                            <td className="border-b border-[#eee] px-3 py-2 text-center">{formatCell(sub.cat1, true)}</td>
+                            <td className="border-b border-[#eee] px-3 py-2 text-center">{formatCell(sub.cat2, true)}</td>
+                            <td className="border-b border-[#eee] px-3 py-2 text-center">{formatCell(sub.cat3, true)}</td>
+                            <td className="border-b border-[#eee] px-3 py-2 text-center font-semibold">
+                              {sub.avgCat !== null ? `${sub.avgCat}%` : "NC"}
+                            </td>
+                          </>
+                        ) : (
+                          <td colSpan={4} className="border-b border-[#eee] px-3 py-2 text-center text-[#999]">
+                            No Internal
+                          </td>
+                        )}
+                        <td className="border-b border-[#eee] px-3 py-2 text-center font-semibold">
+                          {sub.caPct !== null ? `${sub.caPct}%` : "—"}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1497,20 +1628,34 @@ export function ReportsPage() {
                         <td className="border-b border-[#eee] px-3 py-2 font-mono">{sub.code}</td>
                         <td className="border-b border-[#eee] px-3 py-2">{sub.subject}</td>
                         <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.credits}</td>
-                        <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.conducted}</td>
                         <td className="border-b border-[#eee] px-3 py-2 text-center">
-                          {sub.present + sub.odApproved}
-                          {sub.odApproved > 0 ? ` (${sub.odApproved} OD)` : ""}
+                          {sub.conducted !== null ? sub.conducted : "—"}
                         </td>
-                        <td className="border-b border-[#eee] px-3 py-2 text-center">{sub.absent}</td>
+                        <td className="border-b border-[#eee] px-3 py-2 text-center">
+                          {sub.present !== null && sub.odApproved !== null
+                            ? `${sub.present + sub.odApproved}${sub.odApproved > 0 ? ` (${sub.odApproved} OD)` : ""}`
+                            : "—"}
+                        </td>
+                        <td className="border-b border-[#eee] px-3 py-2 text-center">
+                          {sub.absent !== null ? sub.absent : "—"}
+                        </td>
                         <td className="border-b border-[#eee] px-3 py-2 text-center font-bold">
-                          {sub.percentage.toFixed(1)}%
+                          {sub.percentage !== null ? `${sub.percentage.toFixed(1)}%` : "—"}
                         </td>
                       </tr>
                     ))
                   )}
                 </tbody>
               </table>
+              {!hasSessionAttendanceLogs && semesterAttendanceRows.length > 0 && (
+                <p className="mt-2.5 rounded border border-[#e5e7eb] bg-[#f8f9fa] px-3 py-2 text-[11px] text-[#555]">
+                  Per-session subject attendance logs were not recorded in SGI 2.0 for Semester {selectedSemNo}; overall semester attendance (
+                  {selectedSemesterObj && selectedSemesterObj.attendancePct !== null
+                    ? `${selectedSemesterObj.attendancePct.toFixed(1)}%`
+                    : "—"}
+                  ) reflects the verified institutional record.
+                </p>
+              )}
             </div>
           )}
 
@@ -1561,16 +1706,26 @@ export function ReportsPage() {
             {/* Remarks Box */}
             <div className="mt-4">
               <div className="mb-1 text-[11px] font-medium text-[#666]">Remarks</div>
-              <div className="min-h-[54px] rounded-[6px] border border-[#ddd] bg-[#fafafa] px-3 py-2 text-left text-[11px] text-[#555]">
-                {reportType === "semester_academic"
-                  ? selectedSemesterObj?.mentorRemarks || "—"
-                  : isDigitallyVerified && verificationTargetSem
-                    ? `Semester ${verificationTargetSem.semesterNumber} academic record digitally verified (Mentor ID: ${verifiedMentorId}).`
-                    : "Pending mentor review and verification."}
+              <div
+                aria-label="Remarks"
+                className="min-h-[54px] rounded-[6px] border border-[#ddd] bg-[#fafafa] px-3 py-2 text-left text-[11px] text-[#555]"
+              >
+                {(() => {
+                  if (reportType !== "semester_academic") return null;
+                  const r = selectedSemesterObj?.mentorRemarks?.trim() ?? "";
+                  if (
+                    !r ||
+                    r === "Verified by assigned faculty mentor." ||
+                    r === "Progress synced with live semester workflow."
+                  ) {
+                    return null;
+                  }
+                  return r;
+                })()}
               </div>
             </div>
 
-            <div className="mt-7 grid grid-cols-1 items-end gap-5 sm:grid-cols-3 print:grid-cols-3">
+            <div className="mt-7 grid grid-cols-1 items-start gap-5 sm:grid-cols-3 print:grid-cols-3">
               {/* Student Signature Box — placed automatically by default using uploaded student image */}
               <div className="text-center">
                 <div className="mb-1 flex h-[54px] items-end justify-center">
@@ -1589,22 +1744,29 @@ export function ReportsPage() {
                 </p>
               </div>
 
-              {/* Digital Mentor Verification Seal */}
+              {/* Mentor Verification Column */}
               <div className="text-center">
-                {isDigitallyVerified ? (
-                  <div className="mb-1.5 rounded-[6px] border border-[#27ae60]/60 bg-[#eafaf1] px-2.5 py-2 text-left">
-                    <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.6px] text-[#1e8449]">
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[#1e8449]" />
-                      Digitally Signed &amp; Verified
+                <div className="mb-1 flex h-[54px] flex-col items-center justify-end pb-1">
+                  {isDigitallyVerified ? (
+                    <div className="inline-flex flex-col items-center gap-0.5 text-[#16a34a]">
+                      <CheckCircle2 className="h-5 w-5 shrink-0" />
+                      <span className="text-[10px] font-bold tracking-[0.12em]">VERIFIED</span>
                     </div>
-                    <p className="mt-1 font-mono text-[10.5px] font-semibold text-[#1a1a2e]">
+                  ) : (
+                    <span className="text-[11px] text-[#888]">Pending Verification</span>
+                  )}
+                </div>
+                <div className="mb-1.5 border-t border-[#333]" />
+                {isDigitallyVerified ? (
+                  <div className="space-y-0.5">
+                    <p className="font-mono text-[11px] font-medium text-[#444]">
                       Mentor ID: {verifiedMentorId}
                     </p>
-                    <p className="text-[10px] text-[#444]">
+                    <p className="text-[10.5px] text-[#666]">
                       Approved: {verifiedAtLabel ?? "Verified"}
                     </p>
                     {verificationSealCode && (
-                      <p className="font-mono text-[9.5px] text-[#1e8449]">
+                      <p className="font-mono text-[10px] text-[#777]">
                         Seal ID: {verificationSealCode}
                         {isCumulativeReport && verificationTargetSem
                           ? ` · Sem ${verificationTargetSem.semesterNumber}`
@@ -1613,20 +1775,15 @@ export function ReportsPage() {
                     )}
                   </div>
                 ) : (
-                  <div className="mb-1.5 flex h-[62px] items-center justify-center rounded-[6px] border border-dashed border-[#ccc] bg-[#f9fafb] px-2 text-center text-[10.5px] text-[#888]">
-                    Pending Mentor Verification
-                  </div>
+                  <p className="font-mono text-[11px] text-[#888]">
+                    Mentor ID: {verifiedMentorId}
+                  </p>
                 )}
-                <div className="mb-1.5 border-t border-[#333]" />
-                <p className="text-[11px] font-medium text-[#555]">Verified by Mentor</p>
-                <p className="font-mono text-[11px] text-[#888]">
-                  Mentor ID: {verifiedMentorId}
-                </p>
               </div>
 
               {/* CAO Signature Box — intentionally kept empty in soft copy */}
               <div className="text-center">
-                <div className="h-[54px]" aria-label="Empty CAO signature area" />
+                <div className="mb-1 h-[54px]" aria-label="Empty CAO signature area" />
                 <div className="mb-1.5 border-t border-[#333]" />
                 <p className="text-[11px] font-medium text-[#555]">CAO Signature</p>
                 <p className="text-[11px] text-[#888]">Chief Academic Officer</p>

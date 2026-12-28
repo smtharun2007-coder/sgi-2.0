@@ -426,25 +426,44 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(adminReportsSrc).toContain("(s.catAvgPct as number).toFixed(2)");
   });
 
-  it("formats All Subject Performance Report with grades, short names, NC legend, CA Rank, semester/internal/credit order, and no Performance bar column", () => {
+  it("formats All Subject Performance Report without a subject Rank column and selects Best/Worst subject via Credit+CAT+CA eligibility and 50% GP + 25% CAT + 25% CA", async () => {
     const reportsPageSrc = fs.readFileSync(
       path.join(process.cwd(), "src/features/student/reports/ReportsPage.tsx"),
       "utf8"
     );
+    const aboutPageSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/about/AboutContactPage.tsx"),
+      "utf8"
+    );
+    const academicsPageSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/academics/AcademicsPage.tsx"),
+      "utf8"
+    );
 
     expect(reportsPageSrc).toContain("sortSubjectsDefaultOrder(sem.subjects)");
-    expect(reportsPageSrc).toContain("rankByCaPct");
-    expect(reportsPageSrc).toContain(">CA Rank</th>");
+    expect(reportsPageSrc).not.toContain(">CA Rank</th>");
+    expect(reportsPageSrc).not.toContain("rankByCaPct");
     expect(reportsPageSrc).toContain("NO CAT Exams");
     expect(reportsPageSrc).toContain('item.avgCat !== null ? item.avgCat : "NC"');
     expect(reportsPageSrc).toContain('item.grade ?? "—"');
     expect(reportsPageSrc).not.toContain(">Performance</th>");
     expect(reportsPageSrc).toContain('{ label: "CGPA", val: computedSubjectCgpa }');
-    expect(reportsPageSrc).toContain("CA Marks: ${bestSubject.caScored}/${bestSubject.caMax}");
-    expect(reportsPageSrc).toContain("CA Marks: ${worstSubject.caScored}/${worstSubject.caMax}");
+    expect(reportsPageSrc).toContain("calculateSubjectRankingScore(");
+    expect(reportsPageSrc).toContain("item.credits > 0 &&");
     expect(reportsPageSrc).toContain(">GP</th>");
     expect(reportsPageSrc).toContain(">Cr × GP</th>");
     expect(reportsPageSrc).toContain("calculateCreditPointTotalSummary");
+
+    expect(academicsPageSrc).toContain("calculateSubjectRankingScore(");
+    expect(academicsPageSrc).toContain("50% GP · 25% CAT · 25% CA");
+    expect(aboutPageSrc).toContain("50% Grade Point + 25% Avg CAT Marks + 25% CA Marks");
+    expect(aboutPageSrc).toContain("Credits (&gt; 0), CAT Marks, and CA Marks");
+
+    const { calculateSubjectRankingScore } = await import("./sgiRules");
+    // GP=10 (50), Avg CAT=80 (20), CA=88 (22) => 92
+    expect(calculateSubjectRankingScore(10, 80, 88)).toBe(92);
+    // GP=9 (45), Avg CAT=100 (25), CA=100 (25) => 95
+    expect(calculateSubjectRankingScore(9, 100, 100)).toBe(95);
   });
 
   it("maps official grade points (S=10, A+=9, A=8, B+=7, B=6.5, C+=6, C=5, U=0, SC=0, AB/WH/WC=null) and computes weighted GPA/CGPA", () => {
@@ -602,15 +621,22 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(liveServiceSrc).toContain("verifiedAt,");
     expect(liveServiceSrc).toContain("verificationCode,");
 
-    expect(reportsPageSrc).toContain("Digitally Signed &amp; Verified");
+    expect(reportsPageSrc).not.toContain("Digitally Signed &amp; Verified");
+    expect(reportsPageSrc).not.toContain("Verified by Mentor");
     expect(reportsPageSrc).toContain("CheckCircle2");
+    expect(reportsPageSrc).toContain(">VERIFIED<");
     expect(reportsPageSrc).toContain("Mentor ID: {verifiedMentorId}");
     expect(reportsPageSrc).toContain("Approved: {verifiedAtLabel");
     expect(reportsPageSrc).toContain("Seal ID: {verificationSealCode}");
     expect(reportsPageSrc).toContain("Downloaded on: {downloadedAtLabel}");
-    expect(reportsPageSrc).toContain("Verified by Mentor");
     expect(reportsPageSrc).toContain("formatDateTime12h(verifiedAtRaw, verifiedAtRaw)");
-    expect(reportsPageSrc).toContain("Pending Mentor Verification");
+    expect(reportsPageSrc).toContain("Pending Verification");
+    expect(reportsPageSrc).not.toContain("academic record digitally verified");
+
+    const mentorSection =
+      reportsPageSrc.split("{/* Mentor Verification Column */}")[1]?.split("{/* CAO Signature Box")[0] ?? "";
+    expect(mentorSection).not.toContain("bg-[#eafaf1]");
+    expect(mentorSection).not.toContain("border-[#27ae60]");
 
     // Ensure every React hook in ReportsPage executes unconditionally before early loading/error returns
     const beforeLoadingReturn = reportsPageSrc.split("if (loading)")[0] ?? "";
@@ -623,6 +649,15 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
       "utf8"
     );
     expect(workflowServiceSrc).toContain("latestWfCaMax");
+
+    expect(reportsPageSrc).toContain("const approvedSgiSemesters = [...allSemesters]");
+    expect(reportsPageSrc).toContain('.filter((s) => s.sgiScore !== null && s.approvalStatus === "Approved")');
+    expect(reportsPageSrc).toContain("fetchLiveStudentAttendanceSubjectsBySemester");
+    expect(reportsPageSrc).toContain("liveReportData.attendanceBySemester?.[selectedSemNo]");
+    expect(reportsPageSrc).toContain("selectedCatRows.map(");
+    expect(reportsPageSrc).toContain("CAT Marks Summary — Semester {selectedSemNo}");
+    expect(reportsPageSrc).toContain("leapTests: leap.mockTests");
+    expect(liveServiceSrc).toContain("export async function fetchLiveStudentAttendanceSubjectsBySemester");
   });
 
   it("excludes 0-credit internal subjects consistently in live CAT summary and rounds 25CSR336 Sem 3 percentages to 2 decimals", () => {

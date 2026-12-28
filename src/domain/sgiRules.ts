@@ -470,6 +470,27 @@ export function calculateAnalyticsCompositeScore(
 }
 
 /**
+ * Best / Worst subject ranking composite (out of 100):
+ * - Grade Point (0–10 scale -> 0–100 via * 10): 50% weight (= gradePoint * 5)
+ * - Avg CAT Marks (% out of 100): 25% weight
+ * - Final CA Marks (% out of 100): 25% weight
+ */
+export function calculateSubjectRankingScore(
+  gradePoint: number,
+  avgCatPct: number,
+  caPercent: number
+): number {
+  if (
+    !Number.isFinite(gradePoint) ||
+    !Number.isFinite(avgCatPct) ||
+    !Number.isFinite(caPercent)
+  ) {
+    return 0;
+  }
+  return round2(gradePoint * 5 + 0.25 * avgCatPct + 0.25 * caPercent);
+}
+
+/**
  * Mirrors leap_apply.php validateProfileUrl().
  */
 export function isValidCodingProfileUrl(

@@ -46,11 +46,12 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  calculateAnalyticsCompositeScore,
   calculateCaPercent,
   calculateSubjectCatSummary,
+  calculateSubjectRankingScore,
   extractCatCellValue,
   getSgiGradeLabel,
+  getSubjectGradePoint,
 } from "@/domain/sgiRules";
 import { KpiCard } from "@/features/student/dashboard/components/KpiCard";
 import { normalizeCatScoreTo100 } from "@/domain/sgiRules";
@@ -383,7 +384,14 @@ export function AcademicsPage() {
   const worstSem = [...scoredTrends].sort((a, b) => a.sgi - b.sgi)[0];
   const lowAttendanceSems = trends.filter((t) => t.attendancePct < 80);
 
-  const analyticsSubjectRows = (currentSem?.subjects ?? [])
+  const chartSem =
+    (currentSem?.subjects.some((s) => s.finalCa.state === "published")
+      ? currentSem
+      : null) ??
+    kpiSgiSem ??
+    currentSem;
+
+  const analyticsSubjectRows = (chartSem?.subjects ?? [])
     .filter((s) => s.isInternal && s.finalCa.state === "published")
     .map((s) => {
       const c1 = extractCatCellValue(s.cat1);
@@ -402,18 +410,66 @@ export function AcademicsPage() {
           ? calculateCaPercent(s.finalCa.score, s.finalCa.maxScore)
           : 0;
       const catAvg = catSummary.percentage ?? 0;
+      const gp = getSubjectGradePoint(s.grade);
       return {
         code: s.code,
         name: s.name,
         catAvg,
         caPct,
-        composite: calculateAnalyticsCompositeScore(catAvg, caPct),
+        composite:
+          gp !== null && catSummary.conducted > 0 && catSummary.percentage !== null && s.credits > 0
+            ? calculateSubjectRankingScore(gp, catAvg, caPct)
+            : calculateSubjectRankingScore(gp ?? 0, catAvg, caPct),
       };
     });
 
-  const sortedSubjects = [...analyticsSubjectRows].sort((a, b) => b.composite - a.composite);
-  const bestSubject = sortedSubjects[0];
-  const needsFocusSubject = sortedSubjects[sortedSubjects.length - 1];
+  const rankedAllSemSubjects = semesters
+    .filter((sem) => sem.sgiScore !== null && sem.approvalStatus === "Approved")
+    .flatMap((sem) =>
+      sem.subjects.map((s) => {
+        const c1 = extractCatCellValue(s.cat1);
+        const c2 = extractCatCellValue(s.cat2);
+        const c3 = extractCatCellValue(s.cat3);
+        const catSummary = calculateSubjectCatSummary(c1.mark, c2.mark, c3.mark, {
+          cat1Max: c1.maxScore,
+          cat2Max: c2.maxScore,
+          cat3Max: c3.maxScore,
+        });
+        const caPct =
+          s.finalCa.state === "published" &&
+          s.finalCa.maxScore > 0 &&
+          s.finalCa.score >= 0 &&
+          s.finalCa.score <= s.finalCa.maxScore
+            ? calculateCaPercent(s.finalCa.score, s.finalCa.maxScore)
+            : null;
+        const avgCat =
+          s.isInternal && catSummary.conducted > 0 ? catSummary.percentage : null;
+        const gp = getSubjectGradePoint(s.grade);
+        if (s.credits <= 0 || avgCat === null || caPct === null || gp === null) {
+          return null;
+        }
+        return {
+          semNo: sem.semesterNumber,
+          code: s.code,
+          name: s.shortName || s.name,
+          avgCat,
+          caPct,
+          gp,
+          composite: calculateSubjectRankingScore(gp, avgCat, caPct),
+        };
+      })
+    )
+    .filter((row): row is NonNullable<typeof row> => row !== null)
+    .sort(
+      (a, b) =>
+        b.composite - a.composite ||
+        b.caPct - a.caPct ||
+        b.avgCat - a.avgCat ||
+        a.semNo - b.semNo
+    );
+
+  const bestSubject = rankedAllSemSubjects[0];
+  const needsFocusSubject = rankedAllSemSubjects[rankedAllSemSubjects.length - 1];
 
   const filteredApprovals = approvalsList.filter((a) => {
     if (approvalFilter !== "all" && a.status !== approvalFilter) return false;
@@ -978,8 +1034,8 @@ export function AcademicsPage() {
                 <KpiCard
                   label="Best Subject"
                   value={`${bestSubject.composite}/100`}
-                  subtext={`${bestSubject.code} — ${bestSubject.name}`}
-                  badgeText="0.4·CAT + 0.6·CA"
+                  subtext={`Sem ${bestSubject.semNo} · ${bestSubject.code} — ${bestSubject.name}`}
+                  badgeText="50% GP · 25% CAT · 25% CA"
                   badgeTone="positive"
                   icon={Award}
                 />
@@ -988,7 +1044,7 @@ export function AcademicsPage() {
                 <KpiCard
                   label="Needs Focus"
                   value={`${needsFocusSubject.composite}/100`}
-                  subtext={`${needsFocusSubject.code} — ${needsFocusSubject.name}`}
+                  subtext={`Sem ${needsFocusSubject.semNo} · ${needsFocusSubject.code} — ${needsFocusSubject.name}`}
                   badgeText="Target Review"
                   badgeTone="warning"
                   icon={Target}
