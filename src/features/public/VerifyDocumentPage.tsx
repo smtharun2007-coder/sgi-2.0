@@ -4,8 +4,6 @@ import {
   Ban,
   CheckCircle2,
   Clock,
-  Download,
-  FileCheck2,
   FileUp,
   Search,
   ShieldAlert,
@@ -19,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import {
+  extractVerificationIdentifiersFromPdf,
   verifyPublicSgiReport,
   type PublicReportVerificationResult,
 } from "@/services/reportVerificationService";
@@ -85,19 +84,35 @@ export function VerifyDocumentPage() {
     }
   };
 
-  const handlePdfIntegrityCheck = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePdfIntegrityCheck = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
     setCheckedFileName(file.name);
+    let targetVid: string | undefined;
+    let targetRNo: string | undefined;
     const cleaned = (verificationId || lookupInput).trim();
     if (/^[a-f0-9]{32}$/i.test(cleaned)) {
-      void runVerification({ vId: cleaned, file });
+      targetVid = cleaned.toLowerCase();
     } else if (result?.report?.reportNumber) {
-      void runVerification({ rNo: result.report.reportNumber, file });
-    } else {
-      void runVerification({ rNo: cleaned, file });
+      targetRNo = result.report.reportNumber;
+    } else if (cleaned) {
+      targetRNo = cleaned.toUpperCase();
     }
+
+    if (!targetVid && !targetRNo) {
+      setCheckingPdf(true);
+      const extracted = await extractVerificationIdentifiersFromPdf(file);
+      if (extracted.verificationId) {
+        targetVid = extracted.verificationId;
+        setLookupInput(extracted.verificationId);
+      } else if (extracted.reportNumber) {
+        targetRNo = extracted.reportNumber;
+        setLookupInput(extracted.reportNumber);
+      }
+    }
+
+    await runVerification({ vId: targetVid, rNo: targetRNo, file });
   };
 
   const statusMeta = (() => {
@@ -212,12 +227,32 @@ export function VerifyDocumentPage() {
           </Card>
         ) : !result ? (
           <Card>
-            <CardContent className="flex flex-col items-center justify-center gap-2 p-10 text-center">
+            <CardContent className="flex flex-col items-center justify-center gap-3 p-8 text-center">
               <ShieldCheck className="h-10 w-10 text-primary" />
-              <h1 className="text-base font-semibold">Scan a Report QR Code or Enter Report Number</h1>
+              <h1 className="text-base font-semibold">
+                Scan a Report QR Code, Enter Report Number, or Upload a Printed PDF
+              </h1>
               <p className="max-w-md text-xs text-muted-foreground">
-                Every official SGI 2.0 PDF embeds a permanent Report Number and scannable QR code backed by SHA-256 document integrity verification.
+                Every official SGI 2.0 printed report embeds a permanent Report Number and scannable QR code backed by institutional record verification.
               </p>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                onChange={(ev) => void handlePdfIntegrityCheck(ev)}
+                className="hidden"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={checkingPdf}
+                onClick={() => fileInputRef.current?.click()}
+                className="mt-1 gap-1.5 text-xs"
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                {checkingPdf ? "Verifying Printed PDF..." : "Upload Printed PDF to Verify"}
+              </Button>
             </CardContent>
           </Card>
         ) : (
@@ -355,10 +390,10 @@ export function VerifyDocumentPage() {
                   </CardContent>
                 </Card>
 
-                {/* E & F. Document Integrity Check + Original Report */}
+                {/* E. Document Integrity & Printed PDF Check */}
                 <Card>
                   <CardHeader className="pb-2">
-                    <CardTitle className="text-sm">Document Integrity &amp; Original PDF</CardTitle>
+                    <CardTitle className="text-sm">Document Integrity &amp; Print Verification</CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-3 text-xs">
                     <div className="rounded-lg border border-border bg-muted/25 p-2.5 font-mono text-[11px]">
@@ -367,7 +402,7 @@ export function VerifyDocumentPage() {
                         {result.integrity.algorithm}
                       </div>
                       <div className="mt-0.5">
-                        <span className="text-muted-foreground">Stored Hash:</span>{" "}
+                        <span className="text-muted-foreground">Record Seal:</span>{" "}
                         {result.integrity.storedHashPreview ?? "Unavailable"}
                       </div>
                       {result.integrity.uploadedHashPreview && (
@@ -385,7 +420,7 @@ export function VerifyDocumentPage() {
                         ref={fileInputRef}
                         type="file"
                         accept="application/pdf,.pdf"
-                        onChange={handlePdfIntegrityCheck}
+                        onChange={(ev) => void handlePdfIntegrityCheck(ev)}
                         className="hidden"
                       />
                       <Button
@@ -398,31 +433,10 @@ export function VerifyDocumentPage() {
                       >
                         <FileUp className="h-3.5 w-3.5" />
                         {checkingPdf
-                          ? "Verifying PDF SHA-256..."
-                          : "Verify Downloaded PDF File (SHA-256 Check)"}
+                          ? "Verifying Printed PDF..."
+                          : "Verify Printed PDF File (Laptop / Phone)"}
                       </Button>
                     </div>
-
-                    {result.originalPdfSignedUrl ? (
-                      <a
-                        href={result.originalPdfSignedUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="block"
-                      >
-                        <Button type="button" size="sm" className="w-full gap-1.5 text-xs">
-                          <Download className="h-3.5 w-3.5" />
-                          View Original Approved PDF
-                        </Button>
-                      </a>
-                    ) : result.requiresAuthForOriginalPdf ? (
-                      <div className="flex items-start gap-2 rounded-lg border border-border/80 bg-muted/20 p-2.5 text-[11px] text-muted-foreground">
-                        <FileCheck2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          Complete academic PDF download requires Student, Assigned Mentor, or Admin sign-in to protect confidential marks.
-                        </span>
-                      </div>
-                    ) : null}
                   </CardContent>
                 </Card>
               </div>

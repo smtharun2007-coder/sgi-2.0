@@ -6,6 +6,9 @@ import {
   requireActiveUser,
   type SupabaseAdminLike,
 } from "../_shared/security.ts";
+import { hasIssuedPdfMagicBytes } from "../_shared/pdfPrintVerifier.ts";
+
+export { hasIssuedPdfMagicBytes };
 
 export const MAX_ISSUED_PDF_BYTES = 10 * 1024 * 1024;
 const MAX_MULTIPART_CONTENT_LENGTH = 11 * 1024 * 1024;
@@ -39,43 +42,6 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
-}
-
-export function hasIssuedPdfMagicBytes(bytes: Uint8Array): boolean {
-  if (bytes.length < 32) return false;
-  let offset = 0;
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) offset = 3;
-  while (
-    offset < Math.min(bytes.length, 32) &&
-    (bytes[offset] === 0x20 ||
-      bytes[offset] === 0x09 ||
-      bytes[offset] === 0x0a ||
-      bytes[offset] === 0x0d)
-  ) {
-    offset += 1;
-  }
-  if (offset + 9 > bytes.length) return false;
-  const decoder = new TextDecoder("latin1");
-  const headerPrefix = decoder.decode(bytes.subarray(offset, offset + 9));
-  if (!/^%PDF-(?:1\.[0-7]|2\.0)[\r\n\t ]/.test(headerPrefix)) return false;
-
-  const fullText = decoder.decode(bytes.subarray(offset));
-  if (!/\b\d+\s+\d+\s+obj\b/.test(fullText) || !/\bendobj\b/.test(fullText)) {
-    return false;
-  }
-  if (!(/\/Root\b/.test(fullText) || /\/Encrypt\b/.test(fullText))) {
-    return false;
-  }
-  if (!/\bxref\b|\bstartxref\b|\btrailer\b|\/Type\s*\/XRef\b/.test(fullText)) {
-    return false;
-  }
-  if (/<script\b|<!doctype\s+html|<html\b|<svg\b/i.test(fullText)) {
-    return false;
-  }
-  const eofIdx = fullText.lastIndexOf("%%EOF");
-  if (eofIdx < 0) return false;
-  const tail = fullText.slice(eofIdx + 5);
-  return tail.length <= 64 && /^[\r\n\t \0]*$/.test(tail);
 }
 
 function formatAyCode(rawAy: string): string {
@@ -588,11 +554,16 @@ export async function handleIssueSgiReport(
         existingLatest &&
         existingLatest.approval_status !== "REVOKED" &&
         existingLatest.pdf_sha256 &&
-        existingLatest.pdf_storage_path &&
-        existingLatest.source_fingerprint === authState.sourceFingerprint
+        existingLatest.source_fingerprint === authState.sourceFingerprint &&
+        (String(body.mode ?? "") === "print" || existingLatest.pdf_storage_path)
       ) {
         let signedPdfUrl: string | null = null;
-        if (deps.adminClient.storage) {
+        if (
+          String(body.mode ?? "") !== "print" &&
+          existingLatest.pdf_storage_path &&
+          !String(existingLatest.pdf_storage_path).startsWith("print-record/") &&
+          deps.adminClient.storage
+        ) {
           const signedRes = await deps.adminClient.storage
             .from("sgi-issued-reports")
             .createSignedUrl(String(existingLatest.pdf_storage_path), 300);
@@ -621,6 +592,11 @@ export async function handleIssueSgiReport(
       }
     }
 
+    const isPrintMode = String(body.mode ?? "").trim() === "print";
+    const snapshotToStore = isPrintMode
+      ? { ...authState.safeMetadata, verificationMode: "PRINT_PDF" }
+      : authState.safeMetadata;
+
     const { data: reservedRow, error: resErr } = await deps.adminClient.rpc(
       "reserve_issued_sgi_report_server",
       {
@@ -636,7 +612,7 @@ export async function handleIssueSgiReport(
         p_cao_status: authState.caoStatus,
         p_cao_approved_at: authState.caoApprovedAt,
         p_source_fingerprint: authState.sourceFingerprint,
-        p_metadata_snapshot: authState.safeMetadata,
+        p_metadata_snapshot: snapshotToStore,
         p_verification_base_url: verificationBaseUrl,
         p_issued_by: caller.id,
         p_actor_role: caller.role,
@@ -648,6 +624,37 @@ export async function handleIssueSgiReport(
         { error: resErr?.message ?? "Failed to reserve unique SGI report number." },
         500
       );
+    }
+
+    if (isPrintMode) {
+      const canonicalBytes = new TextEncoder().encode(
+        JSON.stringify({
+          id: reservedRow.id,
+          reportNumber: reservedRow.report_number,
+          verificationId: reservedRow.verification_id,
+          sourceFingerprint: authState.sourceFingerprint,
+          metadata: snapshotToStore,
+        })
+      );
+      const recordSha256 = await sha256Hex(canonicalBytes);
+      const { data: sealedPrintRow, error: sealPrintErr } = await deps.adminClient.rpc(
+        "seal_issued_sgi_report_pdf_server",
+        {
+          p_report_id: reservedRow.id,
+          p_storage_path: `print-record/${reservedRow.id}`,
+          p_pdf_sha256: recordSha256,
+          p_pdf_size_bytes: canonicalBytes.byteLength,
+          p_actor_id: caller.id,
+          p_actor_role: caller.role,
+        }
+      );
+      if (!sealPrintErr && sealedPrintRow) {
+        return reqJson({
+          reused: false,
+          report: sealedPrintRow,
+          signedPdfUrl: null,
+        });
+      }
     }
 
     return reqJson({

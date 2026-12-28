@@ -568,9 +568,9 @@ describe("SGI 2.0 Universal Report Number & QR Document Verification System", ()
     expect(publicVerifyJson.approval.sealId).toBe("A1B2C3D4E5F6");
     expect(publicVerifyJson.student.maskedRegNo).toBe("25••••26");
     expect(publicVerifyJson.originalPdfSignedUrl).toBeNull();
-    expect(publicVerifyJson.requiresAuthForOriginalPdf).toBe(true);
+    expect(publicVerifyJson.requiresAuthForOriginalPdf).toBe(false);
 
-    // 5. Verify uploaded UNTOUCHED PDF -> VERIFIED; modified by 1 byte -> INTEGRITY_FAILED
+    // 5. Verify uploaded UNTOUCHED PDF -> VERIFIED; tampered content / invalid PDF -> INTEGRITY_FAILED
     const intactFd = new FormData();
     intactFd.set("verificationId", reserveBody.report.verification_id);
     intactFd.set("pdf", new Blob([pdfBlobCopy], { type: "application/pdf" }), "intact.pdf");
@@ -586,11 +586,12 @@ describe("SGI 2.0 Universal Report Number & QR Document Verification System", ()
     ).json()) as any;
     expect(intactCheck.status).toBe("VERIFIED");
 
-    const tamperedBytes = new Uint8Array(pdfBytes);
-    tamperedBytes[Math.floor(tamperedBytes.length / 2)] ^= 0xff;
+    const tamperedPayloadBytes = new TextEncoder().encode(
+      "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n4 0 obj << /Length 44 >> stream\nBT /F1 12 Tf 72 720 Td (Tampered SGI 9.99) Tj ET\nendstream\nendobj\nxref\n0 5\ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n"
+    );
     const tamperedFd = new FormData();
     tamperedFd.set("verificationId", reserveBody.report.verification_id);
-    tamperedFd.set("pdf", new Blob([tamperedBytes], { type: "application/pdf" }), "tampered.pdf");
+    tamperedFd.set("pdf", new Blob([tamperedPayloadBytes], { type: "application/pdf" }), "tampered.pdf");
     const tamperedCheck = (await (
       await handleVerifySgiReport(
         new Request("https://edge.local/verify-sgi-report", {
@@ -825,5 +826,155 @@ describe("SGI 2.0 Universal Report Number & QR Document Verification System", ()
     expect(sapSem1.report.approval_status).toBe("APPROVED");
     expect(sapSem4.report.report_number).toBe("SGI/2026-27/SAP/00090");
     expect(sapSem4.report.approval_status).toBe("PENDING");
+  });
+
+  it("seals PRINT_PDF mode server-side without generating/downloading a PDF and verifies Chrome/Mobile CID Print PDFs cleanly", async () => {
+    const { deflateSync } = await import("node:zlib");
+    const { adminClient } = createInMemoryVerificationBackend({ sem3Approved: true });
+    const allowedOrigins = "https://tgsgi.vercel.app";
+
+    // Reserve + seal in PRINT mode (zero Storage PDF uploaded)
+    const printRes = (await (
+      await handleIssueSgiReport(
+        new Request("https://edge.local/issue-sgi-report", {
+          method: "POST",
+          headers: {
+            Origin: "https://tgsgi.vercel.app",
+            Authorization: "Bearer stu-jwt",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            action: "reserve",
+            mode: "print",
+            reportType: "semester_academic",
+            semesterNo: 3,
+            academicYear: "2026 - 2027",
+          }),
+        }),
+        { adminClient, allowedOrigins, verificationBaseUrl: "https://tgsgi.vercel.app" }
+      )
+    ).json()) as any;
+
+    expect(printRes.report.report_number).toBe("SGI/2026-27/S03/00086");
+    expect(printRes.report.pdf_storage_path).toBe(`print-record/${printRes.report.id}`);
+    expect(printRes.report.pdf_sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(printRes.signedPdfUrl).toBeNull();
+
+    // GET verify exposes zero generated PDF download link
+    const getVerify = (await (
+      await handleVerifySgiReport(
+        new Request(`https://edge.local/verify-sgi-report?v=${printRes.report.verification_id}`, {
+          method: "GET",
+          headers: { Origin: "https://tgsgi.vercel.app" },
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(getVerify.status).toBe("VERIFIED");
+    expect(getVerify.originalPdfSignedUrl).toBeNull();
+    expect(getVerify.requiresAuthForOriginalPdf).toBe(false);
+
+    // Construct a FlateDecode + /Identity-H /ToUnicode Print-to-PDF (Chrome/Android/Safari style)
+    const buildChromeStylePrintPdf = (textLine: string): Uint8Array => {
+      const uniqueChars = Array.from(new Set(textLine.split("")));
+      const glyphHexByChar = new Map<string, string>();
+      const bfEntries: string[] = [];
+      uniqueChars.forEach((ch, idx) => {
+        const gid = idx + 1;
+        const gHex = gid.toString(16).padStart(4, "0").toUpperCase();
+        const uHex = ch.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase();
+        glyphHexByChar.set(ch, gHex);
+        bfEntries.push(`<${gHex}> <${uHex}>`);
+      });
+      const encodedHex = textLine.split("").map((ch) => glyphHexByChar.get(ch)!).join("");
+      const contentStream = Buffer.from(
+        `BT /F1 12 Tf 40 720 Td <${encodedHex}> Tj ET`
+      );
+      const cmapStream = Buffer.from(
+        `/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange ${bfEntries.length} beginbfchar ${bfEntries.join("\n")} endbfchar endcmap`
+      );
+      const cZip = deflateSync(contentStream);
+      const mZip = deflateSync(cmapStream);
+
+      const parts: Array<string | Buffer> = [
+        "%PDF-1.4\n",
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj\n",
+        `4 0 obj << /Filter /FlateDecode /Length ${cZip.length} >>\nstream\n`,
+        cZip,
+        "\nendstream\nendobj\n",
+        "5 0 obj << /Type /Font /Subtype /Type0 /ToUnicode 6 0 R >> endobj\n",
+        `6 0 obj << /Filter /FlateDecode /Length ${mZip.length} >>\nstream\n`,
+        mZip,
+        "\nendstream\nendobj\n",
+        "xref\n0 7\ntrailer << /Size 7 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n",
+      ];
+      return new Uint8Array(Buffer.concat(parts.map((p) => (typeof p === "string" ? Buffer.from(p) : p))));
+    };
+
+    const validPrintPdf = buildChromeStylePrintPdf(
+      `Tharun S M 25CSR326 ${printRes.report.report_number} SGI 6.06 VERIFIED Mentor ID: MTG094 Seal ID: A1B2C3D4E5F6`
+    );
+
+    // Upload WITHOUT verificationId or reportNumber (auto-detected on server from PDF) -> VERIFIED
+    const autoFd = new FormData();
+    const validCopy = new Uint8Array(validPrintPdf.byteLength);
+    validCopy.set(validPrintPdf);
+    autoFd.set("pdf", new Blob([validCopy], { type: "application/pdf" }), "printed_phone.pdf");
+    const autoRes = (await (
+      await handleVerifySgiReport(
+        new Request("https://edge.local/verify-sgi-report", {
+          method: "POST",
+          headers: { Origin: "https://tgsgi.vercel.app" },
+          body: autoFd,
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(autoRes.status).toBe("VERIFIED");
+    expect(autoRes.report.reportNumber).toBe("SGI/2026-27/S03/00086");
+
+    // Tampered score inside Print PDF (6.06 -> 9.50) -> INTEGRITY_FAILED
+    const alteredScorePdf = buildChromeStylePrintPdf(
+      `Tharun S M 25CSR326 ${printRes.report.report_number} SGI 9.50 VERIFIED Mentor ID: MTG094 Seal ID: A1B2C3D4E5F6`
+    );
+    const alteredCopy = new Uint8Array(alteredScorePdf.byteLength);
+    alteredCopy.set(alteredScorePdf);
+    const alteredFd = new FormData();
+    alteredFd.set("verificationId", printRes.report.verification_id);
+    alteredFd.set("pdf", new Blob([alteredCopy], { type: "application/pdf" }), "altered.pdf");
+    const alteredRes = (await (
+      await handleVerifySgiReport(
+        new Request("https://edge.local/verify-sgi-report", {
+          method: "POST",
+          headers: { Origin: "https://tgsgi.vercel.app" },
+          body: alteredFd,
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(alteredRes.status).toBe("INTEGRITY_FAILED");
+
+    // Foreign Report Number inside Print PDF -> INTEGRITY_FAILED
+    const foreignPdf = buildChromeStylePrintPdf(
+      `Tharun S M 25CSR326 ${printRes.report.report_number} SGI/2026-27/S03/99999 SGI 6.06 VERIFIED Mentor ID: MTG094 Seal ID: A1B2C3D4E5F6`
+    );
+    const foreignCopy = new Uint8Array(foreignPdf.byteLength);
+    foreignCopy.set(foreignPdf);
+    const foreignFd = new FormData();
+    foreignFd.set("verificationId", printRes.report.verification_id);
+    foreignFd.set("pdf", new Blob([foreignCopy], { type: "application/pdf" }), "foreign.pdf");
+    const foreignRes = (await (
+      await handleVerifySgiReport(
+        new Request("https://edge.local/verify-sgi-report", {
+          method: "POST",
+          headers: { Origin: "https://tgsgi.vercel.app" },
+          body: foreignFd,
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(foreignRes.status).toBe("INTEGRITY_FAILED");
   });
 });

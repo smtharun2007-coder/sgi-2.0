@@ -225,6 +225,7 @@ export async function reserveSgiReport(params: {
   academicYear: string;
   targetStudentId?: string | null;
   forceNewVersion?: boolean;
+  mode?: "print";
 }): Promise<{
   reused: boolean;
   report: IssuedReportRecord;
@@ -246,6 +247,7 @@ export async function reserveSgiReport(params: {
       academicYear: params.academicYear,
       targetStudentId: params.targetStudentId ?? null,
       forceNewVersion: Boolean(params.forceNewVersion),
+      ...(params.mode ? { mode: params.mode } : {}),
     }),
   });
   const payload = await res.json();
@@ -257,6 +259,26 @@ export async function reserveSgiReport(params: {
     report: IssuedReportRecord;
     signedPdfUrl: string | null;
   };
+}
+
+/**
+ * Reserves/reuses an official permanent Report Number & QR Verification ID and seals
+ * an authoritative server-side record integrity digest (no generated PDF upload needed).
+ */
+export async function issueOfficialPrintSeal(params: {
+  reportType: SgiReportTypeKey;
+  semesterNo?: number | null;
+  academicYear: string;
+  targetStudentId?: string | null;
+}): Promise<IssuedReportRecord> {
+  const res = await reserveSgiReport({
+    reportType: params.reportType,
+    semesterNo: params.semesterNo ?? null,
+    academicYear: params.academicYear,
+    targetStudentId: params.targetStudentId ?? null,
+    mode: "print",
+  });
+  return res.report;
 }
 
 export async function sealSgiReportPdf(params: {
@@ -339,6 +361,68 @@ export async function revokeIssuedSgiReport(
     throw new Error(payload?.error || "Failed to revoke issued report.");
   }
   return payload.report as IssuedReportRecord;
+}
+
+/**
+ * Scans the uploaded PDF in browser (using lazy pdfjs-dist + jsqr) to extract any embedded
+ * QR Verification ID or Report Number so users on /verify can verify any Print PDF in 1 click.
+ */
+export async function extractVerificationIdentifiersFromPdf(
+  file: File
+): Promise<{ verificationId?: string; reportNumber?: string }> {
+  try {
+    if (typeof window === "undefined" || typeof document === "undefined") return {};
+    const [pdfjs, jsQRModule] = await Promise.all([
+      import("pdfjs-dist"),
+      import("jsqr"),
+    ]);
+    const jsQR = jsQRModule.default;
+    if (pdfjs.GlobalWorkerOptions) {
+      pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+        "pdfjs-dist/build/pdf.worker.min.mjs",
+        import.meta.url
+      ).toString();
+    }
+    const data = new Uint8Array(await file.arrayBuffer());
+    const doc = await pdfjs.getDocument({ data }).promise;
+    let discoveredVid: string | undefined;
+    let discoveredRepNo: string | undefined;
+
+    for (let p = doc.numPages; p >= 1; p -= 1) {
+      const page = await doc.getPage(p);
+      const tc = await page.getTextContent();
+      const text = tc.items
+        .map((it) => ("str" in it ? it.str : ""))
+        .join(" ")
+        .replace(/\s+/g, " ");
+      const vidMatch = /\/verify\/([a-f0-9]{32})/i.exec(text);
+      if (vidMatch?.[1] && !discoveredVid) discoveredVid = vidMatch[1].toLowerCase();
+      const repMatch = /\bSGI\/[0-9]{4}-[0-9]{2}\/[A-Z0-9]{2,5}\/[0-9]{5,}\b/i.exec(text);
+      if (repMatch?.[0] && !discoveredRepNo) discoveredRepNo = repMatch[0].toUpperCase();
+
+      if (!discoveredVid && p === doc.numPages) {
+        const viewport = page.getViewport({ scale: 2 });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const qr = jsQR(imgData.data, imgData.width, imgData.height);
+          if (qr?.data) {
+            const qrVid = /\/verify\/([a-f0-9]{32})/i.exec(qr.data);
+            if (qrVid?.[1]) discoveredVid = qrVid[1].toLowerCase();
+          }
+        }
+      }
+      if (discoveredVid && discoveredRepNo) break;
+    }
+
+    return { verificationId: discoveredVid, reportNumber: discoveredRepNo };
+  } catch {
+    return {};
+  }
 }
 
 export async function verifyPublicSgiReport(params: {

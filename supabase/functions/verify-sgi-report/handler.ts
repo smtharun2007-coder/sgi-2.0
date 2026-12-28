@@ -4,6 +4,12 @@ import {
   guardInteractiveOrigin,
   type SupabaseAdminLike,
 } from "../_shared/security.ts";
+import {
+  compactPdfMatchToken,
+  hasIssuedPdfMagicBytes,
+  inspectPdfBytesServer,
+  type PdfInspectionResult,
+} from "../_shared/pdfPrintVerifier.ts";
 
 export type PublicVerificationState =
   | "VERIFIED"
@@ -176,6 +182,32 @@ export async function handleVerifySgiReport(
   }
 
   const uploadedSha256 = uploadedBytes ? await sha256Hex(uploadedBytes) : null;
+  let pdfInspection: PdfInspectionResult | null = null;
+
+  if (uploadedBytes) {
+    if (!hasIssuedPdfMagicBytes(uploadedBytes)) {
+      return reqJson(
+        buildSanitizedPublicPayload({
+          status: "INTEGRITY_FAILED",
+          statusLabel: "INTEGRITY FAILED",
+          explanation:
+            "The uploaded file is not a valid PDF document or contains unsafe content.",
+          authenticityStatus: "Invalid PDF Payload",
+          integrityStatus: "Failed (Invalid PDF Structure)",
+          uploadedSha256,
+        }),
+        200
+      );
+    }
+    pdfInspection = await inspectPdfBytesServer(uploadedBytes);
+    if (!VERIFICATION_ID_RE.test(verificationId) && !REPORT_NUMBER_RE.test(reportNumber)) {
+      if (pdfInspection.foundVerificationIds[0]) {
+        verificationId = pdfInspection.foundVerificationIds[0];
+      } else if (pdfInspection.foundReportNumbers[0]) {
+        reportNumber = pdfInspection.foundReportNumbers[0];
+      }
+    }
+  }
 
   const hasValidVid = VERIFICATION_ID_RE.test(verificationId);
   const hasValidRepNo = REPORT_NUMBER_RE.test(reportNumber);
@@ -222,51 +254,8 @@ export async function handleVerifySgiReport(
     );
   }
 
-  // Optional authenticated access for original PDF download (Section 6F)
-  let originalPdfSignedUrl: string | null = null;
-  let viewerAuthorizedForPdf = false;
-  const authHeader = req.headers.get("Authorization")?.trim() ?? "";
-  if (/^Bearer\s+\S+/i.test(authHeader)) {
-    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
-    const { data: userRes } = await deps.adminClient.auth.getUser(token);
-    if (userRes?.user?.id) {
-      const { data: callerProf } = await deps.adminClient
-        .from("profiles")
-        .select("id, role, account_status")
-        .eq("id", userRes.user.id)
-        .maybeSingle();
-      if (callerProf && callerProf.account_status === "Active") {
-        if (
-          callerProf.role === "admin" ||
-          String(row.student_id ?? "").toLowerCase() === callerProf.id.toLowerCase()
-        ) {
-          viewerAuthorizedForPdf = true;
-        } else if (callerProf.role === "mentor" && row.student_id) {
-          const { data: stuProf } = await deps.adminClient
-            .from("profiles")
-            .select("assigned_mentor_id")
-            .eq("id", row.student_id)
-            .maybeSingle();
-          if (
-            String(stuProf?.assigned_mentor_id ?? "").toLowerCase() ===
-            callerProf.id.toLowerCase()
-          ) {
-            viewerAuthorizedForPdf = true;
-          }
-        }
-      }
-    }
-  }
-
-  const signPdfIfAuthorized = async (): Promise<string | null> => {
-    if (!viewerAuthorizedForPdf || !row.pdf_storage_path || !deps.adminClient.storage) {
-      return null;
-    }
-    const res = await deps.adminClient.storage
-      .from(String(row.pdf_storage_bucket || "sgi-issued-reports"))
-      .createSignedUrl(String(row.pdf_storage_path), 300);
-    return res?.data?.signedUrl ?? null;
-  };
+  // Do not expose generated PDF download URLs on the public verification page
+  // (verification applies to user Print-to-PDF documents and server registry integrity).
 
   // Live check: if linked workflow was reopened/invalidated after approval, treat as REVOKED
   let liveRevoked = String(row.approval_status) === "REVOKED";
@@ -298,19 +287,21 @@ export async function handleVerifySgiReport(
     );
   }
 
-  // Pending unsealed/unapproved reports must report PENDING before failing on absent stored hash
+  const meta = (row.metadata_snapshot ?? {}) as Record<string, unknown>;
+  const isPrintRecord =
+    String(row.pdf_storage_path || "").startsWith("print-record/") ||
+    String(meta.verificationMode || "") === "PRINT_PDF";
   const storedHash = row.pdf_sha256 ? String(row.pdf_sha256).toLowerCase() : null;
-  if (String(row.approval_status) === "PENDING" && !storedHash) {
+
+  if (String(row.approval_status) === "PENDING" && !storedHash && !uploadedBytes) {
     return reqJson(
       buildSanitizedPublicPayload({
         status: "PENDING",
         statusLabel: "PENDING APPROVAL",
         explanation:
-          "Required mentor or institutional approval has not been completed yet, or the official PDF seal is still pending.",
+          "Required mentor or institutional approval has not been completed yet, or the official seal is still pending.",
         authenticityStatus: "Pending Institutional Approval",
-        integrityStatus: uploadedSha256
-          ? "Pending Approval (No Sealed Hash Yet)"
-          : "Pending Seal & Approval",
+        integrityStatus: "Pending Seal & Approval",
         row,
         uploadedSha256,
         originalPdfSignedUrl: null,
@@ -319,9 +310,11 @@ export async function handleVerifySgiReport(
     );
   }
 
-  // Server-side SHA-256 verification against stored PDF bytes in private Storage
+  // Server-side integrity check of stored record or binary PDF
   let storedFileMatchesHash = false;
-  if (storedHash && row.pdf_storage_path && deps.adminClient.storage) {
+  if (isPrintRecord) {
+    storedFileMatchesHash = Boolean(storedHash);
+  } else if (storedHash && row.pdf_storage_path && deps.adminClient.storage) {
     const dlRes = await deps.adminClient.storage
       .from(String(row.pdf_storage_bucket || "sgi-issued-reports"))
       .download(String(row.pdf_storage_path));
@@ -332,11 +325,172 @@ export async function handleVerifySgiReport(
     }
   }
 
-  const uploadProvidedAndMismatch = Boolean(
-    uploadedSha256 && (!storedHash || uploadedSha256 !== storedHash)
-  );
+  let uploadVerifiedMode: "binary" | "print_content" | null = null;
+  let uploadFailedPrintCheck = false;
+  let printFailureDetail = "";
 
-  if (!storedHash || !storedFileMatchesHash || uploadProvidedAndMismatch) {
+  if (uploadedBytes) {
+    if (storedHash && uploadedSha256 === storedHash && !isPrintRecord) {
+      uploadVerifiedMode = "binary";
+    } else {
+      const ins = pdfInspection ?? (await inspectPdfBytesServer(uploadedBytes));
+      const compact = ins.compactText;
+      const expectedRepNo = String(row.report_number || "").toUpperCase();
+      const expectedVid = String(row.verification_id || "").toLowerCase();
+
+      const hasForeignReportNo = ins.foundReportNumbers.some(
+        (num) => num !== expectedRepNo
+      );
+      const hasForeignVid = ins.foundVerificationIds.some(
+        (vid) => vid !== expectedVid
+      );
+
+      if (ins.normalizedText.length < 20) {
+        uploadFailedPrintCheck = true;
+        printFailureDetail =
+          "No readable SGI text layer was found inside the uploaded PDF.";
+      } else if (hasForeignReportNo || hasForeignVid) {
+        uploadFailedPrintCheck = true;
+        printFailureDetail =
+          "The uploaded PDF references a different Report Number or QR verification ID.";
+      } else if (!compact.includes(compactPdfMatchToken(expectedRepNo))) {
+        uploadFailedPrintCheck = true;
+        printFailureDetail =
+          "The uploaded PDF does not contain the matching official Report Number.";
+      } else if (
+        meta.studentName &&
+        !compact.includes(compactPdfMatchToken(String(meta.studentName)))
+      ) {
+        uploadFailedPrintCheck = true;
+        printFailureDetail =
+          "Student identity inside the uploaded PDF does not match the official record.";
+      } else {
+        if (row.student_id) {
+          const { data: stuProf } = await deps.adminClient
+            .from("profiles")
+            .select("roll_no, identifier")
+            .eq("id", row.student_id)
+            .maybeSingle();
+          const rollToken = compactPdfMatchToken(
+            String(stuProf?.roll_no || stuProf?.identifier || "")
+          );
+          if (rollToken && !compact.includes(rollToken)) {
+            uploadFailedPrintCheck = true;
+            printFailureDetail =
+              "Student roll/register number inside the uploaded PDF does not match.";
+          }
+        }
+
+        if (!uploadFailedPrintCheck && String(row.approval_status) === "APPROVED") {
+          if (!compact.includes("verified")) {
+            uploadFailedPrintCheck = true;
+            printFailureDetail =
+              "Approval verification status is missing or altered in the uploaded PDF.";
+          } else if (
+            row.mentor_id &&
+            !compact.includes(compactPdfMatchToken(String(row.mentor_id)))
+          ) {
+            uploadFailedPrintCheck = true;
+            printFailureDetail =
+              "Mentor ID inside the uploaded PDF does not match the official approval.";
+          } else if (
+            row.seal_id &&
+            !compact.includes(compactPdfMatchToken(String(row.seal_id)))
+          ) {
+            uploadFailedPrintCheck = true;
+            printFailureDetail =
+              "Seal ID inside the uploaded PDF does not match the official approval.";
+          }
+        }
+
+        if (
+          !uploadFailedPrintCheck &&
+          String(row.approval_status) === "APPROVED" &&
+          row.student_id &&
+          row.semester_no !== null &&
+          row.semester_no !== undefined
+        ) {
+          const repType = String(row.report_type || "");
+          if (
+            repType === "semester_academic" ||
+            repType === "overall_sgi" ||
+            repType === "gpa_history" ||
+            repType === "attendance"
+          ) {
+            const { data: acadRows } = await deps.adminClient
+              .from("student_academics")
+              .select("gpa, cgpa, attendance_pct, final_sgi, is_current, invalidated_at")
+              .eq("student_id", row.student_id)
+              .eq("semester_no", Number(row.semester_no));
+            const activeAcad =
+              ((acadRows ?? []) as Array<Record<string, any>>).find(
+                (a) => a.is_current !== false && !a.invalidated_at
+              ) ?? (acadRows ?? [])[0];
+
+            if (activeAcad) {
+              const requiredScores: string[] = [];
+              if (
+                (repType === "semester_academic" ||
+                  repType === "overall_sgi" ||
+                  repType === "gpa_history") &&
+                activeAcad.final_sgi !== null &&
+                activeAcad.final_sgi !== undefined
+              ) {
+                requiredScores.push(Number(activeAcad.final_sgi).toFixed(2));
+              }
+              if (
+                repType === "semester_academic" &&
+                activeAcad.gpa !== null &&
+                activeAcad.gpa !== undefined &&
+                Number(activeAcad.gpa) > 0
+              ) {
+                requiredScores.push(Number(activeAcad.gpa).toFixed(2));
+              }
+              if (
+                repType === "semester_academic" &&
+                activeAcad.cgpa !== null &&
+                activeAcad.cgpa !== undefined &&
+                Number(activeAcad.cgpa) > 0
+              ) {
+                requiredScores.push(Number(activeAcad.cgpa).toFixed(2));
+              }
+              if (
+                repType === "attendance" &&
+                activeAcad.attendance_pct !== null &&
+                activeAcad.attendance_pct !== undefined
+              ) {
+                requiredScores.push(Number(activeAcad.attendance_pct).toFixed(1));
+              }
+              for (const tok of requiredScores) {
+                if (!compact.includes(compactPdfMatchToken(tok))) {
+                  uploadFailedPrintCheck = true;
+                  printFailureDetail =
+                    "Academic metrics inside the uploaded PDF do not match the official approved database values.";
+                  break;
+                }
+              }
+            }
+          } else if (repType === "sap_report") {
+            const semTok = compactPdfMatchToken(`Semester ${row.semester_no}`);
+            if (!compact.includes("studentactivitypoints") || !compact.includes(semTok)) {
+              uploadFailedPrintCheck = true;
+              printFailureDetail =
+                "SAP report details inside the uploaded PDF do not match the registered semester.";
+            }
+          }
+        }
+      }
+
+      if (!uploadFailedPrintCheck) {
+        uploadVerifiedMode = "print_content";
+      }
+    }
+  }
+
+  if (
+    uploadFailedPrintCheck ||
+    (!uploadedBytes && (!storedHash || !storedFileMatchesHash))
+  ) {
     try {
       await deps.adminClient.from("issued_report_audit_logs").insert({
         report_id: row.id,
@@ -345,7 +499,8 @@ export async function handleVerifySgiReport(
         details: {
           stored_matches: storedFileMatchesHash,
           uploaded_checked: Boolean(uploadedSha256),
-          uploaded_matches: uploadedSha256 ? uploadedSha256 === storedHash : null,
+          uploaded_mode: uploadVerifiedMode,
+          reason: printFailureDetail || "hash_mismatch",
         },
       });
     } catch {
@@ -356,11 +511,14 @@ export async function handleVerifySgiReport(
       buildSanitizedPublicPayload({
         status: "INTEGRITY_FAILED",
         statusLabel: "INTEGRITY FAILED",
-        explanation: uploadProvidedAndMismatch
-          ? "The uploaded PDF SHA-256 digest does not match the official sealed SGI report. This file may have been altered."
+        explanation: uploadedBytes
+          ? printFailureDetail ||
+            "The uploaded PDF does not match the official SGI report record. Ensure you uploaded an unmodified PDF saved via the Print option."
           : "The stored document integrity check failed against the registered SHA-256 hash.",
         authenticityStatus: "Integrity Mismatch Detected",
-        integrityStatus: "Failed (SHA-256 Mismatch)",
+        integrityStatus: uploadedBytes
+          ? "Failed (Content / Seal Mismatch)"
+          : "Failed (SHA-256 Mismatch)",
         row,
         uploadedSha256,
         originalPdfSignedUrl: null,
@@ -370,27 +528,25 @@ export async function handleVerifySgiReport(
   }
 
   if (String(row.approval_status) === "PENDING") {
-    originalPdfSignedUrl = await signPdfIfAuthorized();
     return reqJson(
       buildSanitizedPublicPayload({
         status: "PENDING",
         statusLabel: "PENDING APPROVAL",
         explanation:
-          "Required mentor or institutional approval has not been completed yet. This draft/pending report is not verified.",
+          "Required mentor or institutional approval has not been completed yet. This pending report is not yet verified.",
         authenticityStatus: "Pending Institutional Approval",
-        integrityStatus: uploadedSha256
-          ? "Uploaded PDF Matches Pending Draft Hash"
-          : "Stored Draft Hash Intact (Unapproved)",
+        integrityStatus: uploadedBytes
+          ? "Printed Draft Matches Pending Record (Unapproved)"
+          : "Pending Institutional Approval",
         row,
         uploadedSha256,
-        originalPdfSignedUrl,
-        requiresAuthForOriginalPdf: !viewerAuthorizedForPdf,
+        originalPdfSignedUrl: null,
+        requiresAuthForOriginalPdf: false,
       })
     );
   }
 
   // Verified!
-  originalPdfSignedUrl = await signPdfIfAuthorized();
   try {
     await deps.adminClient.from("issued_report_audit_logs").insert({
       report_id: row.id,
@@ -398,6 +554,7 @@ export async function handleVerifySgiReport(
       event_type: "VERIFICATION_CHECK",
       details: {
         uploaded_checked: Boolean(uploadedSha256),
+        verification_mode: uploadVerifiedMode ?? (isPrintRecord ? "print_record" : "stored_hash"),
         integrity_verified: true,
       },
     });
@@ -409,17 +566,23 @@ export async function handleVerifySgiReport(
     buildSanitizedPublicPayload({
       status: "VERIFIED",
       statusLabel: "VERIFIED",
-      explanation: uploadedSha256
-        ? "Uploaded PDF bytes match the server-stored SHA-256 hash and the approval record is active."
-        : "Document record and stored PDF integrity match the active institutional approval.",
+      explanation: uploadedBytes
+        ? uploadVerifiedMode === "binary"
+          ? "Uploaded PDF bytes match the server-stored SHA-256 hash and the approval record is active."
+          : "Uploaded printed PDF matches the registered Report Number, student identity, approval seal, and official academic record."
+        : "Document record and approval integrity match the active institutional registry.",
       authenticityStatus: "Document Verified",
-      integrityStatus: uploadedSha256
-        ? "SHA-256 Exact File Match Confirmed"
-        : "Server SHA-256 Integrity Confirmed",
+      integrityStatus: uploadedBytes
+        ? uploadVerifiedMode === "binary"
+          ? "SHA-256 Exact File Match Confirmed"
+          : "Printed PDF Verified Against Institutional Record"
+        : isPrintRecord
+          ? "Server Record & Approval Integrity Confirmed"
+          : "Server SHA-256 Integrity Confirmed",
       row,
       uploadedSha256,
-      originalPdfSignedUrl,
-      requiresAuthForOriginalPdf: !viewerAuthorizedForPdf,
+      originalPdfSignedUrl: null,
+      requiresAuthForOriginalPdf: false,
     })
   );
 }

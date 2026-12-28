@@ -46,13 +46,10 @@ import { fetchLiveStudentAndMentorIdentity } from "@/services/profileMediaServic
 import {
   fetchLatestIssuedReportForScope,
   generateQrDataUrl,
+  issueOfficialPrintSeal,
   type IssuedReportRecord,
 } from "@/services/reportVerificationService";
-import {
-  issueAndBuildOfficialSgiPdf,
-  type PdfSection,
-  type UniversalReportPdfPayload,
-} from "@/services/universalPdfGenerator";
+import type { PdfSection, UniversalReportPdfPayload } from "@/services/universalPdfGenerator";
 import {
   getResolvedStudentProfile,
   MOCK_ALL_SEMESTERS,
@@ -352,26 +349,15 @@ export function ReportsPage() {
         const attemptKey = `${scopeKey}:${expectedStatus}`;
         if (!issuedAttemptRef.current.has(attemptKey)) {
           issuedAttemptRef.current.add(attemptKey);
-          const issuedRes = await issueAndBuildOfficialSgiPdf({
+          const issuedRecord = await issueOfficialPrintSeal({
             reportType,
             semesterNo: snap.semesterNo,
             academicYear: snap.academicYear,
-            onReserved: async (reserved) => {
-              const qr = await generateQrDataUrl(reserved.verification_url);
-              if (cancelled) return;
-              setIssuedByScope((prev) => ({ ...prev, [scopeKey]: reserved }));
-              setQrByScope((prev) => ({ ...prev, [scopeKey]: qr }));
-              await new Promise<void>((resolve) => {
-                requestAnimationFrame(() => setTimeout(resolve, 140));
-              });
-            },
-            getSheetElement: () => sheetRef.current,
-            buildPayload: snap.buildPayload,
           });
           if (cancelled) return;
-          const qr = await generateQrDataUrl(issuedRes.issued.verification_url);
+          const qr = await generateQrDataUrl(issuedRecord.verification_url);
           if (cancelled) return;
-          setIssuedByScope((prev) => ({ ...prev, [scopeKey]: issuedRes.issued }));
+          setIssuedByScope((prev) => ({ ...prev, [scopeKey]: issuedRecord }));
           setQrByScope((prev) => ({ ...prev, [scopeKey]: qr }));
         }
       } catch {

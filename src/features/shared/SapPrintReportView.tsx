@@ -2,16 +2,13 @@ import * as React from "react";
 import { Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useMockAuth } from "@/context/MockAuthContext";
-import { formatDateDDMMYYYY, formatDateTime12h } from "@/lib/dateTimeFormat";
+import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
 import {
   fetchLatestIssuedReportForScope,
   generateQrDataUrl,
+  issueOfficialPrintSeal,
   type IssuedReportRecord,
 } from "@/services/reportVerificationService";
-import {
-  issueAndBuildOfficialSgiPdf,
-  type UniversalReportPdfPayload,
-} from "@/services/universalPdfGenerator";
 import {
   BE_BTECH_MSC_CONVERSION_TABLE,
   BSC_CONVERSION_TABLE,
@@ -120,27 +117,16 @@ export function SapPrintReportView({
         const attemptKey = `${scopeKey}:${expectedSapApproval}`;
         if (!sapAttemptRef.current.has(attemptKey)) {
           sapAttemptRef.current.add(attemptKey);
-          const res = await issueAndBuildOfficialSgiPdf({
+          const issuedRecord = await issueOfficialPrintSeal({
             reportType: "sap_report",
             semesterNo: summary.semesterNumber,
             academicYear: summary.academicYear,
             targetStudentId: targetStudentId !== session?.userId ? targetStudentId : null,
-            onReserved: async (reserved) => {
-              const qr = await generateQrDataUrl(reserved.verification_url);
-              if (cancelled) return;
-              setIssuedReport(reserved);
-              setQrUrl(qr);
-              await new Promise<void>((resolve) => {
-                requestAnimationFrame(() => setTimeout(resolve, 140));
-              });
-            },
-            getSheetElement: () => sapSheetRef.current,
-            buildPayload: buildSapPdfPayload,
           });
           if (cancelled) return;
-          const qr = await generateQrDataUrl(res.issued.verification_url);
+          const qr = await generateQrDataUrl(issuedRecord.verification_url);
           if (cancelled) return;
-          setIssuedReport(res.issued);
+          setIssuedReport(issuedRecord);
           setQrUrl(qr);
         }
       } catch {
@@ -160,85 +146,6 @@ export function SapPrintReportView({
     summary.academicYear,
     expectedSapApproval,
   ]);
-
-  const buildSapPdfPayload = (issued: IssuedReportRecord): UniversalReportPdfPayload => ({
-    reportTitle: "Student Growth Index",
-    reportSubtitle: `Student Activity Points (SAP) — Semester ${summary.semesterNumber}`,
-    reportNumber: issued.report_number,
-    verificationUrl: issued.verification_url,
-    downloadedAtLabel: formatDateTime12h(new Date()),
-    student: {
-      name: student.name,
-      rollNo: student.rollNo,
-      regNo: student.regNo || student.rollNo,
-      classSection: student.classSection,
-      department: student.department,
-      academicYear: summary.academicYear,
-      batchNo: student.batchNo || student.yearLabel,
-      photoUrl: student.photoUrl,
-      signatureUrl: student.signatureUrl,
-    },
-    verification: {
-      isVerified: isSapApproved,
-      mentorId: issued.mentor_id || student.mentorCode || student.mentorName || "Assigned Mentor",
-      approvedAtLabel: isSapApproved && issued.approved_at ? formatDateTime12h(issued.approved_at) : null,
-      sealId: isSapApproved ? (issued.seal_id || `SGI-SAP-S${summary.semesterNumber}`) : null,
-      caoStatus: issued.cao_status,
-    },
-    sections: [
-      {
-        kind: "heading",
-        title: `Summary of Student Activity Points — Semester ${summary.semesterNumber} (${summary.academicYear})`,
-      },
-      {
-        kind: "table",
-        head: ["SI", "Activity", "Max Marks", "Marks Claimed", "Marks Awarded"],
-        columnAligns: ["center", "left", "center", "center", "center"],
-        body: summary.categories.map((cat) => [
-          String(cat.categoryNumber),
-          cat.categoryNumber === 9 ? "PaCC" : cat.title,
-          cat.maxMarks !== null ? String(cat.maxMarks) : "Manual",
-          String(cat.rawClaimedPoints - cat.rejectedClaimedPoints),
-          String(cat.cappedApprovedPoints),
-        ]),
-        foot: [
-          [
-            "Total",
-            "",
-            "100",
-            String(
-              summary.categories.reduce(
-                (acc, c) => acc + (c.rawClaimedPoints - c.rejectedClaimedPoints),
-                0
-              )
-            ),
-            `${summary.totalApprovedPoints} (SAP: ${(summary.finalizedSapOutOf5 ?? summary.computedSapOutOf5).toFixed(2)} / 5)`,
-          ],
-        ],
-      },
-      {
-        kind: "heading",
-        title: "Submission Criteria Breakdown",
-      },
-      {
-        kind: "table",
-        head: ["Activity", "Category", "Date(s)", "Claimed", "Awarded", "Status"],
-        columnAligns: ["left", "left", "center", "center", "center", "center"],
-        body:
-          semesterSubs.length === 0
-            ? [["No SAP submissions for this semester.", "—", "—", "—", "—", "—"]]
-            : semesterSubs.map((s) => [
-                s.eventTitle,
-                s.categoryTitle,
-                formatDateRange(s),
-                String(s.claimedPoints),
-                String(s.status === "APPROVED" ? s.mentorReview?.awardedPoints ?? 0 : 0),
-                s.status,
-              ]),
-      },
-    ],
-    declarationText: `I hereby declare that all Student Activity Points (SAP) claims and supporting records presented for Semester ${summary.semesterNumber} (${summary.academicYear}) are true and accurate.`,
-  });
 
   return (
     <div className="space-y-4">
