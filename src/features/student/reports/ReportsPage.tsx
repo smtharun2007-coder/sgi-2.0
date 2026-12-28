@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Info, Lock, Printer, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Info, Lock, Printer } from "lucide-react";
 import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import {
   CartesianGrid,
@@ -521,11 +521,16 @@ export function ReportsPage() {
     ? latestApprovedSemester
     : selectedSemesterObj;
   const isDigitallyVerified = verificationTargetSem?.approvalStatus === "Approved";
-  const verifiedByLabel =
-    verificationTargetSem?.verifiedBy ||
-    (resolvedProfile.mentorName && resolvedProfile.mentorId !== "—"
-      ? `${resolvedProfile.mentorName} (${resolvedProfile.mentorId})`
-      : resolvedProfile.mentorName || resolvedProfile.mentorId || "Assigned Mentor");
+  const verifiedMentorId =
+    (() => {
+      const rawBy = verificationTargetSem?.verifiedBy?.trim() ?? "";
+      const codeMatch = /\(([^)]+)\)\s*$/.exec(rawBy);
+      if (codeMatch?.[1]) return codeMatch[1].trim();
+      if (resolvedProfile.mentorId && resolvedProfile.mentorId !== "—") {
+        return resolvedProfile.mentorId;
+      }
+      return rawBy || "Assigned Mentor";
+    })();
   const verifiedAtRaw =
     verificationTargetSem?.verifiedAt ||
     (!isLiveSupabase ? verificationTargetSem?.endDate ?? null : null);
@@ -535,6 +540,10 @@ export function ReportsPage() {
     (verificationTargetSem
       ? `SGI-SEM${verificationTargetSem.semesterNumber}-VERIFIED`
       : null);
+  const downloadedAtLabel = React.useMemo(
+    () => formatDateTime12h(new Date()),
+    [reportType, semesterFilter]
+  );
 
   return (
     <AppShell
@@ -1555,7 +1564,7 @@ export function ReportsPage() {
                 {reportType === "semester_academic"
                   ? selectedSemesterObj?.mentorRemarks || "—"
                   : isDigitallyVerified && verificationTargetSem
-                    ? `Semester ${verificationTargetSem.semesterNumber} academic record digitally verified by ${verifiedByLabel}.`
+                    ? `Semester ${verificationTargetSem.semesterNumber} academic record digitally verified (Mentor ID: ${verifiedMentorId}).`
                     : "Pending mentor review and verification."}
               </div>
             </div>
@@ -1583,19 +1592,19 @@ export function ReportsPage() {
               <div className="text-center">
                 {isDigitallyVerified ? (
                   <div className="mb-1.5 rounded-[6px] border border-[#27ae60]/60 bg-[#eafaf1] px-2.5 py-2 text-left">
-                    <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-[0.6px] text-[#1e8449]">
-                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.6px] text-[#1e8449]">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[#1e8449]" />
                       Digitally Signed &amp; Verified
                     </div>
-                    <p className="mt-1 truncate text-[11px] font-semibold text-[#1a1a2e]">
-                      {verifiedByLabel}
+                    <p className="mt-1 font-mono text-[10.5px] font-semibold text-[#1a1a2e]">
+                      Mentor ID: {verifiedMentorId}
                     </p>
                     <p className="text-[10px] text-[#444]">
-                      Date: {verifiedAtLabel ?? "Verified"}
+                      Approved: {verifiedAtLabel ?? "Verified"}
                     </p>
                     {verificationSealCode && (
                       <p className="font-mono text-[9.5px] text-[#1e8449]">
-                        Seal: {verificationSealCode}
+                        Seal ID: {verificationSealCode}
                         {isCumulativeReport && verificationTargetSem
                           ? ` · Sem ${verificationTargetSem.semesterNumber}`
                           : ""}
@@ -1609,7 +1618,9 @@ export function ReportsPage() {
                 )}
                 <div className="mb-1.5 border-t border-[#333]" />
                 <p className="text-[11px] font-medium text-[#555]">Verified by Mentor</p>
-                <p className="text-[11px] text-[#888]">{verifiedByLabel}</p>
+                <p className="font-mono text-[11px] text-[#888]">
+                  Mentor ID: {verifiedMentorId}
+                </p>
               </div>
 
               {/* CAO Signature Box — intentionally kept empty in soft copy */}
@@ -1622,8 +1633,13 @@ export function ReportsPage() {
             </div>
           </div>
 
-          <div className="mt-8 border-t border-[#ddd] pt-4 text-center text-[12px] text-[#888]">
-            &copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-[#ddd] pt-4 text-[11px] text-[#888]">
+            <span>
+              &copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.
+            </span>
+            <span className="font-mono text-[10.5px] text-[#666]">
+              Downloaded on: {downloadedAtLabel}
+            </span>
           </div>
         </div>
       </div>

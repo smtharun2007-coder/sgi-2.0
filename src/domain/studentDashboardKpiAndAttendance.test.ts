@@ -576,6 +576,11 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(liveServiceSrc).toContain("verificationCode,");
 
     expect(reportsPageSrc).toContain("Digitally Signed &amp; Verified");
+    expect(reportsPageSrc).toContain("CheckCircle2");
+    expect(reportsPageSrc).toContain("Mentor ID: {verifiedMentorId}");
+    expect(reportsPageSrc).toContain("Approved: {verifiedAtLabel");
+    expect(reportsPageSrc).toContain("Seal ID: {verificationSealCode}");
+    expect(reportsPageSrc).toContain("Downloaded on: {downloadedAtLabel}");
     expect(reportsPageSrc).toContain("Verified by Mentor");
     expect(reportsPageSrc).toContain("formatDateTime12h(verifiedAtRaw, verifiedAtRaw)");
     expect(reportsPageSrc).toContain("Pending Mentor Verification");
