@@ -182,7 +182,7 @@ export async function fetchLiveStudentAcademicsOverview(
     client
       .from("student_semester_workflows")
       .select(
-        "id, academic_year_label, semester_no, workflow_status, registration_approved, credit_subjects_approved, verification_approved, final_ca_approved, sgi_submitted, sgi_approved, cat1_max_marks, cat2_max_marks, cat3_max_marks, ca_max_marks, last_reopened_reason"
+        "id, academic_year_label, semester_no, workflow_status, registration_approved, credit_subjects_approved, verification_approved, final_ca_approved, sgi_submitted, sgi_approved, cat1_max_marks, cat2_max_marks, cat3_max_marks, ca_max_marks, last_reopened_reason, finalized_at, sgi_snapshot_hash, assigned_mentor_code"
       )
       .eq("student_id", studentId)
       .order("semester_no", { ascending: true }),
@@ -197,7 +197,7 @@ export async function fetchLiveStudentAcademicsOverview(
     client
       .from("student_academics")
       .select(
-        "id, semester_no, academic_year_label, cat1_avg, cat2_avg, cat3_avg, gpa, cgpa, attendance_pct, academic_score, skills_score, projects_score, activities_score, discipline_score, final_sgi, sgi_grade, approval_status, projects_approval_status, is_current, invalidated_at, historical_snapshots"
+        "id, semester_no, academic_year_label, cat1_avg, cat2_avg, cat3_avg, gpa, cgpa, attendance_pct, academic_score, skills_score, projects_score, activities_score, discipline_score, final_sgi, sgi_grade, approval_status, projects_approval_status, is_current, invalidated_at, historical_snapshots, updated_at"
       )
       .eq("student_id", studentId)
       .order("semester_no", { ascending: true }),
@@ -357,6 +357,13 @@ export async function fetchLiveStudentAcademicsOverview(
 
     const semRequests = reqRows.filter((r) => String(r.workflow_id) === String(wf.id));
     const latestReq = semRequests[0];
+    const latestApprovedReq =
+      semRequests.find(
+        (r) =>
+          String(r.status).toUpperCase() === "APPROVED" &&
+          String(r.approval_type) === "SGI_CALCULATION"
+      ) ??
+      semRequests.find((r) => String(r.status).toUpperCase() === "APPROVED");
 
     let approvalStatus: SemesterRecord["approvalStatus"] = "Not Started";
     if (wf.sgi_approved && resolvedState?.isCurrentVerified) {
@@ -373,6 +380,28 @@ export async function fetchLiveStudentAcademicsOverview(
         : wf.workflow_status === "ACTIVE"
           ? "In Progress"
           : "Upcoming";
+
+    const verifiedAt =
+      approvalStatus === "Approved"
+        ? String(
+            wf.finalized_at ?? latestApprovedReq?.reviewed_at ?? acad?.updated_at ?? ""
+          ).trim() || null
+        : null;
+    const verifiedBy =
+      approvalStatus === "Approved"
+        ? (identity?.mentor?.name
+            ? `${identity.mentor.name} (${identity.mentor.mentorCode || wf.assigned_mentor_code || ""})`.replace(
+                " ()",
+                ""
+              )
+            : String(wf.assigned_mentor_code || mentorLabel || "").trim() || "Assigned Mentor")
+        : null;
+    const verificationCode =
+      approvalStatus === "Approved"
+        ? wf.sgi_snapshot_hash
+          ? String(wf.sgi_snapshot_hash).slice(0, 12).toUpperCase()
+          : `SGI-SEM${semNo}-VERIFIED`
+        : null;
 
     return {
       id: String(wf.id),
@@ -393,6 +422,9 @@ export async function fetchLiveStudentAcademicsOverview(
         (approvalStatus === "Approved"
           ? "Verified by assigned faculty mentor."
           : "Progress synced with live semester workflow."),
+      verifiedBy,
+      verifiedAt,
+      verificationCode,
       sgiPillars:
         resolvedState?.isCurrentVerified && acad
           ? [

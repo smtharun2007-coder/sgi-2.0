@@ -1,5 +1,6 @@
 import * as React from "react";
-import { Info, Lock, Printer } from "lucide-react";
+import { Info, Lock, Printer, ShieldCheck } from "lucide-react";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import {
   CartesianGrid,
   Legend,
@@ -506,6 +507,34 @@ export function ReportsPage() {
         : reportType === "overall_sgi" || reportType === "subject_performance"
           ? "I hereby declare that all the information provided in this report including GPA, CGPA, and SGI scores are true and correct to the best of my knowledge."
           : "I hereby declare that all the information provided in this report including CAT marks, CA marks, GPA, CGPA, attendance, and SGI scores are true and correct to the best of my knowledge.";
+
+  const latestApprovedSemester =
+    [...allSemesters]
+      .filter((s) => s.approvalStatus === "Approved")
+      .sort((a, b) => b.semesterNumber - a.semesterNumber)[0] ?? null;
+  const isCumulativeReport =
+    reportType === "overall_sgi" ||
+    reportType === "subject_performance" ||
+    reportType === "gpa_history" ||
+    reportType === "leap_participation";
+  const verificationTargetSem = isCumulativeReport
+    ? latestApprovedSemester
+    : selectedSemesterObj;
+  const isDigitallyVerified = verificationTargetSem?.approvalStatus === "Approved";
+  const verifiedByLabel =
+    verificationTargetSem?.verifiedBy ||
+    (resolvedProfile.mentorName && resolvedProfile.mentorId !== "—"
+      ? `${resolvedProfile.mentorName} (${resolvedProfile.mentorId})`
+      : resolvedProfile.mentorName || resolvedProfile.mentorId || "Assigned Mentor");
+  const verifiedAtRaw =
+    verificationTargetSem?.verifiedAt ||
+    (!isLiveSupabase ? verificationTargetSem?.endDate ?? null : null);
+  const verifiedAtLabel = verifiedAtRaw ? formatDateTime12h(verifiedAtRaw, verifiedAtRaw) : null;
+  const verificationSealCode =
+    verificationTargetSem?.verificationCode ||
+    (verificationTargetSem
+      ? `SGI-SEM${verificationTargetSem.semesterNumber}-VERIFIED`
+      : null);
 
   return (
     <AppShell
@@ -1515,19 +1544,31 @@ export function ReportsPage() {
             </div>
           )}
 
-          {/* OFFICIAL DECLARATION + STUDENT SIGNATURE + REMARKS + CAO SIGNATURE */}
+          {/* OFFICIAL DECLARATION + REMARKS + STUDENT SIGNATURE + MENTOR DIGITAL VERIFICATION + CAO SIGNATURE */}
           <div className="sgi-print-avoid-break mt-7 rounded-[8px] border border-[#ddd] px-5 py-4">
             <p className="text-[12px] leading-[1.8] text-[#444]">{declarationText}</p>
 
-            <div className="mt-9 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between print:flex-row print:items-end print:justify-between">
+            {/* Remarks Box */}
+            <div className="mt-4">
+              <div className="mb-1 text-[11px] font-medium text-[#666]">Remarks</div>
+              <div className="min-h-[54px] rounded-[6px] border border-[#ddd] bg-[#fafafa] px-3 py-2 text-left text-[11px] text-[#555]">
+                {reportType === "semester_academic"
+                  ? selectedSemesterObj?.mentorRemarks || "—"
+                  : isDigitallyVerified && verificationTargetSem
+                    ? `Semester ${verificationTargetSem.semesterNumber} academic record digitally verified by ${verifiedByLabel}.`
+                    : "Pending mentor review and verification."}
+              </div>
+            </div>
+
+            <div className="mt-7 grid grid-cols-1 items-end gap-5 sm:grid-cols-3 print:grid-cols-3">
               {/* Student Signature Box — placed automatically by default using uploaded student image */}
-              <div className="text-center sm:flex-[0.7]">
-                <div className="mb-1 flex h-[50px] items-end justify-center">
+              <div className="text-center">
+                <div className="mb-1 flex h-[54px] items-end justify-center">
                   {resolvedProfile.signatureUrl ? (
                     <img
                       src={resolvedProfile.signatureUrl}
                       alt={`${resolvedProfile.name} Signature`}
-                      className="max-h-[50px] max-w-full object-contain"
+                      className="max-h-[54px] max-w-full object-contain"
                     />
                   ) : null}
                 </div>
@@ -1538,17 +1579,42 @@ export function ReportsPage() {
                 </p>
               </div>
 
-              {/* Remarks Box */}
-              <div className="text-center sm:flex-[2]">
-                <div className="mb-1 text-[11px] text-[#888]">Remarks</div>
-                <div className="min-h-[110px] rounded-[6px] border border-[#ddd] p-2.5 text-left text-[11px] text-[#555]">
-                  {reportType === "semester_academic" ? selectedSemesterObj?.mentorRemarks ?? "" : ""}
-                </div>
+              {/* Digital Mentor Verification Seal */}
+              <div className="text-center">
+                {isDigitallyVerified ? (
+                  <div className="mb-1.5 rounded-[6px] border border-[#27ae60]/60 bg-[#eafaf1] px-2.5 py-2 text-left">
+                    <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-[0.6px] text-[#1e8449]">
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                      Digitally Signed &amp; Verified
+                    </div>
+                    <p className="mt-1 truncate text-[11px] font-semibold text-[#1a1a2e]">
+                      {verifiedByLabel}
+                    </p>
+                    <p className="text-[10px] text-[#444]">
+                      Date: {verifiedAtLabel ?? "Verified"}
+                    </p>
+                    {verificationSealCode && (
+                      <p className="font-mono text-[9.5px] text-[#1e8449]">
+                        Seal: {verificationSealCode}
+                        {isCumulativeReport && verificationTargetSem
+                          ? ` · Sem ${verificationTargetSem.semesterNumber}`
+                          : ""}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="mb-1.5 flex h-[62px] items-center justify-center rounded-[6px] border border-dashed border-[#ccc] bg-[#f9fafb] px-2 text-center text-[10.5px] text-[#888]">
+                    Pending Mentor Verification
+                  </div>
+                )}
+                <div className="mb-1.5 border-t border-[#333]" />
+                <p className="text-[11px] font-medium text-[#555]">Verified by Mentor</p>
+                <p className="text-[11px] text-[#888]">{verifiedByLabel}</p>
               </div>
 
               {/* CAO Signature Box — intentionally kept empty in soft copy */}
-              <div className="text-center sm:flex-[1.3]">
-                <div className="h-[50px]" aria-label="Empty CAO signature area" />
+              <div className="text-center">
+                <div className="h-[54px]" aria-label="Empty CAO signature area" />
                 <div className="mb-1.5 border-t border-[#333]" />
                 <p className="text-[11px] font-medium text-[#555]">CAO Signature</p>
                 <p className="text-[11px] text-[#888]">Chief Academic Officer</p>

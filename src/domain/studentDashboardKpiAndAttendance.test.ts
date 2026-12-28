@@ -446,4 +446,138 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(summary.totalCreditPoints).toBe(65.5);
     expect(summary.gpa).toBe(8.19);
   });
+
+  it("populates SGI Contribution Snapshot pillars from the latest verified semester when active semester is in progress, and excludes invalidated/pending rows", async () => {
+    const openSemClient = makeDashboardQueryClient({
+      batchNo: "86TCS25",
+      currentSemester: 4,
+      activeBatchSemesters: [
+        {
+          id: "sem-4",
+          batch_no: "86TCS25",
+          department: "CSE",
+          semester_no: 4,
+          academic_year_label: "2026 - 2027",
+          status: "OPEN",
+        },
+      ],
+      workflows: [
+        {
+          id: "wf-4",
+          semester_no: 4,
+          academic_year_label: "2026 - 2027",
+          workflow_status: "ACTIVE",
+        },
+      ],
+      academics: [
+        {
+          semester_no: 1,
+          academic_score: 8.36,
+          skills_score: 6.0,
+          projects_score: 3.0,
+          activities_score: 2.0,
+          discipline_score: 9.95,
+          final_sgi: 6.24,
+          sgi_grade: "C (Average)",
+          approval_status: "VERIFIED",
+          is_current: true,
+          invalidated_at: null,
+          projects_approval_status: "APPROVED",
+        },
+        {
+          semester_no: 3,
+          academic_score: 7.83,
+          skills_score: 6.0,
+          projects_score: 5.0,
+          activities_score: 7.0,
+          discipline_score: 5.92,
+          final_sgi: 6.82,
+          sgi_grade: "C (Average)",
+          approval_status: "VERIFIED",
+          is_current: true,
+          invalidated_at: null,
+          projects_approval_status: "APPROVED",
+        },
+      ],
+    });
+
+    vi.resetModules();
+    vi.doMock("@/lib/supabase", () => ({
+      getSupabaseClient: () => openSemClient,
+      isPreviewAuthEnabled: () => false,
+    }));
+    const { supabaseSemesterWorkflowApi } = await import("@/services/semesterWorkflowService");
+    const openSummary = await supabaseSemesterWorkflowApi.fetchStudentDashboardSummary("stu-open");
+
+    expect(openSummary.activeSemesterNo).toBe(4);
+    expect(openSummary.sgiPillarsSemesterNo).toBe(3);
+    expect(openSummary.sgiPillars).toEqual([
+      { pillar: "Academic", weightLabel: "40%", weightPercent: 40, score: 7.83, maxScore: 10 },
+      { pillar: "Skills", weightLabel: "20%", weightPercent: 20, score: 6, maxScore: 10 },
+      { pillar: "Projects", weightLabel: "10%", weightPercent: 10, score: 5, maxScore: 10 },
+      { pillar: "Activities", weightLabel: "20%", weightPercent: 20, score: 7, maxScore: 10 },
+      { pillar: "Discipline", weightLabel: "10%", weightPercent: 10, score: 5.92, maxScore: 10 },
+    ]);
+
+    const unverifiedClient = makeDashboardQueryClient({
+      batchNo: "86TCS25",
+      currentSemester: 1,
+      activeBatchSemesters: [
+        {
+          id: "sem-1",
+          batch_no: "86TCS25",
+          department: "CSE",
+          semester_no: 1,
+          academic_year_label: "2026 - 2027",
+          status: "OPEN",
+        },
+      ],
+      academics: [
+        {
+          semester_no: 1,
+          academic_score: 9.0,
+          skills_score: 8.0,
+          projects_score: 7.0,
+          activities_score: 6.0,
+          discipline_score: 9.5,
+          final_sgi: 8.25,
+          approval_status: "PENDING",
+          is_current: true,
+          invalidated_at: "2026-12-28T00:00:00Z",
+          projects_approval_status: "APPROVED",
+        },
+      ],
+    });
+
+    vi.resetModules();
+    vi.doMock("@/lib/supabase", () => ({
+      getSupabaseClient: () => unverifiedClient,
+      isPreviewAuthEnabled: () => false,
+    }));
+    const mod2 = await import("@/services/semesterWorkflowService");
+    const unverifiedSummary = await mod2.supabaseSemesterWorkflowApi.fetchStudentDashboardSummary("stu-unverified");
+    expect(unverifiedSummary.sgiPillarsSemesterNo).toBeNull();
+    expect(unverifiedSummary.sgiPillars).toEqual([]);
+  });
+
+  it("exposes Mentor digital verification metadata and renders a digitally signed seal on verified Student Reports", () => {
+    const reportsPageSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/reports/ReportsPage.tsx"),
+      "utf8"
+    );
+    const liveServiceSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/services/liveStudentPortalService.ts"),
+      "utf8"
+    );
+
+    expect(liveServiceSrc).toContain("finalized_at, sgi_snapshot_hash, assigned_mentor_code");
+    expect(liveServiceSrc).toContain("verifiedBy,");
+    expect(liveServiceSrc).toContain("verifiedAt,");
+    expect(liveServiceSrc).toContain("verificationCode,");
+
+    expect(reportsPageSrc).toContain("Digitally Signed &amp; Verified");
+    expect(reportsPageSrc).toContain("Verified by Mentor");
+    expect(reportsPageSrc).toContain("formatDateTime12h(verifiedAtRaw, verifiedAtRaw)");
+    expect(reportsPageSrc).toContain("Pending Mentor Verification");
+  });
 });

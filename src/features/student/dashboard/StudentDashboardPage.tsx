@@ -728,7 +728,11 @@ export function StudentDashboardPage() {
             <PerformanceTrendChart data={semesterTrends} isLiveMode={isLiveSupabase} />
           </div>
           <div className="min-w-0 xl:col-span-5">
-            <SgiPillarChart data={sgiPillars} isLiveMode={isLiveSupabase} />
+            <SgiPillarChart
+              data={sgiPillars}
+              isLiveMode={isLiveSupabase}
+              semesterNumber={isLiveSupabase ? liveSummary?.sgiPillarsSemesterNo ?? null : null}
+            />
           </div>
         </section>
 

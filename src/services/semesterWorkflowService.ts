@@ -3125,6 +3125,7 @@ export const supabaseSemesterWorkflowApi = {
     cat3Avg: number | null;
     totalCredits: number | null;
     verifiedSemestersCount: number;
+    sgiPillarsSemesterNo: number | null;
     sgiPillars: Array<{
       pillar: string;
       weightLabel: string;
@@ -3461,46 +3462,58 @@ export const supabaseSemesterWorkflowApi = {
         ? subjects.reduce((acc, s) => acc + (Number.isFinite(s.credits) ? s.credits : 0), 0)
         : null;
 
-    const sgiPillars =
+    const sortedVerifiedRows = [...verifiedRows].sort(
+      (a, b) => Number(a.semester_no) - Number(b.semester_no)
+    );
+    const latestVerifiedAcad =
       resultState.isCurrentVerified && latestAcad
-        ? [
-            {
-              pillar: "Academic",
-              weightLabel: "40%",
-              weightPercent: 40,
-              score: Number(latestAcad.academic_score ?? 0),
-              maxScore: 10,
-            },
-            {
-              pillar: "Skills",
-              weightLabel: "20%",
-              weightPercent: 20,
-              score: Number(latestAcad.skills_score ?? 0),
-              maxScore: 10,
-            },
-            {
-              pillar: "Projects",
-              weightLabel: "10%",
-              weightPercent: 10,
-              score: Number(latestAcad.projects_score ?? 0),
-              maxScore: 10,
-            },
-            {
-              pillar: "Activities",
-              weightLabel: "20%",
-              weightPercent: 20,
-              score: Number(latestAcad.activities_score ?? 0),
-              maxScore: 10,
-            },
-            {
-              pillar: "Discipline",
-              weightLabel: "10%",
-              weightPercent: 10,
-              score: Number(latestAcad.discipline_score ?? 0),
-              maxScore: 10,
-            },
-          ]
-        : [];
+        ? latestAcad
+        : sortedVerifiedRows.length > 0
+          ? sortedVerifiedRows[sortedVerifiedRows.length - 1]
+          : null;
+    const sgiPillarsSemesterNo = latestVerifiedAcad
+      ? Number(latestVerifiedAcad.semester_no)
+      : null;
+
+    const sgiPillars = latestVerifiedAcad
+      ? [
+          {
+            pillar: "Academic",
+            weightLabel: "40%",
+            weightPercent: 40,
+            score: Number(latestVerifiedAcad.academic_score ?? 0),
+            maxScore: 10,
+          },
+          {
+            pillar: "Skills",
+            weightLabel: "20%",
+            weightPercent: 20,
+            score: Number(latestVerifiedAcad.skills_score ?? 0),
+            maxScore: 10,
+          },
+          {
+            pillar: "Projects",
+            weightLabel: "10%",
+            weightPercent: 10,
+            score: Number(latestVerifiedAcad.projects_score ?? 0),
+            maxScore: 10,
+          },
+          {
+            pillar: "Activities",
+            weightLabel: "20%",
+            weightPercent: 20,
+            score: Number(latestVerifiedAcad.activities_score ?? 0),
+            maxScore: 10,
+          },
+          {
+            pillar: "Discipline",
+            weightLabel: "10%",
+            weightPercent: 10,
+            score: Number(latestVerifiedAcad.discipline_score ?? 0),
+            maxScore: 10,
+          },
+        ]
+      : [];
 
     const semesterTrends = verifiedRows
       .filter(
@@ -3579,6 +3592,7 @@ export const supabaseSemesterWorkflowApi = {
           : null,
       totalCredits,
       verifiedSemestersCount: verifiedRows.length,
+      sgiPillarsSemesterNo,
       sgiPillars,
       semesterTrends,
       subjects,

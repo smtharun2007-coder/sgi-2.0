@@ -18,6 +18,7 @@ interface SgiPillarChartProps {
   data: SgiPillarBreakdown[];
   linkTo?: string;
   isLiveMode?: boolean;
+  semesterNumber?: number | null;
 }
 
 const BAR_COLORS = [
@@ -32,11 +33,19 @@ export function SgiPillarChart({
   data,
   linkTo = "/sgi-growth",
   isLiveMode = false,
+  semesterNumber = null,
 }: SgiPillarChartProps) {
   return (
     <Card className="flex h-full flex-col">
       <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
-        <CardTitle>SGI Contribution Snapshot</CardTitle>
+        <CardTitle className="flex flex-wrap items-center gap-2">
+          <span>SGI Contribution Snapshot</span>
+          {isLiveMode && semesterNumber && data.length > 0 && (
+            <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+              Sem {semesterNumber}
+            </span>
+          )}
+        </CardTitle>
         <Button asChild variant="ghost" size="sm" className="h-7 px-2 text-xs text-primary">
           <Link to={linkTo}>
             Growth History
