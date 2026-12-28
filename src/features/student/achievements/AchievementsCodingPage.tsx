@@ -5,7 +5,6 @@ import {
   Clock,
   Code2,
   FolderGit2,
-  GraduationCap,
   Paperclip,
   RefreshCw,
   ShieldCheck,
@@ -130,7 +129,6 @@ export function AchievementsCodingPage() {
     LeetCode: "",
     HackerRank: "",
     CodeChef: "",
-    W3Schools: "",
     GitHub: "",
   });
   const [livePlatformBusy, setLivePlatformBusy] = React.useState<CodingPlatform | null>(null);
@@ -142,7 +140,6 @@ export function AchievementsCodingPage() {
       LeetCode: recs.find((r) => r.platform === "LeetCode")?.profileUrl ?? "",
       HackerRank: recs.find((r) => r.platform === "HackerRank")?.profileUrl ?? "",
       CodeChef: recs.find((r) => r.platform === "CodeChef")?.profileUrl ?? "",
-      W3Schools: recs.find((r) => r.platform === "W3Schools")?.profileUrl ?? "",
       GitHub: recs.find((r) => r.platform === "GitHub")?.profileUrl ?? "",
     });
   }, [isLiveStudent, liveCodingBundle]);
@@ -191,7 +188,6 @@ export function AchievementsCodingPage() {
             hackerrank: null,
             github: null,
             codechef: null,
-            w3schools: null,
           }))
         : getStudentPlatformRecords(storeState, studentRollNo),
     [isLiveMode, storeState, studentRollNo]
@@ -199,14 +195,12 @@ export function AchievementsCodingPage() {
   const lcRec = records.find((r) => r.platform === "LeetCode")!;
   const hrRec = records.find((r) => r.platform === "HackerRank")!;
   const ccRec = records.find((r) => r.platform === "CodeChef")!;
-  const w3Rec = records.find((r) => r.platform === "W3Schools")!;
   const ghRec = records.find((r) => r.platform === "GitHub")!;
 
   const [draftUrls, setDraftUrls] = React.useState<Record<CodingPlatform, string>>(() => ({
     LeetCode: lcRec.profileUrl ?? "",
     HackerRank: hrRec.profileUrl ?? "",
     CodeChef: ccRec.profileUrl ?? "",
-    W3Schools: w3Rec.profileUrl ?? "",
     GitHub: ghRec.profileUrl ?? "",
   }));
 
@@ -215,10 +209,9 @@ export function AchievementsCodingPage() {
       LeetCode: lcRec.profileUrl ?? "",
       HackerRank: hrRec.profileUrl ?? "",
       CodeChef: ccRec.profileUrl ?? "",
-      W3Schools: w3Rec.profileUrl ?? "",
       GitHub: ghRec.profileUrl ?? "",
     });
-  }, [lcRec.profileUrl, hrRec.profileUrl, ccRec.profileUrl, w3Rec.profileUrl, ghRec.profileUrl]);
+  }, [lcRec.profileUrl, hrRec.profileUrl, ccRec.profileUrl, ghRec.profileUrl]);
 
   const [previewGuardianSettings, setPreviewGuardianSettings] = React.useState(() =>
     createDefaultLeetCodeStreakSettings(studentRollNo || "PREVIEW")
@@ -477,30 +470,6 @@ export function AchievementsCodingPage() {
         ].join(" · ") || "Sync snapshot or submit proof below"
       : "Connect CodeChef URL below";
 
-  const w3Value = !w3Rec.profileUrl
-    ? "Not Connected"
-    : w3Rec.w3schools?.totalPoints !== null && w3Rec.w3schools?.totalPoints !== undefined
-      ? `${w3Rec.w3schools.totalPoints} XP`
-      : w3Rec.w3schools?.totalCourses !== null && w3Rec.w3schools?.totalCourses !== undefined
-        ? `${w3Rec.w3schools.totalCourses} Courses`
-        : "Unavailable";
-  const w3Subtext = !w3Rec.profileUrl
-    ? "Connect W3Schools URL below"
-    : w3Rec.w3schools
-      ? [
-          ...(w3Rec.w3schools.totalCourses !== null && w3Rec.w3schools.totalCourses !== undefined
-            ? [`${w3Rec.w3schools.totalCourses} courses`]
-            : []),
-          ...(w3Rec.w3schools.lessonsRead !== null && w3Rec.w3schools.lessonsRead !== undefined
-            ? [`${w3Rec.w3schools.lessonsRead} lessons`]
-            : []),
-          ...(w3Rec.w3schools.totalCertificates !== null &&
-          w3Rec.w3schools.totalCertificates !== undefined
-            ? [`${w3Rec.w3schools.totalCertificates} certs`]
-            : []),
-        ].join(" · ") || "Sync snapshot or submit proof below"
-      : "Connect W3Schools URL below";
-
   const ghValue = !ghRec.profileUrl
     ? "Not Connected"
     : ghRec.github?.publicRepoCount !== null && ghRec.github?.publicRepoCount !== undefined
@@ -517,7 +486,7 @@ export function AchievementsCodingPage() {
       return (
         <AppShell
           title="Coding Profiles"
-          subtitle="LeetCode, HackerRank, CodeChef, W3Schools & GitHub Algorithmic Practice Overview"
+          subtitle="LeetCode, HackerRank, CodeChef & GitHub Algorithmic Practice Overview"
           breadcrumbs={[
             { label: "Student Portal", to: "/dashboard" },
             { label: "Coding Profiles" },
@@ -532,7 +501,7 @@ export function AchievementsCodingPage() {
       return (
         <AppShell
           title="Coding Profiles"
-          subtitle="LeetCode, HackerRank, CodeChef, W3Schools & GitHub Algorithmic Practice Overview"
+          subtitle="LeetCode, HackerRank, CodeChef & GitHub Algorithmic Practice Overview"
           breadcrumbs={[
             { label: "Student Portal", to: "/dashboard" },
             { label: "Coding Profiles" },
@@ -548,7 +517,6 @@ export function AchievementsCodingPage() {
     const liveLc = liveRecords.find((r) => r.platform === "LeetCode");
     const liveHr = liveRecords.find((r) => r.platform === "HackerRank");
     const liveCc = liveRecords.find((r) => r.platform === "CodeChef");
-    const liveW3 = liveRecords.find((r) => r.platform === "W3Schools");
     const liveGh = liveRecords.find((r) => r.platform === "GitHub");
     const liveAnyConnected = liveRecords.some((r) => Boolean(r.profileUrl));
 
@@ -708,7 +676,7 @@ export function AchievementsCodingPage() {
     return (
       <AppShell
         title="Coding Profiles"
-        subtitle="LeetCode, HackerRank, CodeChef, W3Schools & GitHub Algorithmic Practice Overview"
+        subtitle="LeetCode, HackerRank, CodeChef & GitHub Algorithmic Practice Overview"
         breadcrumbs={[
           { label: "Student Portal", to: "/dashboard" },
           { label: "Coding Profiles" },
@@ -722,9 +690,9 @@ export function AchievementsCodingPage() {
                 <span>Live Supabase Coding Snapshots · {studentRollNo}</span>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                Connect your public LeetCode, HackerRank, CodeChef, W3Schools (`w3profile.com`), and
-                GitHub profile URLs below. Refreshes sync via the server-side sync-coding-profiles
-                Edge Function; Coding Profiles remain independent and never auto-alter SGI scores.
+                Connect your public LeetCode, HackerRank, CodeChef, and GitHub profile URLs below.
+                Refreshes sync via the server-side sync-coding-profiles Edge Function; Coding
+                Profiles remain independent and never auto-alter SGI scores.
               </p>
             </div>
             <Button
@@ -752,7 +720,7 @@ export function AchievementsCodingPage() {
             </div>
           )}
 
-          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard
               label="LeetCode Solved"
               value={
@@ -841,45 +809,6 @@ export function AchievementsCodingPage() {
               badgeText={liveCc?.codechef?.stars ?? liveCc?.syncStatus ?? "Not Connected"}
               badgeTone={liveCc?.syncStatus === "Synced" ? "positive" : "neutral"}
               icon={Trophy}
-            />
-            <KpiCard
-              label="W3Schools Progress"
-              value={
-                !liveW3?.profileUrl
-                  ? "Not Connected"
-                  : liveW3.w3schools?.totalPoints !== null &&
-                      liveW3.w3schools?.totalPoints !== undefined
-                    ? `${liveW3.w3schools.totalPoints} XP`
-                    : liveW3.w3schools?.totalCourses !== null &&
-                        liveW3.w3schools?.totalCourses !== undefined
-                      ? `${liveW3.w3schools.totalCourses} Courses`
-                      : "Unavailable"
-              }
-              subtext={
-                liveW3?.profileUrl
-                  ? [
-                      ...(liveW3.w3schools?.totalCourses !== null &&
-                      liveW3.w3schools?.totalCourses !== undefined
-                        ? [`${liveW3.w3schools.totalCourses} courses`]
-                        : []),
-                      ...(liveW3.w3schools?.lessonsRead !== null &&
-                      liveW3.w3schools?.lessonsRead !== undefined
-                        ? [`${liveW3.w3schools.lessonsRead} lessons`]
-                        : []),
-                      ...(liveW3.w3schools?.totalCertificates !== null &&
-                      liveW3.w3schools?.totalCertificates !== undefined
-                        ? [`${liveW3.w3schools.totalCertificates} certs`]
-                        : []),
-                    ].join(" · ") || "Refresh snapshot or submit proof below"
-                  : "Connect W3Schools URL below"
-              }
-              badgeText={
-                liveW3?.w3schools?.stars !== null && liveW3?.w3schools?.stars !== undefined
-                  ? `${liveW3.w3schools.stars}★`
-                  : liveW3?.syncStatus ?? "Not Connected"
-              }
-              badgeTone={liveW3?.syncStatus === "Synced" ? "positive" : "neutral"}
-              icon={GraduationCap}
             />
             <KpiCard
               label="GitHub Repositories"
@@ -979,7 +908,6 @@ export function AchievementsCodingPage() {
                         <option value="HackerRank">HackerRank</option>
                         <option value="LeetCode">LeetCode</option>
                         <option value="CodeChef">CodeChef</option>
-                        <option value="W3Schools">W3Schools</option>
                         <option value="GitHub">GitHub</option>
                       </select>
                     </div>
@@ -1132,7 +1060,7 @@ export function AchievementsCodingPage() {
   return (
     <AppShell
       title="Coding Profiles"
-      subtitle="LeetCode, HackerRank, CodeChef, W3Schools & GitHub Algorithmic Practice Overview"
+      subtitle="LeetCode, HackerRank, CodeChef & GitHub Algorithmic Practice Overview"
       breadcrumbs={[
         { label: "Student Portal", to: "/dashboard" },
         { label: "Coding Profiles" },
@@ -1182,8 +1110,8 @@ export function AchievementsCodingPage() {
           </div>
         )}
 
-        {/* Five Reference Summary Cards */}
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+        {/* Four Reference Summary Cards */}
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <KpiCard
             label="LeetCode Solved"
             value={lcValue}
@@ -1217,18 +1145,6 @@ export function AchievementsCodingPage() {
             badgeText={ccRec.codechef?.stars ?? ccRec.syncStatus}
             badgeTone={ccRec.syncStatus === "Synced" ? "positive" : "neutral"}
             icon={Trophy}
-          />
-          <KpiCard
-            label="W3Schools Progress"
-            value={w3Value}
-            subtext={w3Subtext}
-            badgeText={
-              w3Rec.w3schools?.stars !== null && w3Rec.w3schools?.stars !== undefined
-                ? `${w3Rec.w3schools.stars}★`
-                : w3Rec.syncStatus
-            }
-            badgeTone={w3Rec.syncStatus === "Synced" ? "positive" : "neutral"}
-            icon={GraduationCap}
           />
           <KpiCard
             label="GitHub Repositories"
@@ -1348,7 +1264,6 @@ export function AchievementsCodingPage() {
                       <option value="HackerRank">HackerRank</option>
                       <option value="LeetCode">LeetCode</option>
                       <option value="CodeChef">CodeChef</option>
-                      <option value="W3Schools">W3Schools</option>
                       <option value="GitHub">GitHub</option>
                     </select>
                   </div>

@@ -211,7 +211,7 @@ export function StudentDashboardPage() {
       ? `${liveLcRec.leetcode.activeStreakDays}-Day Streak`
       : liveConnectedCount > 0
         ? `${liveConnectedCount} of ${totalCodingPlatforms} profiles connected`
-        : "Connect LeetCode, HackerRank, CodeChef, W3Schools & GitHub";
+        : "Connect LeetCode, HackerRank, CodeChef & GitHub";
   const liveCodingBadge = isLiveSupabase
     ? (liveExtras?.codingSyncedCount ?? 0) > 0
       ? "Synced"

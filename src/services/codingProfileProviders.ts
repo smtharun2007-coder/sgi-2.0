@@ -7,7 +7,6 @@ import type {
   GitHubRepoHighlight,
   HackerRankProfileSnapshot,
   LeetCodeProfileSnapshot,
-  W3SchoolsProfileSnapshot,
 } from "@/types/coding";
 
 export interface ProviderSyncResult {
@@ -18,7 +17,6 @@ export interface ProviderSyncResult {
   hackerrank?: HackerRankProfileSnapshot;
   github?: GitHubProfileSnapshot;
   codechef?: CodeChefProfileSnapshot;
-  w3schools?: W3SchoolsProfileSnapshot;
 }
 
 export interface CodingPlatformProviderRegistry {
@@ -26,7 +24,6 @@ export interface CodingPlatformProviderRegistry {
   fetchHackerRank: (username: string, profileUrl: string) => Promise<ProviderSyncResult>;
   fetchGitHub: (username: string, profileUrl: string) => Promise<ProviderSyncResult>;
   fetchCodeChef: (username: string, profileUrl: string) => Promise<ProviderSyncResult>;
-  fetchW3Schools: (username: string, profileUrl: string) => Promise<ProviderSyncResult>;
 }
 
 const REQUEST_TIMEOUT_MS = 8500;
@@ -282,11 +279,10 @@ interface EdgeSyncEnvelope {
   leetcode?: LeetCodeProfileSnapshot;
   hackerrank?: HackerRankProfileSnapshot;
   codechef?: CodeChefProfileSnapshot;
-  w3schools?: W3SchoolsProfileSnapshot;
 }
 
 function mapEdgeResponseToProviderResult(
-  platform: "LeetCode" | "HackerRank" | "CodeChef" | "W3Schools",
+  platform: "LeetCode" | "HackerRank" | "CodeChef",
   username: string,
   profileUrl: string,
   res: { ok: boolean; status: number; data: EdgeSyncEnvelope | null }
@@ -319,14 +315,6 @@ function mapEdgeResponseToProviderResult(
         error: payload.error,
       };
     }
-    if (platform === "W3Schools" && payload.w3schools) {
-      return {
-        platform: "W3Schools",
-        status: payload.status ?? "Synced",
-        w3schools: payload.w3schools,
-        error: payload.error,
-      };
-    }
     if (payload.status) {
       return {
         platform,
@@ -334,7 +322,6 @@ function mapEdgeResponseToProviderResult(
         leetcode: payload.leetcode,
         hackerrank: payload.hackerrank,
         codechef: payload.codechef,
-        w3schools: payload.w3schools,
         error: payload.error,
       };
     }
@@ -462,41 +449,6 @@ function mapEdgeResponseToProviderResult(
                 },
               }
             : {}),
-          ...(platform === "W3Schools" && snap
-            ? {
-                w3schools: {
-                  username: String(snap.username ?? matched.username ?? username),
-                  profileUrl: String(snap.profileUrl ?? matched.profile_url ?? profileUrl),
-                  displayName: typeof snap.displayName === "string" ? snap.displayName : null,
-                  stars: typeof snap.stars === "number" ? snap.stars : null,
-                  totalPoints: typeof snap.totalPoints === "number" ? snap.totalPoints : null,
-                  lessonsRead: typeof snap.lessonsRead === "number" ? snap.lessonsRead : null,
-                  exercisePoints: typeof snap.exercisePoints === "number" ? snap.exercisePoints : null,
-                  quizPoints: typeof snap.quizPoints === "number" ? snap.quizPoints : null,
-                  completedChallenges:
-                    typeof snap.completedChallenges === "number" ? snap.completedChallenges : null,
-                  totalCourses:
-                    typeof snap.totalCourses === "number"
-                      ? snap.totalCourses
-                      : Array.isArray(snap.courses)
-                        ? snap.courses.length
-                        : null,
-                  courses: Array.isArray(snap.courses)
-                    ? (snap.courses as W3SchoolsProfileSnapshot["courses"])
-                    : [],
-                  totalCertificates:
-                    typeof snap.totalCertificates === "number"
-                      ? snap.totalCertificates
-                      : Array.isArray(snap.certificates)
-                        ? snap.certificates.length
-                        : null,
-                  certificates: Array.isArray(snap.certificates)
-                    ? (snap.certificates as W3SchoolsProfileSnapshot["certificates"])
-                    : [],
-                  interests: Array.isArray(snap.interests) ? (snap.interests as string[]) : [],
-                },
-              }
-            : {}),
         };
       }
     }
@@ -509,7 +461,6 @@ function mapEdgeResponseToProviderResult(
       leetcode: payload.leetcode,
       hackerrank: payload.hackerrank,
       codechef: payload.codechef,
-      w3schools: payload.w3schools,
       error: payload.error,
     };
   }
@@ -720,161 +671,11 @@ export async function defaultFetchCodeChefProfile(
   };
 }
 
-export async function defaultFetchW3SchoolsProfile(
-  username: string,
-  profileUrl: string,
-  deps?: {
-    mode?: "manual" | "read";
-    getAuthHeaders?: () => Promise<Record<string, string> | null>;
-    edgeUrlOverride?: string | null;
-  }
-): Promise<ProviderSyncResult> {
-  const edgeUrl =
-    deps?.edgeUrlOverride !== undefined ? deps.edgeUrlOverride : getConfiguredEdgeSyncEndpoint();
-  if (edgeUrl) {
-    try {
-      const headers = await (deps?.getAuthHeaders?.() ?? resolveCodingEdgeAuthHeaders());
-      if (headers) {
-        const res = await fetchJsonWithTimeout<EdgeSyncEnvelope>(
-          buildCodingSyncEdgeUrl(edgeUrl, {
-            mode: deps?.mode ?? "manual",
-            platform: "W3Schools",
-            username,
-          }),
-          { method: "GET", headers }
-        );
-        const mapped = mapEdgeResponseToProviderResult("W3Schools", username, profileUrl, res);
-        if (mapped) return mapped;
-      }
-    } catch {
-      // Fallback transparently below
-    }
-  }
-
-  try {
-    const res = await fetchJsonWithTimeout<Record<string, unknown>>(
-      `https://pathfinder-api.kai.w3spaces.com/public-profile-api/${encodeURIComponent(username)}`,
-      { headers: { Accept: "application/json" } }
-    );
-    if (res.status === 404) {
-      return {
-        platform: "W3Schools",
-        status: "Data Unavailable",
-        error: `W3Schools public profile "${username}" not found. Enable Public Profile on w3profile.com or submit Mentor verification proof below.`,
-      };
-    }
-    if (res.status === 429) {
-      return {
-        platform: "W3Schools",
-        status: "Sync Failed",
-        error: "W3Schools public profile API rate limit reached.",
-      };
-    }
-    if (res.ok && res.data && typeof res.data === "object") {
-      const data = res.data;
-      const act = (data.activity && typeof data.activity === "object" ? data.activity : {}) as Record<string, unknown>;
-      const toNumOrNull = (v: unknown) =>
-        v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v))
-          ? Math.round(Number(v))
-          : null;
-      const courses = (Array.isArray(data.skills) ? data.skills : [])
-        .filter((s): s is Record<string, unknown> => Boolean(s) && typeof s === "object")
-        .map((s) => ({
-          id: String(s.id ?? s.name ?? "").trim(),
-          name: String(s.name ?? s.id ?? "").trim(),
-          activities: Math.max(0, Number(s.activities ?? 0) || 0),
-        }))
-        .filter((c) => c.name.length > 0)
-        .sort((a, b) => b.activities - a.activities || a.name.localeCompare(b.name));
-      const certificates = (Array.isArray(data.certifications) ? data.certifications : [])
-        .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === "object")
-        .map((c) => ({
-          ...(typeof c.id === "string" && c.id.trim() ? { id: c.id.trim() } : {}),
-          title: String(c.title ?? c.name ?? "").trim(),
-          ...(typeof c.dateCompleted === "string" && c.dateCompleted.trim()
-            ? { dateCompleted: c.dateCompleted.trim() }
-            : {}),
-          ...(typeof c.verifyUrl === "string" && /^https?:\/\//i.test(c.verifyUrl.trim())
-            ? { verifyUrl: c.verifyUrl.trim() }
-            : {}),
-        }))
-        .filter((c) => c.title.length > 0);
-      const interests = (Array.isArray(data.interests) ? data.interests : [])
-        .map((it) =>
-          typeof it === "string"
-            ? it.trim()
-            : it && typeof it === "object" && "tagName" in it
-              ? String((it as { tagName?: unknown }).tagName ?? "").trim()
-              : ""
-        )
-        .filter(Boolean);
-      const personal = (data.personal && typeof data.personal === "object" ? data.personal : {}) as Record<string, unknown>;
-      const displayName =
-        [
-          typeof personal.firstName === "string" ? personal.firstName.trim() : "",
-          typeof personal.lastName === "string" ? personal.lastName.trim() : "",
-        ]
-          .filter(Boolean)
-          .join(" ") ||
-        (typeof data.nickname === "string" && data.nickname.trim() ? data.nickname.trim() : null);
-
-      return {
-        platform: "W3Schools",
-        status: "Synced",
-        w3schools: {
-          username,
-          profileUrl,
-          displayName,
-          stars: toNumOrNull(act.stars),
-          totalPoints: toNumOrNull(act.totalPoints ?? data.xp),
-          lessonsRead: toNumOrNull(act.lessonsRead),
-          exercisePoints: toNumOrNull(act.exercisePoints),
-          quizPoints: toNumOrNull(act.quizPoints),
-          completedChallenges: toNumOrNull(act.completedChallenges),
-          totalCourses: courses.length,
-          courses,
-          totalCertificates: certificates.length,
-          certificates,
-          interests,
-        },
-      };
-    }
-  } catch {
-    // Fallback below
-  }
-
-  return {
-    platform: "W3Schools",
-    status: "Data Unavailable",
-    error:
-      "W3Schools public profile statistics could not be retrieved directly. Queue server-side Edge Function sync or submit Mentor-verified evidence below.",
-    w3schools: {
-      username,
-      profileUrl,
-      displayName: null,
-      stars: null,
-      totalPoints: null,
-      lessonsRead: null,
-      exercisePoints: null,
-      quizPoints: null,
-      completedChallenges: null,
-      totalCourses: null,
-      courses: [],
-      totalCertificates: null,
-      certificates: [],
-      interests: [],
-      availabilityNote:
-        "Ensure Public Profile is published on w3profile.com or submit course/certificate proof below.",
-    },
-  };
-}
-
 let activeRegistry: CodingPlatformProviderRegistry = {
   fetchLeetCode: defaultFetchLeetCodeProfile,
   fetchHackerRank: defaultFetchHackerRankProfile,
   fetchGitHub: defaultFetchGitHubProfile,
   fetchCodeChef: defaultFetchCodeChefProfile,
-  fetchW3Schools: defaultFetchW3SchoolsProfile,
 };
 
 export function getCodingPlatformProviders(): CodingPlatformProviderRegistry {
@@ -896,7 +697,6 @@ export function resetCodingPlatformProviders(): void {
     fetchHackerRank: defaultFetchHackerRankProfile,
     fetchGitHub: defaultFetchGitHubProfile,
     fetchCodeChef: defaultFetchCodeChefProfile,
-    fetchW3Schools: defaultFetchW3SchoolsProfile,
   };
 }
 
@@ -913,9 +713,6 @@ export async function fetchPlatformPublicSnapshot(
   }
   if (platform === "CodeChef") {
     return activeRegistry.fetchCodeChef(username, profileUrl);
-  }
-  if (platform === "W3Schools") {
-    return activeRegistry.fetchW3Schools(username, profileUrl);
   }
   return activeRegistry.fetchGitHub(username, profileUrl);
 }

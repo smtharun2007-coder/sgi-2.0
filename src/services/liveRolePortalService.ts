@@ -1286,14 +1286,6 @@ export async function fetchLiveRoleCodingBundle(session: MockUserSession): Promi
           snap.totalCertificates !== undefined)
           ? (snap as any)
           : null,
-      w3schools:
-        platform === "W3Schools" &&
-        (snap.totalPoints !== undefined ||
-          snap.totalCourses !== undefined ||
-          snap.totalCertificates !== undefined ||
-          snap.stars !== undefined)
-          ? (snap as any)
-          : null,
     };
   });
 

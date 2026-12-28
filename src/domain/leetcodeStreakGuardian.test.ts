@@ -866,7 +866,6 @@ describe("LeetCode Streak Guardian — Daily Activity Detection, Scheduling, Sec
         hackerrank: null,
         github: null,
         codechef: null,
-        w3schools: null,
       },
       timezone: "Asia/Kolkata",
       nowMs: Date.parse("2026-12-17T02:30:00.000Z"),

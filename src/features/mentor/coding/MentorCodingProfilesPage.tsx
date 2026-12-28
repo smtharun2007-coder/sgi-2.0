@@ -306,7 +306,7 @@ export function MentorCodingProfilesPage() {
         <div className="space-y-6">
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Assigned Students" value={`${liveStudents.length}`} subtext="Live cohort roster" icon={Users} />
-            <KpiCard label="Connected Profiles" value={`${liveProfiles.length}`} subtext="LeetCode, HackerRank, CodeChef, W3Schools & GitHub" icon={Code2} />
+            <KpiCard label="Connected Profiles" value={`${liveProfiles.length}`} subtext="LeetCode, HackerRank, CodeChef & GitHub" icon={Code2} />
             <KpiCard label="Manual Claims" value={`${liveClaims.length}`} subtext={`${pendingClaims.length} pending review`} icon={Award} />
             <KpiCard label="Pending Queue" value={`${pendingClaims.length}`} subtext="Student verification proofs" icon={ShieldCheck} />
           </section>
@@ -425,7 +425,7 @@ export function MentorCodingProfilesPage() {
                   {liveProfiles.filter((p) => p.studentRollNo === activeLiveStudent.rollNo).length === 0 ? (
                     <EmptyState
                       title="No coding profiles linked yet"
-                      description="This student has not linked LeetCode, HackerRank, CodeChef, W3Schools, or GitHub profiles yet."
+                      description="This student has not linked LeetCode, HackerRank, CodeChef, or GitHub profiles yet."
                     />
                   ) : (
                     liveProfiles
@@ -633,7 +633,7 @@ export function MentorCodingProfilesPage() {
           <KpiCard
             label="Connected Profiles"
             value={`${connectedPlatformAccounts}`}
-            subtext="Across LeetCode, HackerRank, CodeChef, W3Schools, GitHub"
+            subtext="Across LeetCode, HackerRank, CodeChef, GitHub"
             badgeText="Read-Only Mentor View"
             badgeTone="positive"
             icon={Code2}
@@ -704,7 +704,6 @@ export function MentorCodingProfilesPage() {
                         <TableHead>LeetCode</TableHead>
                         <TableHead>HackerRank</TableHead>
                         <TableHead>CodeChef</TableHead>
-                        <TableHead>W3Schools</TableHead>
                         <TableHead>GitHub</TableHead>
                         <TableHead>Last Sync</TableHead>
                         <TableHead className="text-right">Action</TableHead>
@@ -716,14 +715,12 @@ export function MentorCodingProfilesPage() {
                         const lc = recs.find((r) => r.platform === "LeetCode")!;
                         const hr = recs.find((r) => r.platform === "HackerRank")!;
                         const cc = recs.find((r) => r.platform === "CodeChef")!;
-                        const w3 = recs.find((r) => r.platform === "W3Schools")!;
                         const gh = recs.find((r) => r.platform === "GitHub")!;
                         const latestSync =
                           [
                             lc.lastSuccessfulSyncAt,
                             hr.lastSuccessfulSyncAt,
                             cc.lastSuccessfulSyncAt,
-                            w3.lastSuccessfulSyncAt,
                             gh.lastSuccessfulSyncAt,
                           ]
                             .filter(Boolean)
@@ -775,17 +772,6 @@ export function MentorCodingProfilesPage() {
                                     <div className="font-mono text-[11px]">
                                       {cc.codechef.currentRating}
                                       {cc.codechef.stars ? ` (${cc.codechef.stars})` : ""}
-                                    </div>
-                                  )}
-                              </div>
-                            </TableCell>
-                            <TableCell className="text-xs">
-                              <div className="space-y-1">
-                                <SyncStatusBadge status={w3.syncStatus} />
-                                {w3.w3schools?.totalCourses !== null &&
-                                  w3.w3schools?.totalCourses !== undefined && (
-                                    <div className="font-mono text-[11px]">
-                                      {w3.w3schools.totalCourses} courses
                                     </div>
                                   )}
                               </div>

@@ -6,7 +6,6 @@ import {
   Clock,
   Code2,
   FolderGit2,
-  GraduationCap,
   RefreshCw,
   Trophy,
   Users,
@@ -183,7 +182,6 @@ export function AdminCodingProfilesPage() {
     let lcConnected = 0;
     let hrConnected = 0;
     let ccConnected = 0;
-    let w3Connected = 0;
     let ghConnected = 0;
     let noneConnectedStudents = 0;
     let syncedCount = 0;
@@ -199,7 +197,6 @@ export function AdminCodingProfilesPage() {
           if (r.platform === "LeetCode") lcConnected += 1;
           if (r.platform === "HackerRank") hrConnected += 1;
           if (r.platform === "CodeChef") ccConnected += 1;
-          if (r.platform === "W3Schools") w3Connected += 1;
           if (r.platform === "GitHub") ghConnected += 1;
         }
         if (r.syncStatus === "Synced") syncedCount += 1;
@@ -212,7 +209,6 @@ export function AdminCodingProfilesPage() {
       lcConnected,
       hrConnected,
       ccConnected,
-      w3Connected,
       ghConnected,
       noneConnectedStudents,
       syncedCount,
@@ -331,7 +327,7 @@ export function AdminCodingProfilesPage() {
         <div className="space-y-6">
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Registered Students" value={`${liveStudents.length}`} subtext="Active profiles" icon={Users} />
-            <KpiCard label="Connected Profiles" value={`${liveProfiles.length}`} subtext="LeetCode / HackerRank / CodeChef / W3Schools / GitHub" icon={Code2} />
+            <KpiCard label="Connected Profiles" value={`${liveProfiles.length}`} subtext="LeetCode / HackerRank / CodeChef / GitHub" icon={Code2} />
             <KpiCard label="Synced Snapshots" value={`${syncedCount}`} subtext={`${failedCount} failed`} icon={Activity} />
             <KpiCard label="Manual Claims" value={`${liveClaims.length}`} subtext={`${liveClaims.filter((c) => c.status === "Student Submitted").length} pending`} icon={Award} />
           </section>
@@ -554,14 +550,6 @@ export function AdminCodingProfilesPage() {
             icon={Trophy}
           />
           <KpiCard
-            label="W3Schools Connected"
-            value={`${metrics.w3Connected}`}
-            subtext={`of ${directory.length} students`}
-            badgeText={`${Math.round((metrics.w3Connected / Math.max(directory.length, 1)) * 100)}%`}
-            badgeTone="neutral"
-            icon={GraduationCap}
-          />
-          <KpiCard
             label="GitHub Connected"
             value={`${metrics.ghConnected}`}
             subtext={`of ${directory.length} students`}
@@ -717,7 +705,6 @@ export function AdminCodingProfilesPage() {
                   <option value="LeetCode">LeetCode</option>
                   <option value="HackerRank">HackerRank</option>
                   <option value="CodeChef">CodeChef</option>
-                  <option value="W3Schools">W3Schools</option>
                   <option value="GitHub">GitHub</option>
                 </select>
               </div>
@@ -764,7 +751,6 @@ export function AdminCodingProfilesPage() {
                     <TableHead>LeetCode</TableHead>
                     <TableHead>HackerRank</TableHead>
                     <TableHead>CodeChef</TableHead>
-                    <TableHead>W3Schools</TableHead>
                     <TableHead>GitHub</TableHead>
                     <TableHead>Last Sync</TableHead>
                     <TableHead className="text-right">Details</TableHead>
@@ -776,14 +762,12 @@ export function AdminCodingProfilesPage() {
                     const lc = recs.find((r) => r.platform === "LeetCode")!;
                     const hr = recs.find((r) => r.platform === "HackerRank")!;
                     const cc = recs.find((r) => r.platform === "CodeChef")!;
-                    const w3 = recs.find((r) => r.platform === "W3Schools")!;
                     const gh = recs.find((r) => r.platform === "GitHub")!;
                     const latest =
                       [
                         lc.lastSuccessfulSyncAt,
                         hr.lastSuccessfulSyncAt,
                         cc.lastSuccessfulSyncAt,
-                        w3.lastSuccessfulSyncAt,
                         gh.lastSuccessfulSyncAt,
                       ]
                         .filter(Boolean)
@@ -808,9 +792,6 @@ export function AdminCodingProfilesPage() {
                         </TableCell>
                         <TableCell>
                           <SyncStatusBadge status={cc.syncStatus} />
-                        </TableCell>
-                        <TableCell>
-                          <SyncStatusBadge status={w3.syncStatus} />
                         </TableCell>
                         <TableCell>
                           <SyncStatusBadge status={gh.syncStatus} />

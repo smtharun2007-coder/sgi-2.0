@@ -8,7 +8,6 @@ export const CODING_PLATFORMS: CodingPlatform[] = [
   "LeetCode",
   "HackerRank",
   "CodeChef",
-  "W3Schools",
   "GitHub",
 ];
 
@@ -71,22 +70,6 @@ const GITHUB_RESERVED_SEGMENTS = new Set([
 const LEETCODE_USERNAME_RE = /^[A-Za-z0-9_-]{2,40}$/;
 const HACKERRANK_USERNAME_RE = /^[A-Za-z0-9_.-]{2,40}$/;
 const CODECHEF_USERNAME_RE = /^[A-Za-z0-9_.-]{2,40}$/;
-const W3SCHOOLS_RESERVED_SEGMENTS = new Set([
-  "na",
-  "n/a",
-  "null",
-  "undefined",
-  "none",
-  "static",
-  "images",
-  "login",
-  "signup",
-  "api",
-  "terms",
-  "privacy",
-  "about",
-]);
-const W3SCHOOLS_USERNAME_RE = /^[A-Za-z0-9_.-]{2,64}$/;
 const GITHUB_USERNAME_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/;
 
 /**
@@ -206,44 +189,6 @@ export function validateAndParseCodingProfileUrl(
       platform: "CodeChef",
       username,
       canonicalUrl: `https://www.codechef.com/users/${username}`,
-    };
-  }
-
-  if (expectedPlatform === "W3Schools") {
-    let username = "";
-    if (host === "w3profile.com") {
-      if (segments.length !== 1) {
-        throw new Error(
-          "Use a valid W3Schools public profile URL such as https://www.w3profile.com/your_username."
-        );
-      }
-      username = segments[0];
-    } else if (host === "w3schools.com" || host === "profile.w3schools.com") {
-      if (segments.length === 2 && segments[0].toLowerCase() === "profile") {
-        username = segments[1];
-      } else {
-        throw new Error(
-          "Use your W3Schools public profile URL such as https://www.w3profile.com/your_username."
-        );
-      }
-    } else {
-      throw new Error(
-        "W3Schools profile URL must belong to w3profile.com or w3schools.com/profile/."
-      );
-    }
-
-    if (
-      username.includes("..") ||
-      W3SCHOOLS_RESERVED_SEGMENTS.has(username.toLowerCase()) ||
-      !W3SCHOOLS_USERNAME_RE.test(username)
-    ) {
-      throw new Error("Malformed or unsupported W3Schools username in profile URL.");
-    }
-
-    return {
-      platform: "W3Schools",
-      username,
-      canonicalUrl: `https://www.w3profile.com/${username}`,
     };
   }
 

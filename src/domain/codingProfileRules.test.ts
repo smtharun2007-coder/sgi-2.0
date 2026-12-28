@@ -50,20 +50,6 @@ describe("codingProfileRules URL validation & schedule", () => {
       username: "aarav.cc_01",
       canonicalUrl: "https://www.codechef.com/users/aarav.cc_01",
     });
-    expect(
-      validateAndParseCodingProfileUrl("https://www.w3profile.com/aarav-w3", "W3Schools")
-    ).toEqual({
-      platform: "W3Schools",
-      username: "aarav-w3",
-      canonicalUrl: "https://www.w3profile.com/aarav-w3",
-    });
-    expect(
-      validateAndParseCodingProfileUrl("https://www.w3schools.com/profile/aarav-w3", "W3Schools")
-    ).toEqual({
-      platform: "W3Schools",
-      username: "aarav-w3",
-      canonicalUrl: "https://www.w3profile.com/aarav-w3",
-    });
   });
 
   it("rejects unrelated domains, non-HTTPS, repo URLs, reserved paths, and credential params", () => {
@@ -85,9 +71,6 @@ describe("codingProfileRules URL validation & schedule", () => {
     expect(() =>
       validateAndParseCodingProfileUrl("https://www.codechef.com/users/..bad", "CodeChef")
     ).toThrow(/CodeChef username/i);
-    expect(() =>
-      validateAndParseCodingProfileUrl("https://www.w3schools.com/html/default.asp", "W3Schools")
-    ).toThrow(/W3Schools public profile URL/i);
     expect(() =>
       validateAndParseCodingProfileUrl("https://github.com/aarav-cse/sgi-app", "GitHub")
     ).toThrow(/repository URL/i);
@@ -453,52 +436,5 @@ describe("codingProfileStore connection, sync, cooldown & verification workflows
     });
     expect(failedRefresh.syncStatus).toBe("Sync Failed");
     expect(failedRefresh.codechef?.currentRating).toBe(1842);
-  });
-
-  it("connects and syncs W3Schools public profile with all course details & certificates", async () => {
-    setCodingPlatformProviders({
-      fetchW3Schools: async (username, profileUrl) => ({
-        platform: "W3Schools",
-        status: "Synced",
-        w3schools: {
-          username,
-          profileUrl,
-          displayName: "Tharun S M",
-          stars: 14,
-          totalPoints: 2450,
-          lessonsRead: 88,
-          exercisePoints: 900,
-          quizPoints: 620,
-          completedChallenges: 18,
-          totalCourses: 3,
-          courses: [
-            { id: "html", name: "HTML", activities: 48 },
-            { id: "css", name: "CSS", activities: 32 },
-            { id: "sql", name: "SQL", activities: 24 },
-          ],
-          totalCertificates: 1,
-          certificates: [
-            {
-              id: "W3C-101",
-              title: "Certified HTML Developer",
-              dateCompleted: "2026-11-20",
-              verifyUrl: "https://verify.w3schools.com/101",
-            },
-          ],
-          interests: ["Web Development", "SQL"],
-        },
-      }),
-    });
-
-    const connected = await connectCodingProfile({
-      studentRollNo: "25CSR326",
-      platform: "W3Schools",
-      rawUrl: "https://w3profile.com/tharun_w3",
-    });
-    expect(connected.syncStatus).toBe("Synced");
-    expect(connected.profileUrl).toBe("https://www.w3profile.com/tharun_w3");
-    expect(connected.w3schools?.totalCourses).toBe(3);
-    expect(connected.w3schools?.courses.map((c) => c.name)).toEqual(["HTML", "CSS", "SQL"]);
-    expect(connected.w3schools?.certificates[0]?.title).toBe("Certified HTML Developer");
   });
 });
