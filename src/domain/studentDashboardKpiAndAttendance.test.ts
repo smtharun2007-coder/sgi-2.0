@@ -611,6 +611,18 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(reportsPageSrc).toContain("Verified by Mentor");
     expect(reportsPageSrc).toContain("formatDateTime12h(verifiedAtRaw, verifiedAtRaw)");
     expect(reportsPageSrc).toContain("Pending Mentor Verification");
+
+    // Ensure every React hook in ReportsPage executes unconditionally before early loading/error returns
+    const beforeLoadingReturn = reportsPageSrc.split("if (loading)")[0] ?? "";
+    const afterLoadingReturn = reportsPageSrc.split("if (loading)")[1] ?? "";
+    expect(beforeLoadingReturn).toContain("downloadedAtLabel = React.useMemo");
+    expect(afterLoadingReturn).not.toMatch(/\bReact\.use(State|Effect|Memo|Callback|Ref)\b/);
+
+    const workflowServiceSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/services/semesterWorkflowService.ts"),
+      "utf8"
+    );
+    expect(workflowServiceSrc).toContain("latestWfCaMax");
   });
 
   it("excludes 0-credit internal subjects consistently in live CAT summary and rounds 25CSR336 Sem 3 percentages to 2 decimals", () => {

@@ -2918,7 +2918,11 @@ export function SemesterDetailPage() {
                     </TableHeader>
                     <TableBody>
                       {subjectsState.map((sub) => {
-                        const entry = caInputs[sub.id] ?? { scored: "", max: "100", grade: "" };
+                        const entry = caInputs[sub.id] ?? {
+                          scored: "",
+                          max: String(liveBundle?.rule.caMax ?? 100),
+                          grade: "",
+                        };
                         const scoredNum = Number.parseFloat(entry.scored);
                         const maxNum = Number.parseFloat(entry.max);
                         const hasOutOfBoundsScored =
@@ -2969,7 +2973,7 @@ export function SemesterDetailPage() {
                             <TableCell>
                               <Input
                                 type="number"
-                                step="1"
+                                step="any"
                                 min={1}
                                 aria-label={`CA Max for ${sub.code}`}
                                 disabled={!workflow.canSubmitFinalCa}

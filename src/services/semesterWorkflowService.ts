@@ -932,7 +932,7 @@ export function createSemesterWorkflowEngine(initial: {
 
     submitFinalCaAndGrades(params: {
       actorId: string;
-      entries: Array<{ subjectRecordId: string; finalCaMarks: number; grade: string }>;
+      entries: Array<{ subjectRecordId: string; finalCaMarks: number; finalCaMaxMarks?: number; grade: string }>;
       remarks?: string;
     }) {
       requireStudentActor(params.actorId);
@@ -962,8 +962,15 @@ export function createSemesterWorkflowEngine(initial: {
       for (const entry of params.entries) {
         const subj = activeSubjects.find((s) => s.id === entry.subjectRecordId);
         if (!subj) throw new Error("Unknown active subject in Final CA submission.");
-        if (!Number.isFinite(entry.finalCaMarks) || entry.finalCaMarks < 0 || entry.finalCaMarks > wf.rule.caMax) {
-          throw new Error(`Final CA marks must be between 0 and ${wf.rule.caMax}.`);
+        const entryMax =
+          entry.finalCaMaxMarks !== undefined && Number.isFinite(entry.finalCaMaxMarks)
+            ? entry.finalCaMaxMarks
+            : wf.rule.caMax;
+        if (!Number.isFinite(entryMax) || entryMax <= 0 || entryMax > 500) {
+          throw new Error(`Final CA max marks (${entryMax}) must be between 1 and 500.`);
+        }
+        if (!Number.isFinite(entry.finalCaMarks) || entry.finalCaMarks < 0 || entry.finalCaMarks > entryMax) {
+          throw new Error(`Final CA marks must be between 0 and ${entryMax}.`);
         }
         const normalizedGrade = entry.grade.trim().toUpperCase();
         if (!allowedGrades.has(normalizedGrade)) {
@@ -3214,7 +3221,7 @@ export const supabaseSemesterWorkflowApi = {
     const [wfRes, acadRes, reqRes] = await Promise.all([
       client
         .from("student_semester_workflows")
-        .select("id, semester_no, academic_year_label, workflow_status, cat1_max_marks, cat2_max_marks, cat3_max_marks, updated_at")
+        .select("id, semester_no, academic_year_label, workflow_status, cat1_max_marks, cat2_max_marks, cat3_max_marks, ca_max_marks, updated_at")
         .eq("student_id", studentId)
         .order("semester_no", { ascending: false }),
       client
@@ -3446,6 +3453,7 @@ export const supabaseSemesterWorkflowApi = {
           "code, full_name, is_internal, credits, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, final_ca_max_marks"
         )
         .eq("workflow_id", latestWf.id)
+        .neq("credit_status", "REMOVED")
         .order("code", { ascending: true });
       if (subjErr) throw new Error(subjErr.message);
 
@@ -3473,11 +3481,15 @@ export const supabaseSemesterWorkflowApi = {
         return null;
       };
 
+      const latestWfCaMax = toFiniteNullable(latestWf.ca_max_marks);
+      const fallbackCaMax =
+        latestWfCaMax !== null && latestWfCaMax > 0 ? latestWfCaMax : 100;
+
       subjects = sortSubjectsDefaultOrder(
         ((subjRows ?? []) as Array<Record<string, any>>).map((s) => {
           const caScored = toFiniteNullable(s.final_ca_marks);
           const caMaxRaw = toFiniteNullable(s.final_ca_max_marks);
-          const caMaxVal = caMaxRaw !== null && caMaxRaw > 0 ? caMaxRaw : 100;
+          const caMaxVal = caMaxRaw !== null && caMaxRaw > 0 ? caMaxRaw : fallbackCaMax;
           const finalCaPercent =
             caScored !== null && caScored >= 0 && caScored <= caMaxVal
               ? Math.round((caScored / caMaxVal) * 10000) / 100

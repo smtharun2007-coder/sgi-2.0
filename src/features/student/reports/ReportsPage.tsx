@@ -262,6 +262,11 @@ export function ReportsPage() {
     }
   }, [liveReportData, semesterFilter]);
 
+  const downloadedAtLabel = React.useMemo(
+    () => formatDateTime12h(new Date()),
+    [reportType, semesterFilter]
+  );
+
   if (loading) {
     return (
       <AppShell title="Reports & Print">
@@ -540,10 +545,6 @@ export function ReportsPage() {
     (verificationTargetSem
       ? `SGI-SEM${verificationTargetSem.semesterNumber}-VERIFIED`
       : null);
-  const downloadedAtLabel = React.useMemo(
-    () => formatDateTime12h(new Date()),
-    [reportType, semesterFilter]
-  );
 
   return (
     <AppShell
