@@ -1,5 +1,5 @@
 import * as React from "react";
-import { CheckCircle2, Download, Info, Lock, Printer, RefreshCw } from "lucide-react";
+import { CheckCircle2, Info, Lock, Printer } from "lucide-react";
 import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import {
   CartesianGrid,
@@ -49,9 +49,7 @@ import {
   type IssuedReportRecord,
 } from "@/services/reportVerificationService";
 import {
-  buildUniversalSgiPdfBytes,
   issueAndBuildOfficialSgiPdf,
-  triggerPdfBlobDownload,
   type PdfSection,
   type UniversalReportPdfPayload,
 } from "@/services/universalPdfGenerator";
@@ -299,8 +297,7 @@ export function ReportsPage() {
 
   const [issuedByScope, setIssuedByScope] = React.useState<Record<string, IssuedReportRecord>>({});
   const [qrByScope, setQrByScope] = React.useState<Record<string, string>>({});
-  const [pdfBusy, setPdfBusy] = React.useState(false);
-  const [pdfError, setPdfError] = React.useState("");
+  const sheetRef = React.useRef<HTMLDivElement | null>(null);
   const issuedAttemptRef = React.useRef<Set<string>>(new Set());
   const latestPdfIssuerRef = React.useRef<{
     scopeKey: string;
@@ -343,6 +340,16 @@ export function ReportsPage() {
             reportType,
             semesterNo: snap.semesterNo,
             academicYear: snap.academicYear,
+            onReserved: async (reserved) => {
+              const qr = await generateQrDataUrl(reserved.verification_url);
+              if (cancelled) return;
+              setIssuedByScope((prev) => ({ ...prev, [scopeKey]: reserved }));
+              setQrByScope((prev) => ({ ...prev, [scopeKey]: qr }));
+              await new Promise<void>((resolve) => {
+                requestAnimationFrame(() => setTimeout(resolve, 140));
+              });
+            },
+            getSheetElement: () => sheetRef.current,
             buildPayload: snap.buildPayload,
           });
           if (cancelled) return;
@@ -352,7 +359,7 @@ export function ReportsPage() {
           setQrByScope((prev) => ({ ...prev, [scopeKey]: qr }));
         }
       } catch {
-        // Non-fatal on auto-issue; user can still click Download Official PDF explicitly
+        // Non-fatal on background sealing; print sheet still displays cleanly
       }
     })();
     return () => {
@@ -1208,66 +1215,6 @@ export function ReportsPage() {
     buildPayload: buildPdfPayload,
   };
 
-  const handleDownloadOfficialPdf = async (forceNewVersion = false) => {
-    if (pdfBusy) return;
-    setPdfError("");
-    setPdfBusy(true);
-    try {
-      if (isLiveSupabase) {
-        const res = await issueAndBuildOfficialSgiPdf({
-          reportType,
-          semesterNo: selectedSemNo,
-          academicYear: selectedAy,
-          forceNewVersion,
-          buildPayload: buildPdfPayload,
-        });
-        const qr = await generateQrDataUrl(res.issued.verification_url);
-        setIssuedByScope((prev) => ({ ...prev, [currentScopeKey]: res.issued }));
-        setQrByScope((prev) => ({ ...prev, [currentScopeKey]: qr }));
-        const safeNo = res.issued.report_number.replace(/[^A-Za-z0-9_-]+/g, "_");
-        triggerPdfBlobDownload(res.pdfBytes, `${resolvedProfile.rollNo}_${safeNo}.pdf`);
-      } else {
-        const previewReport: IssuedReportRecord = {
-          id: "preview-report",
-          verification_id: "0123456789abcdef0123456789abcdef",
-          report_number: `SGI/2026-27/S${String(selectedSemNo).padStart(2, "0")}/00001`,
-          report_type: reportType,
-          report_type_code: `S${String(selectedSemNo).padStart(2, "0")}`,
-          student_id: null,
-          workflow_id: null,
-          semester_no: selectedSemNo,
-          academic_year_label: selectedAy,
-          academic_year_code: "2026-27",
-          report_version: 1,
-          previous_report_id: null,
-          is_latest: true,
-          verification_url: `${window.location.origin}/verify/0123456789abcdef0123456789abcdef`,
-          pdf_storage_path: null,
-          pdf_sha256: null,
-          pdf_size_bytes: null,
-          approval_status: isDigitallyVerified ? "APPROVED" : "PENDING",
-          mentor_id: verifiedMentorId,
-          approved_at: verifiedAtRaw ?? null,
-          seal_id: verificationSealCode,
-          cao_status: "Not Required",
-          cao_approved_at: null,
-          source_fingerprint: null,
-          issued_at: new Date().toISOString(),
-          sealed_at: null,
-          revoked_at: null,
-          revocation_reason: null,
-          metadata_snapshot: {},
-        };
-        const bytes = await buildUniversalSgiPdfBytes(buildPdfPayload(previewReport));
-        triggerPdfBlobDownload(bytes, `${resolvedProfile.rollNo}_Preview_Sem${selectedSemNo}.pdf`);
-      }
-    } catch (err) {
-      setPdfError(err instanceof Error ? err.message : "Failed to generate official PDF.");
-    } finally {
-      setPdfBusy(false);
-    }
-  };
-
   return (
     <AppShell
       title="Reports & Print"
@@ -1432,44 +1379,14 @@ export function ReportsPage() {
                   <Button
                     type="button"
                     size="sm"
-                    disabled={pdfBusy}
-                    onClick={() => void handleDownloadOfficialPdf(false)}
-                    className="h-9 gap-1.5 bg-[#e94560] px-3.5 text-xs text-white hover:bg-[#d63651]"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    {pdfBusy ? "Generating PDF..." : "Download Official PDF"}
-                  </Button>
-                  {isLiveSupabase && activeIssuedReport && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={pdfBusy}
-                      onClick={() => void handleDownloadOfficialPdf(true)}
-                      title="Issue a new version with a new permanent Report Number"
-                      className="h-9 gap-1 text-xs"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      Re-issue
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
                     onClick={() => window.print()}
-                    className="h-9 gap-1.5 text-xs"
+                    className="h-9 gap-1.5 px-4 text-xs"
                   >
                     <Printer className="h-3.5 w-3.5" />
                     Print
                   </Button>
                 </div>
               </div>
-              {pdfError && (
-                <div className="col-span-full rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                  {pdfError}
-                </div>
-              )}
             </div>
           </CardContent>
         </Card>
@@ -1477,7 +1394,10 @@ export function ReportsPage() {
         {/* ====================================================================
             EXACT LEGACY PRINT VERSION SHEET (white A4 canvas, #1a1a2e + #e94560)
             ==================================================================== */}
-        <div className="sgi-print-sheet mx-auto max-w-[900px] border border-[#ddd] bg-white p-4 text-[13px] text-[#333] shadow-sm sm:p-[30px] print:border-0 print:p-0 print:shadow-none">
+        <div
+          ref={sheetRef}
+          className="sgi-print-sheet mx-auto max-w-[900px] border border-[#ddd] bg-white p-4 text-[13px] text-[#333] shadow-sm sm:p-[30px] print:border-0 print:p-0 print:shadow-none"
+        >
           {/* REPORT HEADER (matches print_report / print_dashboard / print_subjects) */}
           <div className="sgi-print-avoid-break mb-5 flex flex-wrap items-start justify-between gap-4 border-b-[3px] border-[#1a1a2e] pb-4 sm:flex-nowrap print:flex-nowrap">
             <div className="flex min-w-0 items-start gap-4 sm:gap-5">
@@ -1727,6 +1647,7 @@ export function ReportsPage() {
                           stroke="#e94560"
                           strokeWidth={2}
                           dot={{ r: 4 }}
+                          isAnimationActive={false}
                         />
                         <Line
                           type="monotone"
@@ -1735,6 +1656,7 @@ export function ReportsPage() {
                           stroke="#1a1a2e"
                           strokeWidth={2}
                           dot={{ r: 4 }}
+                          isAnimationActive={false}
                         />
                         <Line
                           type="monotone"
@@ -1743,6 +1665,7 @@ export function ReportsPage() {
                           stroke="#f5a623"
                           strokeWidth={2}
                           dot={{ r: 4 }}
+                          isAnimationActive={false}
                         />
                       </LineChart>
                     </ResponsiveContainer>
@@ -1936,9 +1859,9 @@ export function ReportsPage() {
                       <YAxis domain={[0, 10]} tick={{ fontSize: 10, fill: "#333" }} />
                       <Tooltip />
                       <Legend />
-                      <Line type="monotone" dataKey="gpa" name="GPA" stroke="#2563eb" strokeWidth={2} />
-                      <Line type="monotone" dataKey="cgpa" name="CGPA" stroke="#27ae60" strokeWidth={2} />
-                      <Line type="monotone" dataKey="sgi" name="SGI" stroke="#e94560" strokeWidth={2.5} />
+                      <Line type="monotone" dataKey="gpa" name="GPA" stroke="#2563eb" strokeWidth={2} isAnimationActive={false} />
+                      <Line type="monotone" dataKey="cgpa" name="CGPA" stroke="#27ae60" strokeWidth={2} isAnimationActive={false} />
+                      <Line type="monotone" dataKey="sgi" name="SGI" stroke="#e94560" strokeWidth={2.5} isAnimationActive={false} />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
@@ -2143,16 +2066,23 @@ export function ReportsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {allTrends.map((r, i) => (
+                  {allTrends.map((r, i) => {
+                    const matchedSem = allSemesters.find(
+                      (s) => s.semesterNumber === Number(r.semester.replace(/\D+/g, ""))
+                    );
+                    const rowCredits =
+                      r.credits > 0 ? r.credits : (matchedSem?.earnedCredits ?? r.credits);
+                    return (
                     <tr key={r.semester} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
                       <td className="border-b border-[#eee] px-3 py-2 text-center">{r.semester}</td>
-                      <td className="border-b border-[#eee] px-3 py-2 text-center">{r.credits}</td>
+                      <td className="border-b border-[#eee] px-3 py-2 text-center">{rowCredits}</td>
                       <td className="border-b border-[#eee] px-3 py-2 text-center">{r.gpa.toFixed(2)}</td>
                       <td className="border-b border-[#eee] px-3 py-2 text-center">{r.cgpa.toFixed(2)}</td>
                       <td className="border-b border-[#eee] px-3 py-2 text-center font-bold">{r.sgi.toFixed(2)}</td>
                       <td className="border-b border-[#eee] px-3 py-2 text-center">{getSgiGradeLabel(r.sgi)}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

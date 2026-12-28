@@ -582,19 +582,19 @@ export async function buildUniversalSgiPdfBytes(
   doc.text(caoSubtitle, col3X + colW / 2, lineY + 8, { align: "center", maxWidth: colW });
 
   // --------------------------------------------------------------------------
-  // FINAL PAGE FOOTER + REAL QR CODE (Bottom-right corner of final page ONLY)
+  // FINAL PAGE FOOTER + REAL QR CODE (Directly below declaration box on final page)
   // --------------------------------------------------------------------------
   const totalPages = doc.getNumberOfPages();
   doc.setPage(totalPages);
 
   const qrSizeMm = 19; // ~72px at 96 DPI
   const qrX = pageW - marginX - qrSizeMm;
-  const qrY = pageH - 29;
-  const footerLineY = pageH - 13.5;
+  const footerLineY = Math.min(pageH - 27, y + declBoxH + 8);
+  const qrY = footerLineY + 2;
 
   doc.setDrawColor(221, 221, 221);
   doc.setLineWidth(0.25);
-  doc.line(marginX, footerLineY, qrX - 4, footerLineY);
+  doc.line(marginX, footerLineY, pageW - marginX, footerLineY);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7.4);
@@ -602,12 +602,12 @@ export async function buildUniversalSgiPdfBytes(
   doc.text(
     `© ${new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.`,
     marginX,
-    footerLineY + 4.2
+    footerLineY + 6.5
   );
   doc.setFont("courier", "normal");
   doc.setFontSize(7);
   doc.setTextColor(102, 102, 102);
-  doc.text(`Downloaded on: ${payload.downloadedAtLabel}`, marginX, footerLineY + 8);
+  doc.text(`Downloaded on: ${payload.downloadedAtLabel}`, marginX, footerLineY + 10.5);
 
   // Embed real QR image on bottom-right of final page + "SCAN TO VERIFY" caption only
   doc.addImage(qrDataUrl, "PNG", qrX, qrY, qrSizeMm, qrSizeMm, undefined, "FAST");
@@ -621,9 +621,77 @@ export async function buildUniversalSgiPdfBytes(
 }
 
 /**
+ * Captures the rendered `.sgi-print-sheet` DOM node (including live SVG charts, layout,
+ * Report Number, signature section, and footer/QR right below it) into an A4 PDF Uint8Array.
+ */
+export async function captureSheetElementToPdfBytes(element: HTMLElement): Promise<Uint8Array> {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    throw new Error("DOM capture requires a browser environment.");
+  }
+  const { default: html2canvas } = await import("html2canvas");
+  const canvas = await html2canvas(element, {
+    scale: 2,
+    useCORS: true,
+    allowTaint: false,
+    backgroundColor: "#ffffff",
+    logging: false,
+    windowWidth: Math.max(element.scrollWidth, 900),
+  });
+
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const marginX = 8;
+  const marginY = 8;
+  const printableW = pageW - marginX * 2;
+  const printableH = pageH - marginY * 2;
+
+  const pxPerMm = canvas.width / printableW;
+  const sliceMaxPx = Math.max(1, Math.floor(printableH * pxPerMm));
+
+  let offsetY = 0;
+  let pageIndex = 0;
+  while (offsetY < canvas.height) {
+    const sliceHeightPx = Math.min(sliceMaxPx, canvas.height - offsetY);
+    const sliceCanvas = document.createElement("canvas");
+    sliceCanvas.width = canvas.width;
+    sliceCanvas.height = sliceHeightPx;
+    const ctx = sliceCanvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Unable to allocate canvas context for PDF slicing.");
+    }
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+    ctx.drawImage(
+      canvas,
+      0,
+      offsetY,
+      canvas.width,
+      sliceHeightPx,
+      0,
+      0,
+      canvas.width,
+      sliceHeightPx
+    );
+
+    if (pageIndex > 0) {
+      doc.addPage();
+    }
+    const imgData = sliceCanvas.toDataURL("image/jpeg", 0.88);
+    const sliceHeightMm = sliceHeightPx / pxPerMm;
+    doc.addImage(imgData, "JPEG", marginX, marginY, printableW, sliceHeightMm, undefined, "FAST");
+    offsetY += sliceHeightPx;
+    pageIndex += 1;
+  }
+
+  const arrayBuffer = doc.output("arraybuffer");
+  return new Uint8Array(arrayBuffer);
+}
+
+/**
  * Reserves a unique server-side Report Number & Verification URL (or reuses unchanged sealed report),
- * builds the universal QR-embedded PDF bytes, seals its SHA-256 hash on the backend, and returns both
- * the sealed IssuedReportRecord and the exact PDF Uint8Array bytes for download.
+ * builds the universal QR-embedded PDF bytes (from exact DOM sheet capture when provided),
+ * seals its SHA-256 hash on the backend, and returns both the sealed IssuedReportRecord and bytes.
  */
 export async function issueAndBuildOfficialSgiPdf(params: {
   reportType: SgiReportTypeKey;
@@ -631,6 +699,8 @@ export async function issueAndBuildOfficialSgiPdf(params: {
   academicYear: string;
   targetStudentId?: string | null;
   forceNewVersion?: boolean;
+  onReserved?: (issued: IssuedReportRecord) => Promise<void> | void;
+  getSheetElement?: () => HTMLElement | null;
   buildPayload: (issued: IssuedReportRecord) => UniversalReportPdfPayload;
 }): Promise<{
   issued: IssuedReportRecord;
@@ -681,8 +751,24 @@ export async function issueAndBuildOfficialSgiPdf(params: {
     targetReport = fresh.report;
   }
 
+  if (params.onReserved) {
+    await params.onReserved(targetReport);
+  }
+
   const pdfPayload = params.buildPayload(targetReport);
-  const pdfBytes = await buildUniversalSgiPdfBytes(pdfPayload);
+  let pdfBytes: Uint8Array | null = null;
+  const sheetEl = params.getSheetElement?.() ?? null;
+  if (sheetEl) {
+    try {
+      pdfBytes = await captureSheetElementToPdfBytes(sheetEl);
+    } catch {
+      pdfBytes = null;
+    }
+  }
+  if (!pdfBytes) {
+    pdfBytes = await buildUniversalSgiPdfBytes(pdfPayload);
+  }
+
   const clientSha256 = await computePdfSha256Hex(pdfBytes);
   const fileSafeReportNo = targetReport.report_number.replace(/[^A-Za-z0-9_-]+/g, "_");
   const fileName = `${pdfPayload.student.rollNo}_${fileSafeReportNo}.pdf`;
