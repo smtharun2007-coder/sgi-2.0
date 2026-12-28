@@ -863,7 +863,7 @@ export function AcademicsPage() {
                     </div>
                     <div className="mt-2 flex items-baseline gap-2">
                       <span className="font-mono text-3xl font-bold text-primary">
-                        {cat.averageScore.toFixed(1)}%
+                        {cat.averageScore.toFixed(2)}%
                       </span>
                     </div>
                     <p className="mt-2 text-xs text-muted-foreground">{cat.note}</p>

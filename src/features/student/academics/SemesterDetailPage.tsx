@@ -2261,7 +2261,7 @@ export function SemesterDetailPage() {
 
           {/* TABS 2, 3, 4: Separate CAT 1, CAT 2, and CAT 3 Marks Entry (cat1_marks.php / cat2_marks.php / cat3_marks.php parity) */}
           {catExamConfigs.map((cfg) => {
-            const pct = cfg.max > 0 ? Math.round((cfg.total / cfg.max) * 10000) / 100 : 0;
+            const pct = formatCatOutOf100Total(cfg.total, cfg.max);
             return (
               <TabsContent key={cfg.tabKey} value={cfg.tabKey} className="space-y-4">
                 <Card>

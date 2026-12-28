@@ -26,6 +26,9 @@ import {
   type AttendanceDateFilterConfig,
 } from "@/domain/attendanceRules";
 import {
+  calculateCatTotals,
+  extractCatCellValue,
+  formatCatOutOf100Total,
   getSgiGradeLabel,
   normalizeCatScoreTo100,
   sortSubjectsDefaultOrder,
@@ -499,39 +502,81 @@ export async function fetchLiveStudentAcademicsOverview(
 
   const latestSem = semesters[semesters.length - 1];
   const latestAcad = latestSem ? acadBySem.get(latestSem.semesterNumber) : undefined;
-  const internalSubjects = latestSem?.subjects.filter((s) => s.isInternal) ?? [];
+  const creditedInternalSubjects =
+    latestSem?.subjects.filter((s) => s.isInternal && s.credits > 0) ?? [];
+  const latestCatTotals = calculateCatTotals(
+    creditedInternalSubjects.map((s) => {
+      const c1 = extractCatCellValue(s.cat1);
+      const c2 = extractCatCellValue(s.cat2);
+      const c3 = extractCatCellValue(s.cat3);
+      return {
+        credits: s.credits,
+        isInternal: s.isInternal,
+        cat1: c1.mark,
+        cat2: c2.mark,
+        cat3: c3.mark,
+        cat1Max: c1.maxScore,
+        cat2Max: c2.maxScore,
+        cat3Max: c3.maxScore,
+      };
+    })
+  );
 
   const buildCatSummary = (
     exam: CatExamSummary["exam"],
     key: "cat1" | "cat2" | "cat3",
+    totalScored: number,
+    totalMax: number,
     fallbackAvg: number | null
   ): CatExamSummary => {
-    const scores100 = internalSubjects
+    const scores100 = creditedInternalSubjects
       .map((s) => s[key])
-      .filter((c): c is { state: "published"; score: number; maxScore: number } => c.state === "published")
-      .map((c) => normalizeCatScoreTo100(c.score, c.maxScore));
+      .map((c) => {
+        if (c.state === "published") return normalizeCatScoreTo100(c.score, c.maxScore);
+        if (c.state === "absent") return 0;
+        return null;
+      })
+      .filter((v): v is number => v !== null);
     const avg =
-      scores100.length > 0
-        ? Math.round((scores100.reduce((sum, val) => sum + val, 0) / scores100.length) * 100) / 100
+      totalMax > 0
+        ? formatCatOutOf100Total(totalScored, totalMax)
         : fallbackAvg ?? 0;
     const highest = scores100.length > 0 ? Math.max(...scores100) : 0;
     return {
       exam,
       averageScore: avg,
       conductedCount: scores100.length,
-      totalInternalCount: internalSubjects.length,
+      totalInternalCount: creditedInternalSubjects.length,
       highestScore: highest,
       note:
         scores100.length > 0
-          ? `Live workflow marks across ${scores100.length} subject(s)`
+          ? `Live workflow marks across ${scores100.length} credited subject(s)`
           : "No published marks recorded yet.",
     };
   };
 
   const catSummaries: CatExamSummary[] = [
-    buildCatSummary("CAT 1", "cat1", asNumOrNull(latestAcad?.cat1_avg)),
-    buildCatSummary("CAT 2", "cat2", asNumOrNull(latestAcad?.cat2_avg)),
-    buildCatSummary("CAT 3", "cat3", asNumOrNull(latestAcad?.cat3_avg)),
+    buildCatSummary(
+      "CAT 1",
+      "cat1",
+      latestCatTotals.cat1Total,
+      latestCatTotals.cat1Max,
+      asNumOrNull(latestAcad?.cat1_avg)
+    ),
+    buildCatSummary(
+      "CAT 2",
+      "cat2",
+      latestCatTotals.cat2Total,
+      latestCatTotals.cat2Max,
+      asNumOrNull(latestAcad?.cat2_avg)
+    ),
+    buildCatSummary(
+      "CAT 3",
+      "cat3",
+      latestCatTotals.cat3Total,
+      latestCatTotals.cat3Max,
+      asNumOrNull(latestAcad?.cat3_avg)
+    ),
   ];
 
   const approvals: ApprovalItem[] = reqRows.map((r) => {

@@ -125,23 +125,77 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function buildSupportHtml(headline: string, bodyHtml: string, appUrl: string): string {
-  const logoUrl = `${appUrl.replace(/\/+$/, "")}/assets/branding/sgi_icon.png`;
-  return `<!doctype html><html><body style="margin:0;padding:20px;background:#f4f6fb;font-family:Arial,sans-serif;color:#1a1a2e;">
-    <table width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
-      <tr><td style="background:#1a1a2e;padding:18px 22px;color:#fff;">
-        <img src="${escapeHtml(logoUrl)}" width="34" height="34" alt="SGI" style="vertical-align:middle;border-radius:6px;background:#fff;padding:2px;margin-right:10px;" />
-        <strong style="font-size:15px;vertical-align:middle;">SGI — Student Growth Index · TH GROUPS</strong>
-      </td></tr>
-      <tr><td style="padding:22px;">
-        <h2 style="margin:0 0 12px;font-size:17px;">${escapeHtml(headline)}</h2>
-        ${bodyHtml}
-      </td></tr>
-      <tr><td style="background:#f8fafc;padding:14px 22px;font-size:11px;color:#64748b;border-top:1px solid #e2e8f0;">
-        Do not reply with passwords or tokens. Official SGI Institutional Support.
-      </td></tr>
-    </table>
-  </body></html>`;
+function buildSupportHtml(
+  headline: string,
+  bodyHtml: string,
+  appUrl: string,
+  options?: { badge?: string; badgeBg?: string; preheader?: string }
+): string {
+  const cleanAppUrl = appUrl.replace(/\/+$/, "");
+  const logoUrl = `${cleanAppUrl}/assets/branding/sgi_icon.png`;
+  const badge = options?.badge || "Support";
+  const badgeBg = options?.badgeBg || "#26344d";
+  const preheader = options?.preheader || headline;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>${escapeHtml(headline)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1a1a2e;-webkit-font-smoothing:antialiased;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">${escapeHtml(preheader)}</div>
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#eef2f7" style="background-color:#eef2f7;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #dbe3ee;box-shadow:0 10px 28px rgba(26,26,46,0.08);">
+          <tr>
+            <td bgcolor="#e94560" style="height:4px;background-color:#e94560;background:linear-gradient(90deg,#e94560 0%,#f43f5e 60%,#1a1a2e 100%);font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+          <tr>
+            <td bgcolor="#1a1a2e" style="background-color:#1a1a2e;background:linear-gradient(135deg,#111827 0%,#1a1a2e 55%,#0f3460 100%);padding:22px 26px;color:#ffffff;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td width="46" valign="middle">
+                    <img src="${escapeHtml(logoUrl)}" width="42" height="42" alt="SGI Logo" style="display:block;border-radius:10px;background-color:#ffffff;padding:4px;" />
+                  </td>
+                  <td valign="middle" style="padding-left:14px;">
+                    <div style="font-size:17px;font-weight:700;letter-spacing:-0.01em;color:#ffffff;">SGI — Student Growth Index</div>
+                    <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">TH GROUPS &middot; Institutional Academic &amp; Growth Portal</div>
+                  </td>
+                  <td align="right" valign="middle">
+                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:${escapeHtml(badgeBg)};color:#ffffff;font-size:10px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;">${escapeHtml(badge)}</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 26px 24px;">
+              <h1 style="margin:0 0 14px;font-size:20px;line-height:1.3;font-weight:700;color:#1a1a2e;">${escapeHtml(headline)}</h1>
+              ${bodyHtml}
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin-top:22px;">
+                <tr>
+                  <td bgcolor="#1a1a2e" style="border-radius:10px;background-color:#1a1a2e;">
+                    <a href="${escapeHtml(cleanAppUrl)}" style="display:inline-block;color:#ffffff;text-decoration:none;font-weight:600;font-size:13px;padding:11px 22px;border-radius:10px;">Open SGI Portal &rarr;</a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td bgcolor="#f8fafc" style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:16px 26px;font-size:11px;line-height:1.6;color:#64748b;">
+              Sent securely by <strong>SGI — Student Growth Index</strong> (TH GROUPS) &middot; Official Institutional Notification.<br />
+              Do not reply to this message with passwords, OTPs, or access tokens.
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
 }
 
 export interface SupportEmailDeps {
@@ -210,8 +264,32 @@ export async function handleSendSupportEmail(
         subject: "SGI Password Updated Successfully",
         html: buildSupportHtml(
           "Your SGI Password Was Updated",
-          `<p style="font-size:14px;">Your SGI account password was updated at ${escapeHtml(ts)}.</p>`,
-          deps.appUrl
+          `<p style="margin:0 0 16px;font-size:14px;line-height:1.65;color:#334155;">
+             Your <strong>SGI — Student Growth Index</strong> account password has been updated cleanly.
+           </p>
+           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 16px;border:1px solid #e2e8f0;border-radius:10px;border-collapse:separate;overflow:hidden;font-size:13px;">
+             <tr>
+               <td style="background-color:#f8fafc;padding:10px 14px;font-weight:600;color:#475569;width:130px;border-bottom:1px solid #e2e8f0;">Account</td>
+               <td style="padding:10px 14px;color:#1a1a2e;border-bottom:1px solid #e2e8f0;">${escapeHtml(profile.email)}</td>
+             </tr>
+             <tr>
+               <td style="background-color:#f8fafc;padding:10px 14px;font-weight:600;color:#475569;width:130px;">Updated At</td>
+               <td style="padding:10px 14px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#0f3460;">${escapeHtml(ts)}</td>
+             </tr>
+           </table>
+           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#fff8f6;border-left:4px solid #e94560;border-radius:6px;">
+             <tr>
+               <td style="padding:12px 14px;font-size:12px;line-height:1.6;color:#475569;">
+                 <strong style="color:#1a1a2e;">Security Notice:</strong> If you did not perform this password update, contact Institutional Support immediately.
+               </td>
+             </tr>
+           </table>`,
+          deps.appUrl,
+          {
+            badge: "Security",
+            badgeBg: "#047857",
+            preheader: `Your SGI password was updated on ${ts}.`,
+          }
         ),
         text: `Your SGI — Student Growth Index password was updated at ${ts}.`,
       });
@@ -568,12 +646,35 @@ export async function handleSendSupportEmail(
             subject: `[SGI Support ${requestRow.request_code}] (${requestRow.category}) ${requestRow.subject}`,
             html: buildSupportHtml(
               `New Support Request · ${requestRow.request_code}`,
-              `<p><strong>Requester:</strong> ${escapeHtml(requestRow.student_name)} (${escapeHtml(requestRow.roll_number)})</p>
-         <p><strong>Email:</strong> ${escapeHtml(requestRow.email)}</p>
-         <p><strong>Category:</strong> ${escapeHtml(requestRow.category)}</p>
-         <p><strong>Subject:</strong> ${escapeHtml(requestRow.subject)}</p>
-         <p><strong>Message:</strong><br/>${escapeHtml(requestRow.message)}</p>`,
-              deps.appUrl
+              `<p style="margin:0 0 14px;font-size:13.5px;line-height:1.6;color:#334155;">
+                 <strong>Requester:</strong> ${escapeHtml(requestRow.student_name)} (${escapeHtml(requestRow.roll_number)})
+               </p>
+               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 16px;border:1px solid #e2e8f0;border-radius:10px;border-collapse:separate;overflow:hidden;font-size:13px;">
+                 <tr>
+                   <td style="background-color:#f8fafc;padding:9px 14px;font-weight:600;color:#475569;width:140px;border-bottom:1px solid #e2e8f0;">Request ID</td>
+                   <td style="padding:9px 14px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:700;color:#1a1a2e;border-bottom:1px solid #e2e8f0;">${escapeHtml(requestRow.request_code)}</td>
+                 </tr>
+                 <tr>
+                   <td style="background-color:#f8fafc;padding:9px 14px;font-weight:600;color:#475569;width:140px;border-bottom:1px solid #e2e8f0;">Email</td>
+                   <td style="padding:9px 14px;color:#0f3460;border-bottom:1px solid #e2e8f0;">${escapeHtml(requestRow.email)}</td>
+                 </tr>
+                 <tr>
+                   <td style="background-color:#f8fafc;padding:9px 14px;font-weight:600;color:#475569;width:140px;border-bottom:1px solid #e2e8f0;">Category</td>
+                   <td style="padding:9px 14px;color:#1a1a2e;border-bottom:1px solid #e2e8f0;">${escapeHtml(requestRow.category)}</td>
+                 </tr>
+                 <tr>
+                   <td style="background-color:#f8fafc;padding:9px 14px;font-weight:600;color:#475569;width:140px;">Subject</td>
+                   <td style="padding:9px 14px;font-weight:600;color:#1a1a2e;">${escapeHtml(requestRow.subject)}</td>
+                 </tr>
+               </table>
+               <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#64748b;margin-bottom:6px;">Message Details</div>
+               <div style="background-color:#f8fafc;border-left:4px solid #e94560;border-radius:6px;padding:12px 14px;font-size:13px;line-height:1.65;color:#1e293b;white-space:pre-wrap;">${escapeHtml(requestRow.message)}</div>`,
+              deps.appUrl,
+              {
+                badge: "Admin Alert",
+                badgeBg: "#e94560",
+                preheader: `${requestRow.student_name} (${requestRow.roll_number}) submitted ${requestRow.request_code}`,
+              }
             ),
             text: `Request ${requestRow.request_code}\nFrom: ${requestRow.student_name} (${requestRow.roll_number})\n${requestRow.message}`,
           });
@@ -585,10 +686,35 @@ export async function handleSendSupportEmail(
             subject: `SGI Support Request Received [${requestRow.request_code}]`,
             html: buildSupportHtml(
               `Support Request Received (${requestRow.request_code})`,
-              `<p>Hello <strong>${escapeHtml(requestRow.student_name)}</strong>,</p>
-         <p>We logged your support request <strong>${escapeHtml(requestRow.request_code)}</strong> under <strong>${escapeHtml(requestRow.category)}</strong>.</p>
-         <p>Subject: ${escapeHtml(requestRow.subject)}</p>`,
-              deps.appUrl
+              `<p style="margin:0 0 14px;font-size:14px;line-height:1.65;color:#334155;">
+                 Hello <strong>${escapeHtml(requestRow.student_name)}</strong>,
+               </p>
+               <p style="margin:0 0 16px;font-size:14px;line-height:1.65;color:#334155;">
+                 We have logged your support request with reference <strong>${escapeHtml(requestRow.request_code)}</strong>. Our team will review it shortly.
+               </p>
+               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 16px;border:1px solid #e2e8f0;border-radius:10px;border-collapse:separate;overflow:hidden;font-size:13px;">
+                 <tr>
+                   <td style="background-color:#f8fafc;padding:9px 14px;font-weight:600;color:#475569;width:130px;border-bottom:1px solid #e2e8f0;">Ticket ID</td>
+                   <td style="padding:9px 14px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:700;color:#0f3460;border-bottom:1px solid #e2e8f0;">${escapeHtml(requestRow.request_code)}</td>
+                 </tr>
+                 <tr>
+                   <td style="background-color:#f8fafc;padding:9px 14px;font-weight:600;color:#475569;width:130px;border-bottom:1px solid #e2e8f0;">Category</td>
+                   <td style="padding:9px 14px;color:#1a1a2e;border-bottom:1px solid #e2e8f0;">${escapeHtml(requestRow.category)}</td>
+                 </tr>
+                 <tr>
+                   <td style="background-color:#f8fafc;padding:9px 14px;font-weight:600;color:#475569;width:130px;">Subject</td>
+                   <td style="padding:9px 14px;font-weight:600;color:#1a1a2e;">${escapeHtml(requestRow.subject)}</td>
+                 </tr>
+               </table>
+               <p style="margin:0;font-size:12px;line-height:1.6;color:#64748b;">
+                 You can track live updates directly in the Support &amp; Notifications section of your SGI portal.
+               </p>`,
+              deps.appUrl,
+              {
+                badge: "Ticket Logged",
+                badgeBg: "#1d4ed8",
+                preheader: `Your SGI support ticket ${requestRow.request_code} has been logged.`,
+              }
             ),
             text: `We received your SGI support request ${requestRow.request_code}.`,
           });

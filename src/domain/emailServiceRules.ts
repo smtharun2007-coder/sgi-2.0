@@ -146,9 +146,12 @@ export function renderSgiEmailTemplate(
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 8px 24px rgba(15,23,42,0.06);">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #dbe3ee;box-shadow:0 10px 28px rgba(26,26,46,0.08);">
           <tr>
-            <td style="background:linear-gradient(135deg,#0f172a 0%,#1e293b 55%,#0f3460 100%);padding:24px 28px;color:#ffffff;">
+            <td bgcolor="#e94560" style="height:4px;background-color:#e94560;background:linear-gradient(90deg,#e94560 0%,#f43f5e 60%,#1a1a2e 100%);font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+          <tr>
+            <td bgcolor="#1a1a2e" style="background-color:#1a1a2e;background:linear-gradient(135deg,#111827 0%,#1a1a2e 55%,#0f3460 100%);padding:24px 28px;color:#ffffff;">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
                   <td width="48" valign="middle">
@@ -189,7 +192,7 @@ export function renderSgiEmailTemplate(
        <p style="margin:0 0 22px;font-size:14px;line-height:1.65;color:#334155;">Select the button below to choose a new password and return safely to the portal:</p>
        <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 24px;">
          <tr>
-           <td style="border-radius:10px;background:linear-gradient(135deg,#dc2626 0%,#e94560 100%);">
+           <td bgcolor="#e94560" style="border-radius:10px;background-color:#e94560;background:linear-gradient(135deg,#dc2626 0%,#e94560 100%);">
              <a href="${escapeHtml(recoveryUrl)}" style="display:inline-block;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:13px 26px;border-radius:10px;">Reset Password</a>
            </td>
          </tr>

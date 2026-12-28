@@ -580,4 +580,24 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(reportsPageSrc).toContain("formatDateTime12h(verifiedAtRaw, verifiedAtRaw)");
     expect(reportsPageSrc).toContain("Pending Mentor Verification");
   });
+
+  it("excludes 0-credit internal subjects consistently in live CAT summary and rounds 25CSR336 Sem 3 percentages to 2 decimals", () => {
+    const liveServiceSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/services/liveStudentPortalService.ts"),
+      "utf8"
+    );
+    const academicsPageSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/academics/AcademicsPage.tsx"),
+      "utf8"
+    );
+    const catSummarySrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/dashboard/components/CatPerformanceSummary.tsx"),
+      "utf8"
+    );
+
+    expect(liveServiceSrc).toContain("s.isInternal && s.credits > 0");
+    expect(liveServiceSrc).toContain("calculateCatTotals(");
+    expect(academicsPageSrc).toContain("{cat.averageScore.toFixed(2)}%");
+    expect(catSummarySrc).toContain("`${item.averageScore.toFixed(2)}%`");
+  });
 });

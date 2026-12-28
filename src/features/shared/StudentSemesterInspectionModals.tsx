@@ -649,7 +649,7 @@ export function StudentSemesterInspectionModals({
                           <span className="font-medium text-muted-foreground">{c.lbl}</span>
                           <span className="font-mono font-bold text-foreground">
                             {formatCatOutOf100Total(c.t, c.m)} / 100 (
-                            {c.m > 0 ? ((c.t / c.m) * 100).toFixed(1) : 0}%)
+                            {formatCatOutOf100Total(c.t, c.m).toFixed(2)}%)
                           </span>
                         </div>
                       ))}

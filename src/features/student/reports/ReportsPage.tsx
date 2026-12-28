@@ -915,7 +915,7 @@ export function ReportsPage() {
                       m: semesterCatTotals.cat3Max,
                     },
                   ].map((c) => {
-                    const pct = c.m > 0 ? Math.round((c.t / c.m) * 10000) / 100 : 0;
+                    const pct = formatCatOutOf100Total(c.t, c.m);
                     return (
                       <div
                         key={c.label}

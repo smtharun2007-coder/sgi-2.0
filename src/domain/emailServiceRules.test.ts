@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   evaluatePasswordStrength,
@@ -262,5 +264,50 @@ describe("emailServiceRules", () => {
         attachmentName: null,
       },
     });
+  });
+
+  it("wires branded Supabase Auth HTML templates and Edge transactional support mailer consistently", () => {
+    const templateChecks: Array<{ file: string; tokens: string[] }> = [
+      { file: "reset_password.html", tokens: ["{{ .ConfirmationURL }}", "{{ .Email }}", "{{ .SiteURL }}"] },
+      { file: "confirmation.html", tokens: ["{{ .ConfirmationURL }}", "{{ .Token }}", "{{ .Email }}"] },
+      { file: "magic_link.html", tokens: ["{{ .ConfirmationURL }}", "{{ .Token }}", "{{ .Email }}"] },
+      { file: "invite.html", tokens: ["{{ .ConfirmationURL }}", "{{ .Email }}", "{{ .SiteURL }}"] },
+      { file: "email_change.html", tokens: ["{{ .ConfirmationURL }}", "{{ .Email }}", "{{ .NewEmail }}"] },
+      { file: "reauthentication.html", tokens: ["{{ .Token }}", "{{ .Email }}", "{{ .SiteURL }}"] },
+    ];
+
+    for (const check of templateChecks) {
+      const html = fs.readFileSync(
+        path.join(process.cwd(), "supabase/templates", check.file),
+        "utf8"
+      );
+      expect(html).toContain("SGI — Student Growth Index");
+      expect(html).toContain("TH GROUPS");
+      expect(html).toContain("{{ .SiteURL }}/assets/branding/sgi_icon.png");
+      expect(html).toContain('bgcolor="#1a1a2e"');
+      expect(html).toContain('bgcolor="#e94560"');
+      for (const token of check.tokens) {
+        expect(html).toContain(token);
+      }
+    }
+
+    const configToml = fs.readFileSync(
+      path.join(process.cwd(), "supabase/config.toml"),
+      "utf8"
+    );
+    expect(configToml).toContain("[auth.email.template.recovery]");
+    expect(configToml).toContain("[auth.email.template.confirmation]");
+    expect(configToml).toContain("[auth.email.template.magic_link]");
+    expect(configToml).toContain("[auth.email.template.invite]");
+    expect(configToml).toContain("[auth.email.template.email_change]");
+    expect(configToml).toContain("[auth.email.template.reauthentication]");
+
+    const supportHandler = fs.readFileSync(
+      path.join(process.cwd(), "supabase/functions/send-support-email/handler.ts"),
+      "utf8"
+    );
+    expect(supportHandler).toContain('bgcolor="#e94560"');
+    expect(supportHandler).toContain('bgcolor="#1a1a2e"');
+    expect(supportHandler).toContain("Open SGI Portal");
   });
 });

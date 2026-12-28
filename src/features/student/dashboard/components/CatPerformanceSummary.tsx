@@ -50,7 +50,7 @@ export function CatPerformanceSummary({
               </div>
               <div className="mt-2 flex items-baseline gap-1.5">
                 <span className="font-mono text-2xl font-bold text-foreground">
-                  {item.averageScore !== null ? `${item.averageScore.toFixed(1)}%` : "—"}
+                  {item.averageScore !== null ? `${item.averageScore.toFixed(2)}%` : "—"}
                 </span>
                 {item.averageScore !== null && (
                   <span className="text-[11px] text-muted-foreground">avg</span>
