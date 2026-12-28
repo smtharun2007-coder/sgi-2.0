@@ -167,7 +167,7 @@ export function AdminReportsPage() {
           s.name,
           s.department,
           s.batchNo,
-          s.catAvgPct?.toFixed(1) ?? "—",
+          s.catAvgPct?.toFixed(2) ?? "—",
           s.latestGpa?.toFixed(2) ?? "—",
           s.latestCgpa?.toFixed(2) ?? "—",
           typeof s.latestGpa === "number" && typeof s.prevGpa === "number"
@@ -647,7 +647,7 @@ export function AdminReportsPage() {
                             {s.department} · {s.batchNo}
                           </TableCell>
                           <TableCell className="text-center font-mono text-xs">
-                            {hasCatAvg ? `${(s.catAvgPct as number).toFixed(1)}%` : "—"}
+                            {hasCatAvg ? `${(s.catAvgPct as number).toFixed(2)}%` : "—"}
                           </TableCell>
                           <TableCell className="text-center font-mono text-xs">
                             {typeof s.latestGpa === "number" && Number.isFinite(s.latestGpa)

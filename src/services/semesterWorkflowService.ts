@@ -2600,18 +2600,64 @@ export const supabaseSemesterWorkflowApi = {
     if (error) throw new Error(error.message);
     const reqList = (rows ?? []) as Array<Record<string, any>>;
     const studentIds = Array.from(new Set(reqList.map((r) => String(r.student_id)).filter(Boolean)));
+    const finalCaWorkflowIds = Array.from(
+      new Set(
+        reqList
+          .filter((r) => String(r.approval_type) === "FINAL_CA_GRADES")
+          .map((r) => String(r.workflow_id))
+          .filter(Boolean)
+      )
+    );
     const profileMap = new Map<string, Record<string, any>>();
-    if (studentIds.length > 0) {
-      const { data: profiles, error: profErr } = await client
-        .from("profiles")
-        .select("id, identifier, name, department, batch_no")
-        .in("id", studentIds);
-      if (profErr) throw new Error(profErr.message);
-      for (const p of (profiles ?? []) as Array<Record<string, any>>) {
-        profileMap.set(String(p.id), p);
+    const subjectRecordMap = new Map<string, Record<string, any>>();
+
+    const [profRes, subjRes] = await Promise.all([
+      studentIds.length > 0
+        ? client
+            .from("profiles")
+            .select("id, identifier, name, department, batch_no")
+            .in("id", studentIds)
+        : Promise.resolve({ data: [], error: null }),
+      finalCaWorkflowIds.length > 0
+        ? client
+            .from("student_subject_records")
+            .select("id, workflow_id, code, full_name, short_name, final_ca_max_marks")
+            .in("workflow_id", finalCaWorkflowIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+
+    if (profRes.error) throw new Error(profRes.error.message);
+    for (const p of (profRes.data ?? []) as Array<Record<string, any>>) {
+      profileMap.set(String(p.id), p);
+    }
+    if (!subjRes.error) {
+      for (const s of (subjRes.data ?? []) as Array<Record<string, any>>) {
+        subjectRecordMap.set(String(s.id), s);
       }
     }
-    return reqList.map((row) => mapLiveApprovalQueueRow(row, profileMap));
+
+    return reqList.map((row) => {
+      if (String(row.approval_type) === "FINAL_CA_GRADES" && subjectRecordMap.size > 0) {
+        const rawPayload = (row.payload ?? {}) as Record<string, any>;
+        const rawEntries = Array.isArray(rawPayload.entries) ? rawPayload.entries : [];
+        const enrichedEntries = rawEntries.map((entry: Record<string, any>) => {
+          const rec = subjectRecordMap.get(String(entry?.subject_record_id ?? ""));
+          if (!rec) return entry;
+          return {
+            ...entry,
+            subject_code: entry.subject_code ?? rec.code ?? null,
+            subject_name: entry.subject_name ?? rec.short_name ?? rec.full_name ?? null,
+            final_ca_max_marks:
+              entry.final_ca_max_marks ?? rec.final_ca_max_marks ?? rawPayload.ca_max_marks ?? 100,
+          };
+        });
+        return mapLiveApprovalQueueRow(
+          { ...row, payload: { ...rawPayload, entries: enrichedEntries } },
+          profileMap
+        );
+      }
+      return mapLiveApprovalQueueRow(row, profileMap);
+    });
   },
 
   async fetchManageableWorkflows(options?: {

@@ -18,7 +18,7 @@ import {
   type ViewableDocument,
 } from "@/features/shared/DocumentViewer";
 import { ReopenWorkflowDialog } from "@/features/shared/ReopenWorkflowDialog";
-import { normalizeCatScoreTo100, sortSubjectsDefaultOrder } from "@/domain/sgiRules";
+import { calculateCaPercent, normalizeCatScoreTo100, sortSubjectsDefaultOrder } from "@/domain/sgiRules";
 import {
   HistoricalAcademicResultsPanel,
   buildHistoricalAcademicEntries,
@@ -872,13 +872,28 @@ export function MentorApprovalsPage() {
                 </div>
               )}
 
-              {selected.type === "Final CA Marks" && (
+              {selected.type === "Final CA Marks" && (() => {
+                const caEntries = asArray(selectedPayload.entries);
+                const resolvedMaxValues = Array.from(
+                  new Set(
+                    caEntries
+                      .map((e) => formatNum(e.final_ca_max_marks ?? selectedPayload.ca_max_marks, ""))
+                      .filter(Boolean)
+                  )
+                );
+                const caHeaderMaxLabel =
+                  resolvedMaxValues.length > 1
+                    ? "CA Max: Per-Subject"
+                    : resolvedMaxValues.length === 1
+                      ? `CA Max: ${resolvedMaxValues[0]}`
+                      : `CA Max: ${formatNum(selectedPayload.ca_max_marks, "100")}`;
+                return (
                 <div className="space-y-3 rounded-xl border border-border p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-foreground">Per-Subject Final CA Breakdown</span>
                     <span className="font-mono font-semibold text-primary">
                       {isLiveSupabase
-                        ? `CA Max: ${formatNum(selectedPayload.ca_max_marks, "100")}`
+                        ? caHeaderMaxLabel
                         : "GPA: 8.92 · CGPA: 8.57"}
                     </span>
                   </div>
@@ -889,31 +904,54 @@ export function MentorApprovalsPage() {
                           <th className="px-2.5 py-1.5">Subject</th>
                           <th className="px-2.5 py-1.5 text-center">CA Scored</th>
                           <th className="px-2.5 py-1.5 text-center">CA Max</th>
+                          <th className="px-2.5 py-1.5 text-center">CA %</th>
                           <th className="px-2.5 py-1.5 text-center">Grade</th>
                         </tr>
                       </thead>
                       <tbody>
                         {isLiveSupabase ? (
-                          asArray(selectedPayload.entries).map((entry, idx) => (
-                            <tr key={`${String(entry.subject_record_id ?? idx)}`} className="border-t border-border">
-                              <td className="px-2.5 py-1.5">{formatNum(entry.subject_record_id).slice(0, 8)}</td>
-                              <td className="px-2.5 py-1.5 text-center">{formatNum(entry.final_ca_marks)}</td>
-                              <td className="px-2.5 py-1.5 text-center">{formatNum(selectedPayload.ca_max_marks, "100")}</td>
-                              <td className="px-2.5 py-1.5 text-center font-bold">{formatNum(entry.grade)}</td>
-                            </tr>
-                          ))
+                          caEntries.map((entry, idx) => {
+                            const entryCaMaxRaw =
+                              entry.final_ca_max_marks ?? selectedPayload.ca_max_marks;
+                            const entryScoredNum = Number(entry.final_ca_marks);
+                            const entryMaxNum = Number(entryCaMaxRaw ?? 100);
+                            const caPct =
+                              Number.isFinite(entryScoredNum) &&
+                              Number.isFinite(entryMaxNum) &&
+                              entryMaxNum > 0
+                                ? calculateCaPercent(entryScoredNum, entryMaxNum)
+                                : null;
+                            const subjCode = formatNum(entry.subject_code, "");
+                            const subjName = formatNum(entry.subject_name, "");
+                            const subjLabel = subjCode
+                              ? subjName
+                                ? `${subjCode} · ${subjName}`
+                                : subjCode
+                              : subjName || formatNum(entry.subject_record_id).slice(0, 8);
+                            return (
+                              <tr key={`${String(entry.subject_record_id ?? idx)}`} className="border-t border-border">
+                                <td className="px-2.5 py-1.5">{subjLabel}</td>
+                                <td className="px-2.5 py-1.5 text-center">{formatNum(entry.final_ca_marks)}</td>
+                                <td className="px-2.5 py-1.5 text-center">{formatNum(entryCaMaxRaw, "100")}</td>
+                                <td className="px-2.5 py-1.5 text-center">{caPct !== null ? `${caPct}%` : "—"}</td>
+                                <td className="px-2.5 py-1.5 text-center font-bold">{formatNum(entry.grade)}</td>
+                              </tr>
+                            );
+                          })
                         ) : (
                           <>
                             <tr className="border-t border-border">
                               <td className="px-2.5 py-1.5">CS3501 Compiler Design</td>
                               <td className="px-2.5 py-1.5 text-center">46</td>
                               <td className="px-2.5 py-1.5 text-center">50</td>
+                              <td className="px-2.5 py-1.5 text-center">92%</td>
                               <td className="px-2.5 py-1.5 text-center">A+</td>
                             </tr>
                             <tr className="border-t border-border">
                               <td className="px-2.5 py-1.5">CS3502 Distributed Systems</td>
                               <td className="px-2.5 py-1.5 text-center">44</td>
                               <td className="px-2.5 py-1.5 text-center">50</td>
+                              <td className="px-2.5 py-1.5 text-center">88%</td>
                               <td className="px-2.5 py-1.5 text-center">A</td>
                             </tr>
                           </>
@@ -987,7 +1025,8 @@ export function MentorApprovalsPage() {
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {selected.type === "SGI Calculation" && (
                 <div className="space-y-3 rounded-xl border border-border p-3.5">

@@ -770,7 +770,7 @@ export function AdminDashboardPage() {
                 <span className="font-mono text-xs text-muted-foreground">
                   Avg CAT:{" "}
                   {analytics.academic.avgCatPct !== null
-                    ? `${analytics.academic.avgCatPct.toFixed(1)}%`
+                    ? `${analytics.academic.avgCatPct.toFixed(2)}%`
                     : "—"}
                 </span>
               </CardTitle>
@@ -1005,7 +1005,7 @@ export function AdminDashboardPage() {
               <CardTitle className="text-base">
                 Student Distribution by Department &amp; Year (CAT Trend Avg:{" "}
                 {analytics.academic.avgCatPct !== null
-                  ? `${analytics.academic.avgCatPct.toFixed(1)}%`
+                  ? `${analytics.academic.avgCatPct.toFixed(2)}%`
                   : "—"}
                 )
               </CardTitle>

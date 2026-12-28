@@ -396,7 +396,34 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(semesterDetailSrc).toContain("Cumulative CGPA (0–10)");
     expect(semesterDetailSrc).toContain("Previous Semester GPA (0–10)");
     expect(workflowServiceSrc).toContain("final_ca_max_marks");
+    expect(workflowServiceSrc).toContain("subject_code: entry.subject_code ?? rec.code ?? null");
     expect(liveServiceSrc).toContain("final_ca_max_marks");
+
+    const mentorApprovalsSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/mentor/approvals/MentorApprovalsPage.tsx"),
+      "utf8"
+    );
+    const mentorDashboardSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/mentor/dashboard/MentorDashboardPage.tsx"),
+      "utf8"
+    );
+    const adminDashboardSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/admin/dashboard/AdminDashboardPage.tsx"),
+      "utf8"
+    );
+    const adminReportsSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/admin/reports/AdminReportsPage.tsx"),
+      "utf8"
+    );
+
+    expect(mentorApprovalsSrc).toContain("entry.final_ca_max_marks ?? selectedPayload.ca_max_marks");
+    expect(mentorApprovalsSrc).toContain("calculateCaPercent(entryScoredNum, entryMaxNum)");
+    expect(mentorDashboardSrc).toContain("calculateCaPercent(sub.finalCa.score, sub.finalCa.maxScore)");
+    expect(mentorDashboardSrc).toContain("`${sub.finalCa.score}/${sub.finalCa.maxScore}`");
+    expect(mentorDashboardSrc).toContain("finalCaPct !== null && finalCaPct < 50");
+    expect(adminDashboardSrc).toContain("analytics.academic.avgCatPct.toFixed(2)");
+    expect(adminReportsSrc).toContain("s.catAvgPct?.toFixed(2)");
+    expect(adminReportsSrc).toContain("(s.catAvgPct as number).toFixed(2)");
   });
 
   it("formats All Subject Performance Report with grades, short names, NC legend, CA Rank, semester/internal/credit order, and no Performance bar column", () => {

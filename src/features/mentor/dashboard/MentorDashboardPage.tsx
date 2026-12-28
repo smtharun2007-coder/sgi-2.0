@@ -18,6 +18,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  calculateCaPercent,
   calculateCatTotals,
   extractCatCellValue,
   formatCatOutOf100Total,
@@ -831,8 +832,14 @@ export function MentorDashboardPage() {
                         </thead>
                         <tbody>
                           {semSubjects.map((sub) => {
-                            const finalCaNum =
-                              sub.finalCa.state === "published" ? sub.finalCa.score : null;
+                            const finalCaPct =
+                              sub.finalCa.state === "published" && sub.finalCa.maxScore > 0
+                                ? calculateCaPercent(sub.finalCa.score, sub.finalCa.maxScore)
+                                : null;
+                            const finalCaLabel =
+                              sub.finalCa.state === "published"
+                                ? `${sub.finalCa.score}/${sub.finalCa.maxScore}`
+                                : formatMarkCell(sub.finalCa);
                             return (
                               <tr key={sub.id} className="border-t border-border">
                                 <td className="px-2.5 py-1.5 font-medium">{sub.name}</td>
@@ -852,14 +859,14 @@ export function MentorDashboardPage() {
                                 </td>
                                 <td
                                   className={`px-2.5 py-1.5 text-center font-mono font-bold ${
-                                    finalCaNum !== null && finalCaNum < 50
+                                    finalCaPct !== null && finalCaPct < 50
                                       ? "text-destructive"
-                                      : finalCaNum !== null
+                                      : finalCaPct !== null
                                         ? "text-emerald-600 dark:text-emerald-400"
                                         : "text-muted-foreground"
                                   }`}
                                 >
-                                  {formatMarkCell(sub.finalCa)}
+                                  {finalCaLabel}
                                 </td>
                               </tr>
                             );
