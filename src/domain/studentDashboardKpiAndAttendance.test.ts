@@ -600,4 +600,28 @@ describe("Student Dashboard KPI & Live Half-Day Attendance Integration", () => {
     expect(academicsPageSrc).toContain("{cat.averageScore.toFixed(2)}%");
     expect(catSummarySrc).toContain("`${item.averageScore.toFixed(2)}%`");
   });
+
+  it("allows Step 07 Final CA & Grades submission with optional blank GPA/CGPA while validating non-empty 0-10 bounds", () => {
+    const semesterDetailSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/features/student/academics/SemesterDetailPage.tsx"),
+      "utf8"
+    );
+    expect(semesterDetailSrc).toContain('const parsedGpa = trimmedGpa === "" ? null : Number(trimmedGpa);');
+    expect(semesterDetailSrc).toContain('const parsedCgpa = trimmedCgpa === "" ? null : Number(trimmedCgpa);');
+    expect(semesterDetailSrc).toContain("Semester GPA (0–10, Optional here)");
+    expect(semesterDetailSrc).toContain("Cumulative CGPA (0–10, Optional here)");
+  });
+
+  it("keeps Step 06 Verification snapshot hashes resilient to cosmetic short_name edits in Migration 0048", () => {
+    const sql0048 = fs.readFileSync(
+      path.join(
+        process.cwd(),
+        "supabase/migrations/202612060048_exclude_short_name_from_verification_hash.sql"
+      ),
+      "utf8"
+    );
+    expect(sql0048).toContain("CREATE OR REPLACE FUNCTION public.compute_workflow_verification_snapshot");
+    expect(sql0048).toContain("'current_papers', v_core_papers");
+    expect(sql0048).toContain("WHERE wf.verification_approved = TRUE");
+  });
 });

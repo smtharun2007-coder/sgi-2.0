@@ -1366,13 +1366,21 @@ export function SemesterDetailPage() {
       }
       return;
     }
-    const parsedGpa = Number.parseFloat(caGpa);
-    const parsedCgpa = Number.parseFloat(caCgpa);
-    if (!Number.isFinite(parsedGpa) || parsedGpa < 0 || parsedGpa > 10) {
+    const trimmedGpa = caGpa.trim();
+    const trimmedCgpa = caCgpa.trim();
+    const parsedGpa = trimmedGpa === "" ? null : Number(trimmedGpa);
+    const parsedCgpa = trimmedCgpa === "" ? null : Number(trimmedCgpa);
+    if (
+      parsedGpa !== null &&
+      (!Number.isFinite(parsedGpa) || parsedGpa < 0 || parsedGpa > 10)
+    ) {
       setUploadError("Semester GPA must be between 0 and 10.");
       return;
     }
-    if (!Number.isFinite(parsedCgpa) || parsedCgpa < 0 || parsedCgpa > 10) {
+    if (
+      parsedCgpa !== null &&
+      (!Number.isFinite(parsedCgpa) || parsedCgpa < 0 || parsedCgpa > 10)
+    ) {
       setUploadError("Cumulative CGPA must be between 0 and 10.");
       return;
     }
@@ -1402,6 +1410,9 @@ export function SemesterDetailPage() {
       }
       setUploadError("");
       setSubmittingStep("FINAL_CA_GRADES");
+      const remarksParts: string[] = [];
+      if (parsedGpa !== null) remarksParts.push(`GPA: ${parsedGpa.toFixed(2)}`);
+      if (parsedCgpa !== null) remarksParts.push(`CGPA: ${parsedCgpa.toFixed(2)}`);
       try {
         await supabaseSemesterWorkflowApi.submitFinalCaAndGrades(
           liveBundle.workflowId,
@@ -1411,7 +1422,7 @@ export function SemesterDetailPage() {
             final_ca_max_marks: validation.validated[sub.id].max,
             grade: validation.validated[sub.id].grade,
           })),
-          `GPA: ${parsedGpa.toFixed(2)}, CGPA: ${parsedCgpa.toFixed(2)}`
+          remarksParts.length > 0 ? remarksParts.join(", ") : undefined
         );
         await reload();
         showToast("Final CA Marks & Grades submitted for Mentor approval.");
@@ -2851,12 +2862,13 @@ export function SemesterDetailPage() {
               <CardContent className="space-y-4">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <Label className="text-xs">Semester GPA</Label>
+                    <Label className="text-xs">Semester GPA (0–10, Optional here)</Label>
                     <Input
                       type="number"
                       step="0.01"
                       max={10}
                       min={0}
+                      placeholder="Optional (0.00 – 10.00)"
                       disabled={!workflow.canSubmitFinalCa}
                       value={caGpa}
                       onChange={(e) => setCaGpa(e.target.value)}
@@ -2864,12 +2876,13 @@ export function SemesterDetailPage() {
                     />
                   </div>
                   <div>
-                    <Label className="text-xs">Cumulative CGPA</Label>
+                    <Label className="text-xs">Cumulative CGPA (0–10, Optional here)</Label>
                     <Input
                       type="number"
                       step="0.01"
                       max={10}
                       min={0}
+                      placeholder="Optional (0.00 – 10.00)"
                       disabled={!workflow.canSubmitFinalCa}
                       value={caCgpa}
                       onChange={(e) => setCaCgpa(e.target.value)}
@@ -3300,6 +3313,14 @@ export function SemesterDetailPage() {
                   </div>
                 ) : (
                   <div className="space-y-2">
+                    {uploadError && (
+                      <div
+                        role="alert"
+                        className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                      >
+                        {uploadError}
+                      </div>
+                    )}
                     {stepRejection?.step === "FINAL_CA_GRADES" && (
                       <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                         Rejected by Mentor: {stepRejection.reason}
