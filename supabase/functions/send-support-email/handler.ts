@@ -134,7 +134,7 @@ function buildSupportHtml(
   const cleanAppUrl = appUrl.replace(/\/+$/, "");
   const logoUrl = `${cleanAppUrl}/assets/branding/sgi_icon.png`;
   const badge = options?.badge || "Support";
-  const badgeBg = options?.badgeBg || "#26344d";
+  const badgeBg = options?.badgeBg || "#1a1a2e";
   const preheader = options?.preheader || headline;
 
   return `<!doctype html>
@@ -142,27 +142,35 @@ function buildSupportHtml(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
   <title>${escapeHtml(headline)}</title>
+  <style>
+    @media only screen and (max-width: 600px) {
+      .sgi-shell { padding: 16px 10px !important; }
+      .sgi-pad { padding-left: 20px !important; padding-right: 20px !important; }
+      .sgi-cta { display: block !important; width: 100% !important; text-align: center !important; box-sizing: border-box !important; }
+    }
+  </style>
 </head>
-<body style="margin:0;padding:0;background-color:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1a1a2e;-webkit-font-smoothing:antialiased;">
+<body style="margin:0;padding:0;background-color:#f4f6fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;-webkit-font-smoothing:antialiased;">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">${escapeHtml(preheader)}</div>
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#eef2f7" style="background-color:#eef2f7;padding:32px 16px;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#f4f6fb" class="sgi-shell" style="background-color:#f4f6fb;padding:36px 16px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #dbe3ee;box-shadow:0 10px 28px rgba(26,26,46,0.08);">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#ffffff" style="max-width:560px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 12px 32px rgba(15,23,42,0.06);">
           <tr>
-            <td bgcolor="#e94560" style="height:4px;background-color:#e94560;background:linear-gradient(90deg,#e94560 0%,#f43f5e 60%,#1a1a2e 100%);font-size:0;line-height:0;">&nbsp;</td>
+            <td bgcolor="#e94560" style="height:4px;background-color:#e94560;background:linear-gradient(90deg,#e94560 0%,#be123c 45%,#1a1a2e 100%);font-size:0;line-height:0;">&nbsp;</td>
           </tr>
           <tr>
-            <td bgcolor="#1a1a2e" style="background-color:#1a1a2e;background:linear-gradient(135deg,#111827 0%,#1a1a2e 55%,#0f3460 100%);padding:22px 26px;color:#ffffff;">
+            <td class="sgi-pad" style="padding:22px 32px 18px;border-bottom:1px solid #eef2f7;">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td width="46" valign="middle">
-                    <img src="${escapeHtml(logoUrl)}" width="42" height="42" alt="SGI Logo" style="display:block;border-radius:10px;background-color:#ffffff;padding:4px;" />
+                  <td width="40" valign="middle">
+                    <img src="${escapeHtml(logoUrl)}" width="38" height="38" alt="SGI Logo" style="display:block;border-radius:10px;border:1px solid #e2e8f0;background-color:#ffffff;padding:2px;" />
                   </td>
-                  <td valign="middle" style="padding-left:14px;">
-                    <div style="font-size:17px;font-weight:700;letter-spacing:-0.01em;color:#ffffff;">SGI — Student Growth Index</div>
-                    <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">TH GROUPS &middot; Institutional Academic &amp; Growth Portal</div>
+                  <td valign="middle" style="padding-left:12px;">
+                    <div style="font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#1a1a2e;">SGI — Student Growth Index</div>
+                    <div style="font-size:11.5px;color:#64748b;margin-top:1px;">TH GROUPS &middot; Academic &amp; Growth Portal</div>
                   </td>
                   <td align="right" valign="middle">
                     <span style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:${escapeHtml(badgeBg)};color:#ffffff;font-size:10px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;">${escapeHtml(badge)}</span>
@@ -172,22 +180,21 @@ function buildSupportHtml(
             </td>
           </tr>
           <tr>
-            <td style="padding:28px 26px 24px;">
-              <h1 style="margin:0 0 14px;font-size:20px;line-height:1.3;font-weight:700;color:#1a1a2e;">${escapeHtml(headline)}</h1>
+            <td class="sgi-pad" style="padding:30px 32px 26px;">
+              <h1 style="margin:0 0 12px;font-size:21px;line-height:1.28;font-weight:700;letter-spacing:-0.02em;color:#0f172a;">${escapeHtml(headline)}</h1>
               ${bodyHtml}
-              <table role="presentation" cellspacing="0" cellpadding="0" style="margin-top:22px;">
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin-top:24px;">
                 <tr>
                   <td bgcolor="#1a1a2e" style="border-radius:10px;background-color:#1a1a2e;">
-                    <a href="${escapeHtml(cleanAppUrl)}" style="display:inline-block;color:#ffffff;text-decoration:none;font-weight:600;font-size:13px;padding:11px 22px;border-radius:10px;">Open SGI Portal &rarr;</a>
+                    <a href="${escapeHtml(cleanAppUrl)}" class="sgi-cta" style="display:inline-block;color:#ffffff;text-decoration:none;font-weight:700;font-size:13.5px;padding:12px 24px;border-radius:10px;">Open SGI Portal &rarr;</a>
                   </td>
                 </tr>
               </table>
             </td>
           </tr>
           <tr>
-            <td bgcolor="#f8fafc" style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:16px 26px;font-size:11px;line-height:1.6;color:#64748b;">
-              Sent securely by <strong>SGI — Student Growth Index</strong> (TH GROUPS) &middot; Official Institutional Notification.<br />
-              Do not reply to this message with passwords, OTPs, or access tokens.
+            <td bgcolor="#f8fafc" class="sgi-pad" style="background-color:#f8fafc;border-top:1px solid #eef2f7;padding:16px 32px;font-size:11.5px;line-height:1.6;color:#64748b;">
+              Sent securely by <strong style="color:#1a1a2e;">SGI — Student Growth Index</strong> (TH GROUPS) &middot; Do not reply with passwords or tokens.
             </td>
           </tr>
         </table>

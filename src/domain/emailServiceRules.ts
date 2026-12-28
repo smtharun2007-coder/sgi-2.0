@@ -140,40 +140,41 @@ export function renderSgiEmailTemplate(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
   <title>${escapeHtml(headline)}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
+<body style="margin:0;padding:0;background-color:#f4f6fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;-webkit-font-smoothing:antialiased;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#f4f6fb" style="background-color:#f4f6fb;padding:36px 16px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #dbe3ee;box-shadow:0 10px 28px rgba(26,26,46,0.08);">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#ffffff" style="max-width:560px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 12px 32px rgba(15,23,42,0.06);">
           <tr>
-            <td bgcolor="#e94560" style="height:4px;background-color:#e94560;background:linear-gradient(90deg,#e94560 0%,#f43f5e 60%,#1a1a2e 100%);font-size:0;line-height:0;">&nbsp;</td>
+            <td bgcolor="#e94560" style="height:4px;background-color:#e94560;background:linear-gradient(90deg,#e94560 0%,#be123c 45%,#1a1a2e 100%);font-size:0;line-height:0;">&nbsp;</td>
           </tr>
           <tr>
-            <td bgcolor="#1a1a2e" style="background-color:#1a1a2e;background:linear-gradient(135deg,#111827 0%,#1a1a2e 55%,#0f3460 100%);padding:24px 28px;color:#ffffff;">
+            <td style="padding:22px 32px 18px;border-bottom:1px solid #eef2f7;">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td width="48" valign="middle">
-                    <img src="${escapeHtml(logoUrl)}" alt="SGI Logo" width="42" height="42" style="display:block;border-radius:10px;background:#ffffff;padding:4px;" />
+                  <td width="40" valign="middle">
+                    <img src="${escapeHtml(logoUrl)}" alt="SGI Logo" width="38" height="38" style="display:block;border-radius:10px;border:1px solid #e2e8f0;background:#ffffff;padding:2px;" />
                   </td>
-                  <td valign="middle" style="padding-left:14px;">
-                    <div style="font-size:17px;font-weight:700;letter-spacing:-0.01em;color:#ffffff;">SGI — Student Growth Index</div>
-                    <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">TH GROUPS · Institutional Academic &amp; Growth Portal</div>
+                  <td valign="middle" style="padding-left:12px;">
+                    <div style="font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#1a1a2e;">SGI — Student Growth Index</div>
+                    <div style="font-size:11.5px;color:#64748b;margin-top:1px;">TH GROUPS &middot; Academic &amp; Growth Portal</div>
                   </td>
                 </tr>
               </table>
             </td>
           </tr>
           <tr>
-            <td style="padding:28px;">
-              <h1 style="margin:0 0 14px;font-size:20px;line-height:1.3;font-weight:700;color:#0f172a;">${escapeHtml(headline)}</h1>
+            <td style="padding:30px 32px 26px;">
+              <h1 style="margin:0 0 12px;font-size:21px;line-height:1.28;font-weight:700;letter-spacing:-0.02em;color:#0f172a;">${escapeHtml(headline)}</h1>
               ${bodyHtml}
             </td>
           </tr>
           <tr>
-            <td style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:18px 28px;font-size:11px;line-height:1.6;color:#64748b;">
-              Sent securely by <strong>SGI — Student Growth Index</strong> (TH GROUPS). For your protection, never share verification links, OTPs, or recovery URLs with anyone.
+            <td bgcolor="#f8fafc" style="background-color:#f8fafc;border-top:1px solid #eef2f7;padding:16px 32px;font-size:11.5px;line-height:1.6;color:#64748b;">
+              Sent securely by <strong style="color:#1a1a2e;">SGI — Student Growth Index</strong> (TH GROUPS). For your protection, never share verification links, OTPs, or recovery URLs with anyone.
             </td>
           </tr>
         </table>

@@ -284,7 +284,7 @@ describe("emailServiceRules", () => {
       expect(html).toContain("SGI — Student Growth Index");
       expect(html).toContain("TH GROUPS");
       expect(html).toContain("{{ .SiteURL }}/assets/branding/sgi_icon.png");
-      expect(html).toContain('bgcolor="#1a1a2e"');
+      expect(html).toContain("#1a1a2e");
       expect(html).toContain('bgcolor="#e94560"');
       for (const token of check.tokens) {
         expect(html).toContain(token);
