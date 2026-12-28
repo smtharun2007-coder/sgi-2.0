@@ -3,7 +3,6 @@ import { CheckCircle2, Info, Lock, Printer } from "lucide-react";
 import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import {
   CartesianGrid,
-  Legend,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -110,6 +109,36 @@ function SectionHeading({ children }: { children: React.ReactNode }) {
 }
 
 const PRINT_CHART_DESKTOP_WIDTH = 700;
+
+function ReportChartLegend({
+  items,
+}: {
+  items: Array<{ label: string; color: string }>;
+}) {
+  return (
+    <div className="mt-1 mb-3 flex flex-wrap items-center justify-center gap-x-6 gap-y-1.5 text-[11px] font-semibold">
+      {items.map((item) => (
+        <span key={item.label} className="inline-flex items-center gap-2">
+          <span className="inline-flex items-center" aria-hidden="true">
+            <span
+              className="h-[2.5px] w-3 rounded-full"
+              style={{ backgroundColor: item.color }}
+            />
+            <span
+              className="-mx-1 h-2.5 w-2.5 rounded-full border-2 bg-white"
+              style={{ borderColor: item.color }}
+            />
+            <span
+              className="h-[2.5px] w-3 rounded-full"
+              style={{ backgroundColor: item.color }}
+            />
+          </span>
+          <span style={{ color: item.color }}>{item.label}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
 
 function PrintableReportChart({
   height,
@@ -1720,21 +1749,28 @@ export function ReportsPage() {
 
               {/* CAT Performance Line Chart */}
               {semesterCatChartData.length > 0 && (
-                <div className="sgi-print-avoid-break mt-6 w-full min-w-0 overflow-hidden print:mt-7 print:overflow-visible">
+                <div className="sgi-print-avoid-break mt-6 w-full min-w-0 overflow-hidden print:mt-8 print:overflow-visible">
                   <SectionHeading>CAT Performance Chart</SectionHeading>
+                  <ReportChartLegend
+                    items={[
+                      { label: "CAT 1", color: "#e94560" },
+                      { label: "CAT 2", color: "#1a1a2e" },
+                      { label: "CAT 3", color: "#f5a623" },
+                    ]}
+                  />
                   <PrintableReportChart
-                    height={300}
-                    printHeight={305}
+                    height={275}
+                    printHeight={275}
                     renderLineChart={(dimensions) => (
                       <LineChart
                         width={dimensions?.width}
                         height={dimensions?.height}
                         data={semesterCatChartData}
                         margin={{
-                          top: 8,
+                          top: 10,
                           right: 18,
                           left: dimensions ? 26 : 14,
-                          bottom: 12,
+                          bottom: 8,
                         }}
                       >
                         <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -1752,12 +1788,6 @@ export function ReportsPage() {
                         />
                         <YAxis width={36} domain={[0, 100]} tick={{ fontSize: 10, fill: "#333" }} />
                         <Tooltip />
-                        <Legend
-                          verticalAlign="top"
-                          align="center"
-                          height={30}
-                          wrapperStyle={{ paddingBottom: 6 }}
-                        />
                         <Line
                           type="monotone"
                           dataKey="cat1"
@@ -1971,15 +2001,22 @@ export function ReportsPage() {
 
               <div className="sgi-print-avoid-break w-full min-w-0 overflow-hidden print:overflow-visible">
                 <SectionHeading>Performance Chart</SectionHeading>
+                <ReportChartLegend
+                  items={[
+                    { label: "GPA", color: "#2563eb" },
+                    { label: "CGPA", color: "#27ae60" },
+                    { label: "SGI", color: "#e94560" },
+                  ]}
+                />
                 <PrintableReportChart
-                  height={285}
-                  printHeight={300}
+                  height={265}
+                  printHeight={275}
                   renderLineChart={(dimensions) => (
                     <LineChart
                       width={dimensions?.width}
                       height={dimensions?.height}
                       data={allTrends}
-                      margin={{ top: 8, right: 18, left: 6, bottom: 10 }}
+                      margin={{ top: 10, right: 18, left: 6, bottom: 8 }}
                     >
                       <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                       <XAxis
@@ -1989,12 +2026,6 @@ export function ReportsPage() {
                       />
                       <YAxis width={36} domain={[0, 10]} tick={{ fontSize: 10.5, fill: "#333" }} />
                       <Tooltip />
-                      <Legend
-                        verticalAlign="top"
-                        align="center"
-                        height={30}
-                        wrapperStyle={{ paddingBottom: 6 }}
-                      />
                       <Line type="monotone" dataKey="gpa" name="GPA" stroke="#2563eb" strokeWidth={2.2} dot={{ r: 4 }} isAnimationActive={false} />
                       <Line type="monotone" dataKey="cgpa" name="CGPA" stroke="#27ae60" strokeWidth={2.2} dot={{ r: 4 }} isAnimationActive={false} />
                       <Line type="monotone" dataKey="sgi" name="SGI" stroke="#e94560" strokeWidth={2.6} dot={{ r: 4.5 }} isAnimationActive={false} />
