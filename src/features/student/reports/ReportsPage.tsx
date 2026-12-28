@@ -109,6 +109,36 @@ function SectionHeading({ children }: { children: React.ReactNode }) {
   );
 }
 
+const PRINT_CHART_DESKTOP_WIDTH = 700;
+
+function PrintableReportChart({
+  height,
+  renderLineChart,
+}: {
+  height: number;
+  renderLineChart: (fixedDimensions?: { width: number; height: number }) => React.ReactElement;
+}) {
+  return (
+    <div className="my-3 w-full min-w-0">
+      <div
+        className="sgi-print-chart-screen w-full min-w-0 overflow-hidden"
+        style={{ height }}
+      >
+        <ResponsiveContainer width="100%" height="100%">
+          {renderLineChart()}
+        </ResponsiveContainer>
+      </div>
+      <div
+        aria-hidden="true"
+        className="sgi-print-chart-desktop pointer-events-none fixed left-0 top-0 -z-10 overflow-hidden opacity-0"
+        style={{ width: PRINT_CHART_DESKTOP_WIDTH, height }}
+      >
+        {renderLineChart({ width: PRINT_CHART_DESKTOP_WIDTH, height })}
+      </div>
+    </div>
+  );
+}
+
 export function ReportsPage() {
   const { session } = useMockAuth();
   const isLiveSupabase = session?.authMode === "supabase";
@@ -1658,9 +1688,12 @@ export function ReportsPage() {
               {semesterCatChartData.length > 0 && (
                 <div className="sgi-print-avoid-break w-full min-w-0 overflow-hidden print:overflow-visible">
                   <SectionHeading>CAT Performance Chart</SectionHeading>
-                  <div className="my-3 h-[240px] w-full min-w-0 overflow-hidden print:overflow-visible">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <PrintableReportChart
+                    height={240}
+                    renderLineChart={(dimensions) => (
                       <LineChart
+                        width={dimensions?.width}
+                        height={dimensions?.height}
                         data={semesterCatChartData}
                         margin={{ top: 8, right: 12, left: -14, bottom: 20 }}
                       >
@@ -1704,8 +1737,8 @@ export function ReportsPage() {
                           isAnimationActive={false}
                         />
                       </LineChart>
-                    </ResponsiveContainer>
-                  </div>
+                    )}
+                  />
                 </div>
               )}
 
@@ -1889,9 +1922,15 @@ export function ReportsPage() {
 
               <div className="sgi-print-avoid-break w-full min-w-0 overflow-hidden print:overflow-visible">
                 <SectionHeading>Performance Chart</SectionHeading>
-                <div className="my-3 h-[230px] w-full min-w-0 overflow-hidden print:overflow-visible">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={allTrends} margin={{ top: 8, right: 14, left: -14, bottom: 8 }}>
+                <PrintableReportChart
+                  height={230}
+                  renderLineChart={(dimensions) => (
+                    <LineChart
+                      width={dimensions?.width}
+                      height={dimensions?.height}
+                      data={allTrends}
+                      margin={{ top: 8, right: 14, left: -14, bottom: 8 }}
+                    >
                       <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                       <XAxis dataKey="semester" tick={{ fontSize: 10, fill: "#333" }} />
                       <YAxis width={34} domain={[0, 10]} tick={{ fontSize: 10, fill: "#333" }} />
@@ -1901,8 +1940,8 @@ export function ReportsPage() {
                       <Line type="monotone" dataKey="cgpa" name="CGPA" stroke="#27ae60" strokeWidth={2} isAnimationActive={false} />
                       <Line type="monotone" dataKey="sgi" name="SGI" stroke="#e94560" strokeWidth={2.5} isAnimationActive={false} />
                     </LineChart>
-                  </ResponsiveContainer>
-                </div>
+                  )}
+                />
               </div>
             </div>
           )}
