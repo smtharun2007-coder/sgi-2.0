@@ -306,7 +306,7 @@ export function MentorCodingProfilesPage() {
         <div className="space-y-6">
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Assigned Students" value={`${liveStudents.length}`} subtext="Live cohort roster" icon={Users} />
-            <KpiCard label="Connected Profiles" value={`${liveProfiles.length}`} subtext="LeetCode, HackerRank & GitHub" icon={Code2} />
+            <KpiCard label="Connected Profiles" value={`${liveProfiles.length}`} subtext="LeetCode, HackerRank, CodeChef & GitHub" icon={Code2} />
             <KpiCard label="Manual Claims" value={`${liveClaims.length}`} subtext={`${pendingClaims.length} pending review`} icon={Award} />
             <KpiCard label="Pending Queue" value={`${pendingClaims.length}`} subtext="Student verification proofs" icon={ShieldCheck} />
           </section>
@@ -425,7 +425,7 @@ export function MentorCodingProfilesPage() {
                   {liveProfiles.filter((p) => p.studentRollNo === activeLiveStudent.rollNo).length === 0 ? (
                     <EmptyState
                       title="No coding profiles linked yet"
-                      description="This student has not linked LeetCode, HackerRank, or GitHub profiles yet."
+                      description="This student has not linked LeetCode, HackerRank, CodeChef, or GitHub profiles yet."
                     />
                   ) : (
                     liveProfiles
@@ -633,7 +633,7 @@ export function MentorCodingProfilesPage() {
           <KpiCard
             label="Connected Profiles"
             value={`${connectedPlatformAccounts}`}
-            subtext="Across LeetCode, HackerRank, GitHub"
+            subtext="Across LeetCode, HackerRank, CodeChef, GitHub"
             badgeText="Read-Only Mentor View"
             badgeTone="positive"
             icon={Code2}
@@ -703,6 +703,7 @@ export function MentorCodingProfilesPage() {
                         <TableHead>Student</TableHead>
                         <TableHead>LeetCode</TableHead>
                         <TableHead>HackerRank</TableHead>
+                        <TableHead>CodeChef</TableHead>
                         <TableHead>GitHub</TableHead>
                         <TableHead>Last Sync</TableHead>
                         <TableHead className="text-right">Action</TableHead>
@@ -713,9 +714,15 @@ export function MentorCodingProfilesPage() {
                         const recs = getStudentPlatformRecords(storeState, stu.rollNo);
                         const lc = recs.find((r) => r.platform === "LeetCode")!;
                         const hr = recs.find((r) => r.platform === "HackerRank")!;
+                        const cc = recs.find((r) => r.platform === "CodeChef")!;
                         const gh = recs.find((r) => r.platform === "GitHub")!;
                         const latestSync =
-                          [lc.lastSuccessfulSyncAt, hr.lastSuccessfulSyncAt, gh.lastSuccessfulSyncAt]
+                          [
+                            lc.lastSuccessfulSyncAt,
+                            hr.lastSuccessfulSyncAt,
+                            cc.lastSuccessfulSyncAt,
+                            gh.lastSuccessfulSyncAt,
+                          ]
                             .filter(Boolean)
                             .sort()
                             .pop() ?? null;
@@ -753,6 +760,18 @@ export function MentorCodingProfilesPage() {
                                       hr.hackerrank.totalCertifications !== undefined
                                         ? ` · ${hr.hackerrank.totalCertifications} certs`
                                         : ""}
+                                    </div>
+                                  )}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              <div className="space-y-1">
+                                <SyncStatusBadge status={cc.syncStatus} />
+                                {cc.codechef?.currentRating !== null &&
+                                  cc.codechef?.currentRating !== undefined && (
+                                    <div className="font-mono text-[11px]">
+                                      {cc.codechef.currentRating}
+                                      {cc.codechef.stars ? ` (${cc.codechef.stars})` : ""}
                                     </div>
                                   )}
                               </div>

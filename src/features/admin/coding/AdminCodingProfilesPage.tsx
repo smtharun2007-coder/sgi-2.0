@@ -7,6 +7,7 @@ import {
   Code2,
   FolderGit2,
   RefreshCw,
+  Trophy,
   Users,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
@@ -180,6 +181,7 @@ export function AdminCodingProfilesPage() {
   const metrics = React.useMemo(() => {
     let lcConnected = 0;
     let hrConnected = 0;
+    let ccConnected = 0;
     let ghConnected = 0;
     let noneConnectedStudents = 0;
     let syncedCount = 0;
@@ -194,6 +196,7 @@ export function AdminCodingProfilesPage() {
         if (r.profileUrl) {
           if (r.platform === "LeetCode") lcConnected += 1;
           if (r.platform === "HackerRank") hrConnected += 1;
+          if (r.platform === "CodeChef") ccConnected += 1;
           if (r.platform === "GitHub") ghConnected += 1;
         }
         if (r.syncStatus === "Synced") syncedCount += 1;
@@ -205,6 +208,7 @@ export function AdminCodingProfilesPage() {
     return {
       lcConnected,
       hrConnected,
+      ccConnected,
       ghConnected,
       noneConnectedStudents,
       syncedCount,
@@ -323,7 +327,7 @@ export function AdminCodingProfilesPage() {
         <div className="space-y-6">
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Registered Students" value={`${liveStudents.length}`} subtext="Active profiles" icon={Users} />
-            <KpiCard label="Connected Profiles" value={`${liveProfiles.length}`} subtext="LeetCode / HackerRank / GitHub" icon={Code2} />
+            <KpiCard label="Connected Profiles" value={`${liveProfiles.length}`} subtext="LeetCode / HackerRank / CodeChef / GitHub" icon={Code2} />
             <KpiCard label="Synced Snapshots" value={`${syncedCount}`} subtext={`${failedCount} failed`} icon={Activity} />
             <KpiCard label="Manual Claims" value={`${liveClaims.length}`} subtext={`${liveClaims.filter((c) => c.status === "Student Submitted").length} pending`} icon={Award} />
           </section>
@@ -520,7 +524,7 @@ export function AdminCodingProfilesPage() {
           <ReadOnlyPreviewBanner moduleName="Coding Profiles Monitor" />
         )}
         {/* Summary KPI Cards */}
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           <KpiCard
             label="LeetCode Connected"
             value={`${metrics.lcConnected}`}
@@ -536,6 +540,14 @@ export function AdminCodingProfilesPage() {
             badgeText={`${Math.round((metrics.hrConnected / Math.max(directory.length, 1)) * 100)}%`}
             badgeTone="neutral"
             icon={Award}
+          />
+          <KpiCard
+            label="CodeChef Connected"
+            value={`${metrics.ccConnected}`}
+            subtext={`of ${directory.length} students`}
+            badgeText={`${Math.round((metrics.ccConnected / Math.max(directory.length, 1)) * 100)}%`}
+            badgeTone="neutral"
+            icon={Trophy}
           />
           <KpiCard
             label="GitHub Connected"
@@ -692,6 +704,7 @@ export function AdminCodingProfilesPage() {
                   <option value="All">All Platforms</option>
                   <option value="LeetCode">LeetCode</option>
                   <option value="HackerRank">HackerRank</option>
+                  <option value="CodeChef">CodeChef</option>
                   <option value="GitHub">GitHub</option>
                 </select>
               </div>
@@ -737,6 +750,7 @@ export function AdminCodingProfilesPage() {
                     <TableHead>Dept / Batch No</TableHead>
                     <TableHead>LeetCode</TableHead>
                     <TableHead>HackerRank</TableHead>
+                    <TableHead>CodeChef</TableHead>
                     <TableHead>GitHub</TableHead>
                     <TableHead>Last Sync</TableHead>
                     <TableHead className="text-right">Details</TableHead>
@@ -747,9 +761,15 @@ export function AdminCodingProfilesPage() {
                     const recs = getStudentPlatformRecords(storeState, stu.rollNo);
                     const lc = recs.find((r) => r.platform === "LeetCode")!;
                     const hr = recs.find((r) => r.platform === "HackerRank")!;
+                    const cc = recs.find((r) => r.platform === "CodeChef")!;
                     const gh = recs.find((r) => r.platform === "GitHub")!;
                     const latest =
-                      [lc.lastSuccessfulSyncAt, hr.lastSuccessfulSyncAt, gh.lastSuccessfulSyncAt]
+                      [
+                        lc.lastSuccessfulSyncAt,
+                        hr.lastSuccessfulSyncAt,
+                        cc.lastSuccessfulSyncAt,
+                        gh.lastSuccessfulSyncAt,
+                      ]
                         .filter(Boolean)
                         .sort()
                         .pop() ?? null;
@@ -769,6 +789,9 @@ export function AdminCodingProfilesPage() {
                         </TableCell>
                         <TableCell>
                           <SyncStatusBadge status={hr.syncStatus} />
+                        </TableCell>
+                        <TableCell>
+                          <SyncStatusBadge status={cc.syncStatus} />
                         </TableCell>
                         <TableCell>
                           <SyncStatusBadge status={gh.syncStatus} />

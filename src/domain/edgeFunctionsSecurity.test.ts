@@ -23,11 +23,13 @@ import { handleSendSupportEmail } from "../../supabase/functions/send-support-em
 import {
   clearHackerRankPublicCache,
   EXTERNAL_PROVIDER_TIMEOUT_MS,
+  fetchCodeChefPublic,
   fetchGitHubPublic,
   fetchHackerRankPublic,
   fetchLeetCodePublic,
   HACKERRANK_PUBLIC_CACHE_TTL_MS,
   handleSyncCodingProfiles,
+  parseCodeChefProfileHtml,
   syncProfileRow,
 } from "../../supabase/functions/sync-coding-profiles/handler";
 
@@ -3416,5 +3418,185 @@ describe("Supabase Edge Functions Deployment-Readiness Security & Telemetry", ()
       clearHackerRankPublicCache();
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it("parses and syncs CodeChef public profile HTML (sums, streak, daily total, badges, certificates), LeetCode badges, and HackerRank certificates", async () => {
+    const nowMs = Date.UTC(2026, 11, 28, 6, 0, 0);
+    const sampleHtml = `
+      <html>
+        <script>
+          jQuery.extend(Drupal.settings, {"currentUser":"tharun_cc","date_versus_rating":{"all":[{"code":"START149B","name":"Starters 149","rating":1780,"rank":"210","end_date":"2026-11-15"},{"code":"START150B","name":"Starters 150","rating":1842,"rank":"145","end_date":"2026-11-22"}]}});
+          var userDailySubmissionsStats = [{"date":"2026-12-26","value":2},{"date":"2026-12-27","value":3},{"date":"2026-12-28","value":4}];
+        </script>
+        <span class='rating'>4&#9733;</span><span class='m-username--link'>tharun_cc</span>
+        <div class="contest-participated-count">No. of Contests Participated: <b>19</b></div>
+        <section class="rating-data-section problems-solved">
+          <h3>Learning Paths (1)</h3>
+          <div class='content'><h5>Python for Problem Solving</h5></div>
+          <h3>Practice Paths (0) </h3><p>None</p>
+          <h3>Total Problems Solved: 185</h3>
+        </section>
+        <div class="rating-number"> 1842 </div>
+        <small>(Highest Rating 1905)</small>
+        <div class="rating-ranks"><ul>
+          <li><a href="/ratings/all"><strong> 4210 </strong></a> Global Rank</li>
+          <li><a href="/ratings/all?filterBy=Country%3DIndia"><strong> 3120 </strong></a> Country Rank</li>
+        </ul></div>
+        <div class='widget badges'>
+          <h4>Badges</h4>
+          <div class='badge'>
+            <div class='badge__image'><img src='https://cdn.codechef.com/images/badges/streak/bronze.svg' alt='Daily Streak - Bronze Badge'/></div>
+            <div><p class='badge__title'>Daily Streak - Bronze Badge</p><p class='badge__description'>Received for maintaining a streak of <span class='badge__goal'>5</span> days</p></div>
+          </div>
+        </div>
+        <a href='/certificates/cert123'>DSA Skill Certificate</a>
+        <div class="widget recent-activity"><h4>Recent Activity</h4></div>
+      </html>
+    `;
+
+    const parsed = parseCodeChefProfileHtml(
+      sampleHtml,
+      "tharun_cc",
+      "https://www.codechef.com/users/tharun_cc",
+      nowMs
+    );
+    expect(parsed).toMatchObject({
+      username: "tharun_cc",
+      currentRating: 1842,
+      highestRating: 1905,
+      stars: "4★",
+      globalRank: 4210,
+      countryRank: 3120,
+      totalSolved: 185,
+      contestsParticipated: 19,
+      currentStreakDays: 3,
+      maxStreakDays: 3,
+      dailySubmissionsTotal: 9,
+      activeDaysCount: 3,
+      totalBadges: 1,
+      totalCertificates: 2,
+    });
+    expect((parsed as any).badges?.[0]).toMatchObject({
+      title: "Daily Streak - Bronze Badge",
+      description: "Received for maintaining a streak of 5 days",
+    });
+    expect((parsed as any).certificates?.[0]).toMatchObject({
+      title: "DSA Skill Certificate",
+      verifyUrl: "https://www.codechef.com/certificates/cert123",
+    });
+    expect((parsed as any).recentContests?.[0]?.name).toBe("Starters 150");
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL) => {
+      const u = String(url);
+      if (u.includes("/users/tharun_cc")) {
+        return new Response(sampleHtml, { status: 200 });
+      }
+      if (u.includes("/users/missing_cc")) {
+        return new Response("<html><title>CodeChef Home</title></html>", { status: 200 });
+      }
+      if (u.includes("leetcode.com/graphql")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              matchedUser: {
+                username: "lc_badge_user",
+                submitStats: {
+                  acSubmissionNum: [{ difficulty: "All", count: 42 }],
+                },
+                userCalendar: { streak: 5 },
+                badges: [
+                  {
+                    id: "101",
+                    name: "Knight",
+                    displayName: "Knight",
+                    category: "COMPETITION",
+                    creationDate: "2026-11-10",
+                    icon: "/static/images/badges/knight.png",
+                  },
+                ],
+              },
+              userContestRanking: { rating: 1920 },
+              recentAcSubmissionList: [],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/rest/contests/master/hackers/hr_cert/profile")) {
+        return new Response(JSON.stringify({ model: { username: "hr_cert" } }), { status: 200 });
+      }
+      if (u.includes("/rest/hackers/hr_cert/badges")) {
+        return new Response(JSON.stringify({ models: [] }), { status: 200 });
+      }
+      if (u.includes("hacker_certificate?username=hr_cert")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "1ada3aaf8a85",
+                attributes: {
+                  status: "test_passed",
+                  alloted_at: "2020-09-10T17:08:58.000Z",
+                  completed_at: null,
+                  certificates: ["Python (Basic)"],
+                  certificate: {
+                    label: "Python",
+                    level: "Basic",
+                    description: "Covers Scalar Types and Control Flow",
+                  },
+                  certificate_image: "https://downloads.hackerrank.com/certificates/1ada3aaf8a85",
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("", { status: 429 });
+    }) as unknown as typeof fetch;
+
+    try {
+      const ok = await fetchCodeChefPublic("tharun_cc", "https://www.codechef.com/users/tharun_cc", nowMs);
+      expect(ok.status).toBe("Synced");
+      expect(ok.codechef?.currentRating).toBe(1842);
+
+      const lcBadgesRes = await fetchLeetCodePublic("lc_badge_user", "https://leetcode.com/u/lc_badge_user/", nowMs);
+      expect(lcBadgesRes.status).toBe("Synced");
+      expect(lcBadgesRes.leetcode?.totalBadges).toBe(1);
+      expect((lcBadgesRes.leetcode?.badges as any[])?.[0]).toMatchObject({
+        name: "Knight",
+        category: "COMPETITION",
+        iconUrl: "https://leetcode.com/static/images/badges/knight.png",
+      });
+
+      clearHackerRankPublicCache();
+      const hrCertRes = await fetchHackerRankPublic("hr_cert", "https://www.hackerrank.com/profile/hr_cert", { useCache: false });
+      expect(hrCertRes.status).toBe("Synced");
+      expect((hrCertRes.hackerrank?.certifications as any[])?.[0]).toMatchObject({
+        id: "1ada3aaf8a85",
+        title: "Python (Basic)",
+        description: "Covers Scalar Types and Control Flow",
+        completedAt: "2020-09-10T17:08:58.000Z",
+      });
+
+      const missing = await fetchCodeChefPublic("missing_cc", "https://www.codechef.com/users/missing_cc", nowMs);
+      expect(missing.status).toBe("Data Unavailable");
+
+      const rateLimited = await fetchCodeChefPublic("rate_cc", "https://www.codechef.com/users/rate_cc", nowMs);
+      expect(rateLimited.status).toBe("Sync Failed");
+    } finally {
+      clearHackerRankPublicCache();
+      globalThis.fetch = originalFetch;
+    }
+
+    const sql0045 = fs.readFileSync(
+      path.join(process.cwd(), "supabase/migrations/202612060045_add_codechef_coding_platform.sql"),
+      "utf8"
+    );
+    expect(sql0045).toContain("CHECK (platform IN ('LeetCode', 'HackerRank', 'GitHub', 'CodeChef'))");
+    expect(sql0045).toContain("CREATE OR REPLACE FUNCTION public.connect_student_coding_profile");
+    expect(sql0045).toContain("ELSIF v_platform = 'CodeChef' THEN");
+    expect(sql0045).toContain("CREATE OR REPLACE FUNCTION public.disconnect_student_coding_profile");
   });
 });

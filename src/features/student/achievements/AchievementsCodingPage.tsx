@@ -8,6 +8,7 @@ import {
   Paperclip,
   RefreshCw,
   ShieldCheck,
+  Trophy,
   Upload,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
@@ -68,6 +69,9 @@ import {
   canMutatePreviewModule,
   ReadOnlyPreviewBanner,
 } from "@/features/shared/PreviewReadOnlyGuard";
+import {
+  CODING_PLATFORMS,
+} from "@/domain/codingProfileRules";
 import type { CodingPlatform } from "@/types/coding";
 
 function readImageAsDataUrl(file: File): Promise<string> {
@@ -124,6 +128,7 @@ export function AchievementsCodingPage() {
   const [liveDraftUrls, setLiveDraftUrls] = React.useState<Record<CodingPlatform, string>>({
     LeetCode: "",
     HackerRank: "",
+    CodeChef: "",
     GitHub: "",
   });
   const [livePlatformBusy, setLivePlatformBusy] = React.useState<CodingPlatform | null>(null);
@@ -134,6 +139,7 @@ export function AchievementsCodingPage() {
     setLiveDraftUrls({
       LeetCode: recs.find((r) => r.platform === "LeetCode")?.profileUrl ?? "",
       HackerRank: recs.find((r) => r.platform === "HackerRank")?.profileUrl ?? "",
+      CodeChef: recs.find((r) => r.platform === "CodeChef")?.profileUrl ?? "",
       GitHub: recs.find((r) => r.platform === "GitHub")?.profileUrl ?? "",
     });
   }, [isLiveStudent, liveCodingBundle]);
@@ -167,7 +173,7 @@ export function AchievementsCodingPage() {
   const records = React.useMemo(
     () =>
       isLiveMode || !storeState
-        ? (["LeetCode", "HackerRank", "GitHub"] as const).map((platform) => ({
+        ? CODING_PLATFORMS.map((platform) => ({
             studentRollNo,
             platform,
             profileUrl: null,
@@ -181,17 +187,20 @@ export function AchievementsCodingPage() {
             leetcode: null,
             hackerrank: null,
             github: null,
+            codechef: null,
           }))
         : getStudentPlatformRecords(storeState, studentRollNo),
     [isLiveMode, storeState, studentRollNo]
   );
   const lcRec = records.find((r) => r.platform === "LeetCode")!;
   const hrRec = records.find((r) => r.platform === "HackerRank")!;
+  const ccRec = records.find((r) => r.platform === "CodeChef")!;
   const ghRec = records.find((r) => r.platform === "GitHub")!;
 
   const [draftUrls, setDraftUrls] = React.useState<Record<CodingPlatform, string>>(() => ({
     LeetCode: lcRec.profileUrl ?? "",
     HackerRank: hrRec.profileUrl ?? "",
+    CodeChef: ccRec.profileUrl ?? "",
     GitHub: ghRec.profileUrl ?? "",
   }));
 
@@ -199,9 +208,10 @@ export function AchievementsCodingPage() {
     setDraftUrls({
       LeetCode: lcRec.profileUrl ?? "",
       HackerRank: hrRec.profileUrl ?? "",
+      CodeChef: ccRec.profileUrl ?? "",
       GitHub: ghRec.profileUrl ?? "",
     });
-  }, [lcRec.profileUrl, hrRec.profileUrl, ghRec.profileUrl]);
+  }, [lcRec.profileUrl, hrRec.profileUrl, ccRec.profileUrl, ghRec.profileUrl]);
 
   const [previewGuardianSettings, setPreviewGuardianSettings] = React.useState(() =>
     createDefaultLeetCodeStreakSettings(studentRollNo || "PREVIEW")
@@ -431,6 +441,35 @@ export function AchievementsCodingPage() {
         ].join(" · ")
       : "Badges/stars unavailable; manual proof supported";
 
+  const ccValue = !ccRec.profileUrl
+    ? "Not Connected"
+    : ccRec.codechef?.currentRating !== null && ccRec.codechef?.currentRating !== undefined
+      ? String(ccRec.codechef.currentRating)
+      : ccRec.codechef?.totalSolved !== null && ccRec.codechef?.totalSolved !== undefined
+        ? `${ccRec.codechef.totalSolved} Solved`
+        : "Unavailable";
+  const ccSubtext = !ccRec.profileUrl
+    ? "Connect CodeChef URL below"
+    : ccRec.codechef
+      ? [
+          ...(ccRec.codechef.stars ? [ccRec.codechef.stars] : []),
+          ...(ccRec.codechef.totalSolved !== null && ccRec.codechef.totalSolved !== undefined
+            ? [`${ccRec.codechef.totalSolved} solved`]
+            : []),
+          ...(ccRec.codechef.currentStreakDays !== null &&
+          ccRec.codechef.currentStreakDays !== undefined
+            ? [`${ccRec.codechef.currentStreakDays}d streak`]
+            : []),
+          ...(ccRec.codechef.totalBadges !== null && ccRec.codechef.totalBadges !== undefined
+            ? [`${ccRec.codechef.totalBadges} badges`]
+            : []),
+          ...(ccRec.codechef.totalCertificates !== null &&
+          ccRec.codechef.totalCertificates !== undefined
+            ? [`${ccRec.codechef.totalCertificates} certs`]
+            : []),
+        ].join(" · ") || "Sync snapshot or submit proof below"
+      : "Connect CodeChef URL below";
+
   const ghValue = !ghRec.profileUrl
     ? "Not Connected"
     : ghRec.github?.publicRepoCount !== null && ghRec.github?.publicRepoCount !== undefined
@@ -447,7 +486,7 @@ export function AchievementsCodingPage() {
       return (
         <AppShell
           title="Coding Profiles"
-          subtitle="LeetCode, HackerRank & GitHub Algorithmic Practice Overview"
+          subtitle="LeetCode, HackerRank, CodeChef & GitHub Algorithmic Practice Overview"
           breadcrumbs={[
             { label: "Student Portal", to: "/dashboard" },
             { label: "Coding Profiles" },
@@ -462,7 +501,7 @@ export function AchievementsCodingPage() {
       return (
         <AppShell
           title="Coding Profiles"
-          subtitle="LeetCode, HackerRank & GitHub Algorithmic Practice Overview"
+          subtitle="LeetCode, HackerRank, CodeChef & GitHub Algorithmic Practice Overview"
           breadcrumbs={[
             { label: "Student Portal", to: "/dashboard" },
             { label: "Coding Profiles" },
@@ -477,6 +516,7 @@ export function AchievementsCodingPage() {
     const liveClaims = liveCodingBundle?.claims ?? [];
     const liveLc = liveRecords.find((r) => r.platform === "LeetCode");
     const liveHr = liveRecords.find((r) => r.platform === "HackerRank");
+    const liveCc = liveRecords.find((r) => r.platform === "CodeChef");
     const liveGh = liveRecords.find((r) => r.platform === "GitHub");
     const liveAnyConnected = liveRecords.some((r) => Boolean(r.profileUrl));
 
@@ -636,7 +676,7 @@ export function AchievementsCodingPage() {
     return (
       <AppShell
         title="Coding Profiles"
-        subtitle="LeetCode, HackerRank & GitHub Algorithmic Practice Overview"
+        subtitle="LeetCode, HackerRank, CodeChef & GitHub Algorithmic Practice Overview"
         breadcrumbs={[
           { label: "Student Portal", to: "/dashboard" },
           { label: "Coding Profiles" },
@@ -650,9 +690,9 @@ export function AchievementsCodingPage() {
                 <span>Live Supabase Coding Snapshots · {studentRollNo}</span>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                Connect your public LeetCode, HackerRank, and GitHub profile URLs below. Refreshes
-                sync via the server-side sync-coding-profiles Edge Function; Coding Profiles remain
-                independent and never auto-alter SGI scores.
+                Connect your public LeetCode, HackerRank, CodeChef, and GitHub profile URLs below.
+                Refreshes sync via the server-side sync-coding-profiles Edge Function; Coding
+                Profiles remain independent and never auto-alter SGI scores.
               </p>
             </div>
             <Button
@@ -680,7 +720,7 @@ export function AchievementsCodingPage() {
             </div>
           )}
 
-          <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard
               label="LeetCode Solved"
               value={
@@ -693,7 +733,12 @@ export function AchievementsCodingPage() {
               }
               subtext={
                 liveLc?.profileUrl
-                  ? `${liveLc.leetcode?.easySolved ?? 0} Easy · ${liveLc.leetcode?.mediumSolved ?? 0} Med · ${liveLc.leetcode?.hardSolved ?? 0} Hard`
+                  ? `${liveLc.leetcode?.easySolved ?? 0} Easy · ${liveLc.leetcode?.mediumSolved ?? 0} Med · ${liveLc.leetcode?.hardSolved ?? 0} Hard${
+                      liveLc.leetcode?.totalBadges !== null &&
+                      liveLc.leetcode?.totalBadges !== undefined
+                        ? ` · ${liveLc.leetcode.totalBadges} badges`
+                        : ""
+                    }`
                   : "Connect LeetCode URL below"
               }
               badgeText={liveLc?.syncStatus ?? "Not Connected"}
@@ -724,6 +769,46 @@ export function AchievementsCodingPage() {
               badgeText={liveHr?.syncStatus ?? "Not Connected"}
               badgeTone={liveHr?.syncStatus === "Synced" ? "positive" : "neutral"}
               icon={Award}
+            />
+            <KpiCard
+              label="CodeChef Rating"
+              value={
+                !liveCc?.profileUrl
+                  ? "Not Connected"
+                  : liveCc.codechef?.currentRating !== null &&
+                      liveCc.codechef?.currentRating !== undefined
+                    ? String(liveCc.codechef.currentRating)
+                    : liveCc.codechef?.totalSolved !== null &&
+                        liveCc.codechef?.totalSolved !== undefined
+                      ? `${liveCc.codechef.totalSolved} Solved`
+                      : "Unavailable"
+              }
+              subtext={
+                liveCc?.profileUrl
+                  ? [
+                      ...(liveCc.codechef?.stars ? [liveCc.codechef.stars] : []),
+                      ...(liveCc.codechef?.totalSolved !== null &&
+                      liveCc.codechef?.totalSolved !== undefined
+                        ? [`${liveCc.codechef.totalSolved} solved`]
+                        : []),
+                      ...(liveCc.codechef?.currentStreakDays !== null &&
+                      liveCc.codechef?.currentStreakDays !== undefined
+                        ? [`${liveCc.codechef.currentStreakDays}d streak`]
+                        : []),
+                      ...(liveCc.codechef?.totalBadges !== null &&
+                      liveCc.codechef?.totalBadges !== undefined
+                        ? [`${liveCc.codechef.totalBadges} badges`]
+                        : []),
+                      ...(liveCc.codechef?.totalCertificates !== null &&
+                      liveCc.codechef?.totalCertificates !== undefined
+                        ? [`${liveCc.codechef.totalCertificates} certs`]
+                        : []),
+                    ].join(" · ") || "Refresh snapshot or submit proof below"
+                  : "Connect CodeChef URL below"
+              }
+              badgeText={liveCc?.codechef?.stars ?? liveCc?.syncStatus ?? "Not Connected"}
+              badgeTone={liveCc?.syncStatus === "Synced" ? "positive" : "neutral"}
+              icon={Trophy}
             />
             <KpiCard
               label="GitHub Repositories"
@@ -822,6 +907,7 @@ export function AchievementsCodingPage() {
                       >
                         <option value="HackerRank">HackerRank</option>
                         <option value="LeetCode">LeetCode</option>
+                        <option value="CodeChef">CodeChef</option>
                         <option value="GitHub">GitHub</option>
                       </select>
                     </div>
@@ -974,7 +1060,7 @@ export function AchievementsCodingPage() {
   return (
     <AppShell
       title="Coding Profiles"
-      subtitle="LeetCode, HackerRank & GitHub Algorithmic Practice Overview"
+      subtitle="LeetCode, HackerRank, CodeChef & GitHub Algorithmic Practice Overview"
       breadcrumbs={[
         { label: "Student Portal", to: "/dashboard" },
         { label: "Coding Profiles" },
@@ -1024,8 +1110,8 @@ export function AchievementsCodingPage() {
           </div>
         )}
 
-        {/* Three Reference Summary Cards */}
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        {/* Four Reference Summary Cards */}
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <KpiCard
             label="LeetCode Solved"
             value={lcValue}
@@ -1051,6 +1137,14 @@ export function AchievementsCodingPage() {
             }
             badgeTone={hrRec.syncStatus === "Synced" ? "positive" : "neutral"}
             icon={Award}
+          />
+          <KpiCard
+            label="CodeChef Rating"
+            value={ccValue}
+            subtext={ccSubtext}
+            badgeText={ccRec.codechef?.stars ?? ccRec.syncStatus}
+            badgeTone={ccRec.syncStatus === "Synced" ? "positive" : "neutral"}
+            icon={Trophy}
           />
           <KpiCard
             label="GitHub Repositories"
@@ -1169,6 +1263,7 @@ export function AchievementsCodingPage() {
                     >
                       <option value="HackerRank">HackerRank</option>
                       <option value="LeetCode">LeetCode</option>
+                      <option value="CodeChef">CodeChef</option>
                       <option value="GitHub">GitHub</option>
                     </select>
                   </div>

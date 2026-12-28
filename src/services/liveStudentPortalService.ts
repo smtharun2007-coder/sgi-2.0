@@ -5,7 +5,10 @@ import {
   formatDateTime12h,
   formatDatesInTextDDMMYYYY,
 } from "@/lib/dateTimeFormat";
-import { validateAndParseCodingProfileUrl } from "@/domain/codingProfileRules";
+import {
+  CODING_PLATFORMS,
+  validateAndParseCodingProfileUrl,
+} from "@/domain/codingProfileRules";
 import {
   doesLeapSessionMatchProgramme,
   extractActivityDateBounds,
@@ -50,6 +53,7 @@ import {
   validateGuardianReminderTime,
 } from "@/domain/leetcodeStreakGuardian";
 import type {
+  CodingPlatform,
   ConnectedCodingPlatformRecord,
   CodingManualClaim,
   LeetCodeDailyActivitySummary,
@@ -1283,8 +1287,7 @@ export async function fetchLiveStudentCodingBundle(
     byPlatform.set(String(r.platform), r);
   }
 
-  const platforms = ["LeetCode", "HackerRank", "GitHub"] as const;
-  const records: ConnectedCodingPlatformRecord[] = platforms.map((platform) => {
+  const records: ConnectedCodingPlatformRecord[] = CODING_PLATFORMS.map((platform) => {
     const row = byPlatform.get(platform);
     if (!row) {
       return {
@@ -1301,6 +1304,7 @@ export async function fetchLiveStudentCodingBundle(
         leetcode: null,
         hackerrank: null,
         github: null,
+        codechef: null,
       };
     }
     const snap = (row.snapshot_data ?? {}) as Record<string, any>;
@@ -1316,8 +1320,20 @@ export async function fetchLiveStudentCodingBundle(
       lastError: row.last_error ? String(row.last_error) : null,
       snapshotSource: row.profile_url ? "live_public_api" : "none",
       leetcode: platform === "LeetCode" && snap.totalSolved !== undefined ? (snap as any) : null,
-      hackerrank: platform === "HackerRank" && snap.totalBadges !== undefined ? (snap as any) : null,
+      hackerrank:
+        platform === "HackerRank" &&
+        (snap.totalBadges !== undefined || snap.certifications !== undefined)
+          ? (snap as any)
+          : null,
       github: platform === "GitHub" && snap.publicRepoCount !== undefined ? (snap as any) : null,
+      codechef:
+        platform === "CodeChef" &&
+        (snap.currentRating !== undefined ||
+          snap.totalSolved !== undefined ||
+          snap.totalBadges !== undefined ||
+          snap.totalCertificates !== undefined)
+          ? (snap as any)
+          : null,
     };
   });
 
@@ -1349,7 +1365,7 @@ export interface LiveCodingSyncOutcome {
 }
 
 export async function triggerLiveCodingProfileSync(
-  platform?: "LeetCode" | "HackerRank" | "GitHub"
+  platform?: CodingPlatform
 ): Promise<LiveCodingSyncOutcome> {
   const client = requireLiveClient();
   const { error, data } = await client.functions.invoke("sync-coding-profiles", {
@@ -1384,7 +1400,7 @@ export async function triggerLiveCodingProfileSync(
 }
 
 export async function connectLiveCodingProfile(
-  platform: "LeetCode" | "HackerRank" | "GitHub",
+  platform: CodingPlatform,
   rawUrl: string
 ): Promise<{
   username: string;
@@ -1422,7 +1438,7 @@ export async function connectLiveCodingProfile(
 }
 
 export async function disconnectLiveCodingProfile(
-  platform: "LeetCode" | "HackerRank" | "GitHub"
+  platform: CodingPlatform
 ): Promise<void> {
   const client = requireLiveClient();
   const { error } = await client.rpc("disconnect_student_coding_profile", {
@@ -1435,7 +1451,7 @@ export async function disconnectLiveCodingProfile(
 
 export async function submitLiveCodingManualClaim(params: {
   session: MockUserSession;
-  platform: "LeetCode" | "HackerRank" | "GitHub";
+  platform: CodingPlatform;
   profileUrl: string;
   statisticLabel: string;
   claimedValue: string;

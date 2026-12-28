@@ -146,6 +146,7 @@ export function createUnconnectedPlatformRecord(
     leetcode: null,
     hackerrank: null,
     github: null,
+    codechef: null,
   };
 }
 
@@ -342,6 +343,8 @@ export async function syncSinglePlatform(
       hackerrank:
         platform === "HackerRank" ? result.hackerrank ?? latestRecord.hackerrank : latestRecord.hackerrank,
       github: platform === "GitHub" ? result.github ?? latestRecord.github : latestRecord.github,
+      codechef:
+        platform === "CodeChef" ? result.codechef ?? latestRecord.codechef : latestRecord.codechef,
     };
   } else {
     // Crucial requirement: keep prior successful snapshot and lastSuccessfulSyncAt intact on failure!
@@ -372,6 +375,11 @@ export async function syncSinglePlatform(
         : platform === "GitHub"
           ? result.github ?? null
           : latestRecord.github,
+      codechef: hasPriorSnapshot
+        ? latestRecord.codechef
+        : platform === "CodeChef"
+          ? result.codechef ?? null
+          : latestRecord.codechef,
     };
   }
 

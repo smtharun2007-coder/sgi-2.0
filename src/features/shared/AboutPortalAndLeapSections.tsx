@@ -11,7 +11,7 @@ const PORTAL_HIGHLIGHTS = [
   },
   {
     label: "Coding & SAP",
-    detail: "Public LeetCode, HackerRank, and GitHub tracking, LeetCode Streak Guardian, and SAP points.",
+    detail: "Public LeetCode, HackerRank, CodeChef, and GitHub tracking, LeetCode Streak Guardian, and SAP points.",
   },
   {
     label: "Updates & Support",

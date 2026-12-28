@@ -4,7 +4,12 @@ import type {
   ParsedCodingProfileUrl,
 } from "@/types/coding";
 
-export const CODING_PLATFORMS: CodingPlatform[] = ["LeetCode", "HackerRank", "GitHub"];
+export const CODING_PLATFORMS: CodingPlatform[] = [
+  "LeetCode",
+  "HackerRank",
+  "CodeChef",
+  "GitHub",
+];
 
 export const AUTO_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MANUAL_REFRESH_COOLDOWN_MS = 60 * 1000;
@@ -64,6 +69,7 @@ const GITHUB_RESERVED_SEGMENTS = new Set([
 
 const LEETCODE_USERNAME_RE = /^[A-Za-z0-9_-]{2,40}$/;
 const HACKERRANK_USERNAME_RE = /^[A-Za-z0-9_.-]{2,40}$/;
+const CODECHEF_USERNAME_RE = /^[A-Za-z0-9_.-]{2,40}$/;
 const GITHUB_USERNAME_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/;
 
 /**
@@ -158,6 +164,31 @@ export function validateAndParseCodingProfileUrl(
       platform: "HackerRank",
       username,
       canonicalUrl: `https://www.hackerrank.com/profile/${username}`,
+    };
+  }
+
+  if (expectedPlatform === "CodeChef") {
+    if (host !== "codechef.com") {
+      throw new Error("CodeChef profile URL must belong to codechef.com.");
+    }
+    if (segments.length !== 2 || segments[0].toLowerCase() !== "users") {
+      throw new Error(
+        "Use a valid CodeChef profile URL such as https://www.codechef.com/users/your_username."
+      );
+    }
+    const username = segments[1];
+    if (
+      username.includes("..") ||
+      ["na", "n/a", "null", "undefined", "none"].includes(username.toLowerCase()) ||
+      !CODECHEF_USERNAME_RE.test(username)
+    ) {
+      throw new Error("Malformed or unsupported CodeChef username in profile URL.");
+    }
+
+    return {
+      platform: "CodeChef",
+      username,
+      canonicalUrl: `https://www.codechef.com/users/${username}`,
     };
   }
 

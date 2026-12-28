@@ -12,6 +12,7 @@ import {
   RefreshCw,
   ShieldAlert,
   Star,
+  Trophy,
   XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -105,12 +106,14 @@ export function ClaimStatusBadge({ status }: { status: CodingClaimStatus }) {
 function PlatformIcon({ platform }: { platform: CodingPlatform }) {
   if (platform === "LeetCode") return <Code2 className="h-4 w-4 text-amber-600 dark:text-amber-400" />;
   if (platform === "HackerRank") return <Award className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />;
+  if (platform === "CodeChef") return <Trophy className="h-4 w-4 text-orange-600 dark:text-orange-400" />;
   return <FolderGit2 className="h-4 w-4 text-sky-600 dark:text-sky-400" />;
 }
 
 function getPlatformPlaceholder(platform: CodingPlatform): string {
   if (platform === "LeetCode") return "https://leetcode.com/u/your_username/";
   if (platform === "HackerRank") return "https://www.hackerrank.com/profile/your_username";
+  if (platform === "CodeChef") return "https://www.codechef.com/users/your_username";
   return "https://github.com/your-username";
 }
 
@@ -292,6 +295,8 @@ export function PlatformDetailCard({
           <LeetCodeBody record={record} onSubmitManualClaim={onSubmitManualClaim} />
         ) : record.platform === "HackerRank" ? (
           <HackerRankBody record={record} onSubmitManualClaim={onSubmitManualClaim} />
+        ) : record.platform === "CodeChef" ? (
+          <CodeChefBody record={record} onSubmitManualClaim={onSubmitManualClaim} />
         ) : (
           <GitHubBody record={record} onSubmitManualClaim={onSubmitManualClaim} />
         )}
@@ -341,10 +346,17 @@ function LeetCodeBody({
   const medium = lc?.mediumSolved ?? null;
   const hard = lc?.hardSolved ?? null;
   const denom = total && total > 0 ? total : (easy ?? 0) + (medium ?? 0) + (hard ?? 0);
+  const lcBadges = lc?.badges ?? [];
+  const lcBadgeCount =
+    lc?.totalBadges !== null && lc?.totalBadges !== undefined
+      ? lc.totalBadges
+      : lc?.badges
+        ? lcBadges.length
+        : null;
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
         <MetricBox label="Total Solved" value={total} />
         <MetricBox label="Easy Solved" value={easy} tone="emerald" />
         <MetricBox label="Medium Solved" value={medium} tone="amber" />
@@ -366,6 +378,7 @@ function LeetCodeBody({
           }
         />
         <MetricBox label="Contest Rating" value={lc?.contestRating} />
+        <MetricBox label="Badges" value={lcBadgeCount} tone="amber" />
       </div>
 
       {denom > 0 && easy !== null && medium !== null && hard !== null && (
@@ -395,6 +408,65 @@ function LeetCodeBody({
           </div>
         </div>
       )}
+
+      {/* Earned LeetCode Badges */}
+      <div className="space-y-2 border-t border-border/70 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-foreground">
+            Earned Badges
+          </span>
+          {lcBadgeCount !== null && (
+            <Badge variant="outline" className="font-mono text-[10px]">
+              {lcBadgeCount} earned
+            </Badge>
+          )}
+        </div>
+        {lcBadges.length > 0 ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {lcBadges.map((b, idx) => (
+              <div
+                key={b.id ?? `${b.name}-${idx}`}
+                className="flex items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs"
+              >
+                {b.iconUrl && /^https:\/\//i.test(b.iconUrl) ? (
+                  <img
+                    src={b.iconUrl}
+                    alt={b.displayName || b.name}
+                    className="h-7 w-7 shrink-0 object-contain"
+                  />
+                ) : (
+                  <Award className="h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+                )}
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate font-semibold text-foreground">
+                      {b.displayName || b.name}
+                    </span>
+                    {b.category && (
+                      <Badge variant="outline" className="text-[10px]">
+                        {b.category}
+                      </Badge>
+                    )}
+                  </div>
+                  {b.creationDate && (
+                    <div className="text-[11px] text-muted-foreground">
+                      Earned: {formatDateDDMMYYYY(b.creationDate)}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : lcBadgeCount === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No LeetCode badges earned yet on this public profile.
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Badge details unavailable — click Refresh LeetCode to sync earned badges.
+          </p>
+        )}
+      </div>
 
       <div className="space-y-1.5 border-t border-border/70 pt-3">
         <div className="flex items-center justify-between">
@@ -498,35 +570,58 @@ function HackerRankBody({
             {certs.map((cert, idx) => (
               <div
                 key={cert.id ?? `${cert.title}-${idx}`}
-                className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 text-xs"
+                className="flex flex-col justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 text-xs"
               >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Award className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    <span className="truncate font-semibold text-foreground">{cert.title}</span>
-                    {cert.level && (
-                      <Badge variant="success" className="text-[10px]">
-                        {cert.level}
-                      </Badge>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Award className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span className="font-semibold text-foreground">{cert.title}</span>
+                      {cert.level && (
+                        <Badge variant="success" className="text-[10px]">
+                          {cert.level}
+                        </Badge>
+                      )}
+                    </div>
+                    {cert.description && (
+                      <p className="text-[11px] leading-snug text-muted-foreground">
+                        {cert.description}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                      {cert.completedAt && (
+                        <span>Earned: {formatDateDDMMYYYY(cert.completedAt)}</span>
+                      )}
+                      {cert.id && (
+                        <span className="font-mono text-[10px]">ID: {cert.id}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    {cert.verifyUrl && (
+                      <a
+                        href={cert.verifyUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                      >
+                        Verify
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                    {cert.imageUrl && (
+                      <a
+                        href={cert.imageUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-primary hover:underline"
+                      >
+                        Certificate
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
                     )}
                   </div>
-                  {cert.completedAt && (
-                    <div className="text-[11px] text-muted-foreground">
-                      Earned: {formatDateDDMMYYYY(cert.completedAt)}
-                    </div>
-                  )}
                 </div>
-                {cert.verifyUrl && (
-                  <a
-                    href={cert.verifyUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
-                  >
-                    Verify
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                )}
               </div>
             ))}
           </div>
@@ -676,6 +771,233 @@ function GitHubBody({
         ) : (
           <p className="text-xs text-muted-foreground">
             Recent public commit/activity events unavailable.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CodeChefBody({
+  record,
+  onSubmitManualClaim,
+}: {
+  record: ConnectedCodingPlatformRecord;
+  onSubmitManualClaim?: (platform: CodingPlatform) => void;
+}) {
+  const cc = record.codechef;
+  const recentContests = cc?.recentContests ?? [];
+  const ccBadges = cc?.badges ?? [];
+  const ccBadgeCount =
+    cc?.totalBadges !== null && cc?.totalBadges !== undefined
+      ? cc.totalBadges
+      : cc?.badges
+        ? ccBadges.length
+        : null;
+  const ccCerts = cc?.certificates ?? [];
+  const ccCertCount =
+    cc?.totalCertificates !== null && cc?.totalCertificates !== undefined
+      ? cc.totalCertificates
+      : cc?.certificates
+        ? ccCerts.length
+        : null;
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <MetricBox label="Problems Solved" value={cc?.totalSolved} tone="emerald" />
+        <MetricBox
+          label="Daily Streak"
+          value={
+            cc?.currentStreakDays !== null && cc?.currentStreakDays !== undefined
+              ? `${cc.currentStreakDays} days`
+              : null
+          }
+          tone="amber"
+        />
+        <MetricBox
+          label="Max Streak"
+          value={
+            cc?.maxStreakDays !== null && cc?.maxStreakDays !== undefined
+              ? `${cc.maxStreakDays} days`
+              : null
+          }
+        />
+        <MetricBox
+          label="Daily Total (Heatmap)"
+          value={
+            cc?.dailySubmissionsTotal !== null && cc?.dailySubmissionsTotal !== undefined
+              ? cc.activeDaysCount !== null && cc.activeDaysCount !== undefined
+                ? `${cc.dailySubmissionsTotal} (${cc.activeDaysCount}d)`
+                : cc.dailySubmissionsTotal
+              : null
+          }
+        />
+        <MetricBox label="Badges" value={ccBadgeCount} tone="amber" />
+        <MetricBox label="Certificates" value={ccCertCount} tone="emerald" />
+        <MetricBox label="Current Rating" value={cc?.currentRating} />
+        <MetricBox label="Star Tier" value={cc?.stars} tone="amber" />
+        <MetricBox label="Highest Rating" value={cc?.highestRating} />
+        <MetricBox label="Contests" value={cc?.contestsParticipated} />
+        <MetricBox
+          label="Global Rank"
+          value={
+            cc?.globalRank !== null && cc?.globalRank !== undefined
+              ? `#${cc.globalRank.toLocaleString("en-IN")}`
+              : null
+          }
+        />
+        <MetricBox
+          label="Country Rank"
+          value={
+            cc?.countryRank !== null && cc?.countryRank !== undefined
+              ? `#${cc.countryRank.toLocaleString("en-IN")}`
+              : null
+          }
+        />
+      </div>
+
+      {/* Earned CodeChef Badges */}
+      <div className="space-y-2 border-t border-border/70 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-foreground">Earned Badges</span>
+          {ccBadgeCount !== null && (
+            <Badge variant="outline" className="font-mono text-[10px]">
+              {ccBadgeCount} earned
+            </Badge>
+          )}
+        </div>
+        {ccBadges.length > 0 ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {ccBadges.map((b, idx) => (
+              <div
+                key={`${b.title}-${idx}`}
+                className="flex items-start gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs"
+              >
+                {b.imageUrl && /^https:\/\//i.test(b.imageUrl) ? (
+                  <img
+                    src={b.imageUrl}
+                    alt={b.title}
+                    className="mt-0.5 h-7 w-7 shrink-0 object-contain"
+                  />
+                ) : (
+                  <Award className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+                )}
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-semibold text-foreground">{b.title}</div>
+                  {b.description && (
+                    <p className="text-[11px] leading-snug text-muted-foreground">
+                      {b.description}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : ccBadgeCount === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No CodeChef badges earned yet on this public profile.
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Badge details unavailable — click Refresh CodeChef to sync earned badges.
+          </p>
+        )}
+      </div>
+
+      {/* My Certificates & Completed Paths */}
+      <div className="space-y-2 border-t border-border/70 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-foreground">
+            My Certificates &amp; Completed Paths
+          </span>
+          {ccCertCount !== null && (
+            <Badge variant="outline" className="font-mono text-[10px]">
+              {ccCertCount} earned
+            </Badge>
+          )}
+        </div>
+        {ccCerts.length > 0 ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {ccCerts.map((cert, idx) => (
+              <div
+                key={`${cert.title}-${idx}`}
+                className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Award className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span className="font-semibold text-foreground">{cert.title}</span>
+                    {cert.category && (
+                      <Badge variant="success" className="text-[10px]">
+                        {cert.category}
+                      </Badge>
+                    )}
+                  </div>
+                  {cert.completedAt && (
+                    <div className="text-[11px] text-muted-foreground">
+                      Earned: {formatDateDDMMYYYY(cert.completedAt)}
+                    </div>
+                  )}
+                </div>
+                {cert.verifyUrl && (
+                  <a
+                    href={cert.verifyUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+                  >
+                    Verify
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : ccCertCount === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No public CodeChef certificates found yet — you can also submit certificate proof for Mentor verification below.
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Certificate details unavailable — click Refresh CodeChef or submit manual proof below.
+          </p>
+        )}
+      </div>
+
+      <div className="space-y-1.5 border-t border-border/70 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-foreground">Recent Rated Contests</span>
+          {onSubmitManualClaim && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => onSubmitManualClaim("CodeChef")}
+              className="h-7 text-xs text-primary"
+            >
+              Submit CodeChef Proof for Mentor Review
+            </Button>
+          )}
+        </div>
+        {recentContests.length > 0 ? (
+          <ul className="space-y-1 text-xs">
+            {recentContests.map((contest, idx) => (
+              <li
+                key={`${contest.code || contest.name}-${idx}`}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/30 px-2.5 py-1.5"
+              >
+                <span className="font-medium text-foreground">{contest.name}</span>
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  Rating {contest.rating}
+                  {contest.rank ? ` · Rank #${contest.rank}` : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Recent contest rating history unavailable or no rated contests participated yet.
           </p>
         )}
       </div>

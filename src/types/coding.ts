@@ -1,4 +1,4 @@
-export type CodingPlatform = "LeetCode" | "HackerRank" | "GitHub";
+export type CodingPlatform = "LeetCode" | "HackerRank" | "GitHub" | "CodeChef";
 
 export type CodingSyncStatus =
   | "Not Connected"
@@ -51,6 +51,15 @@ export interface LeetCodeDailyActivitySummary {
   eveningReminderStatus: string;
 }
 
+export interface LeetCodeBadgeItem {
+  id?: string;
+  name: string;
+  displayName?: string;
+  category?: string;
+  creationDate?: string;
+  iconUrl?: string;
+}
+
 export interface LeetCodeProfileSnapshot {
   username: string;
   profileUrl: string;
@@ -61,6 +70,8 @@ export interface LeetCodeProfileSnapshot {
   contestRating: number | null;
   activeStreakDays: number | null;
   maxStreakDays?: number | null;
+  totalBadges?: number | null;
+  badges?: LeetCodeBadgeItem[];
   recentHighlights: LeetCodeHighlight[];
   availabilityNote?: string;
 }
@@ -75,6 +86,8 @@ export interface HackerRankCertificateItem {
   id?: string;
   title: string;
   level?: string;
+  description?: string;
+  trackSlug?: string;
   completedAt?: string;
   verifyUrl?: string;
   imageUrl?: string;
@@ -115,6 +128,49 @@ export interface GitHubProfileSnapshot {
   availabilityNote?: string;
 }
 
+export interface CodeChefContestHighlight {
+  code: string;
+  name: string;
+  rating: number;
+  rank?: number | null;
+  endDate?: string;
+}
+
+export interface CodeChefBadgeItem {
+  title: string;
+  description?: string;
+  imageUrl?: string;
+}
+
+export interface CodeChefCertificateItem {
+  title: string;
+  category?: string;
+  verifyUrl?: string;
+  completedAt?: string;
+}
+
+export interface CodeChefProfileSnapshot {
+  username: string;
+  profileUrl: string;
+  currentRating: number | null;
+  highestRating: number | null;
+  stars: string | null;
+  globalRank: number | null;
+  countryRank: number | null;
+  totalSolved: number | null;
+  contestsParticipated: number | null;
+  currentStreakDays?: number | null;
+  maxStreakDays?: number | null;
+  dailySubmissionsTotal?: number | null;
+  activeDaysCount?: number | null;
+  totalBadges?: number | null;
+  badges?: CodeChefBadgeItem[];
+  totalCertificates?: number | null;
+  certificates?: CodeChefCertificateItem[];
+  recentContests?: CodeChefContestHighlight[];
+  availabilityNote?: string;
+}
+
 export interface ConnectedCodingPlatformRecord {
   studentRollNo: string;
   platform: CodingPlatform;
@@ -129,6 +185,7 @@ export interface ConnectedCodingPlatformRecord {
   leetcode: LeetCodeProfileSnapshot | null;
   hackerrank: HackerRankProfileSnapshot | null;
   github: GitHubProfileSnapshot | null;
+  codechef: CodeChefProfileSnapshot | null;
 }
 
 export interface CodingManualClaim {

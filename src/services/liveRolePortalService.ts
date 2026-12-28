@@ -34,7 +34,7 @@ import {
   uploadPrivateStorageFile,
 } from "@/services/supabaseStorage";
 import type { InstitutionalSemesterConfig } from "@/types/admin";
-import type { CodingManualClaim, ConnectedCodingPlatformRecord } from "@/types/coding";
+import type { CodingManualClaim, CodingPlatform, ConnectedCodingPlatformRecord } from "@/types/coding";
 import type { SapSemesterConfig, SapSubmission } from "@/types/sap";
 import type {
   LeapApplicationHistoryEntry,
@@ -1258,7 +1258,7 @@ export async function fetchLiveRoleCodingBundle(session: MockUserSession): Promi
   const stuMap = new Map(students.map((s) => [s.id, s]));
 
   const profiles: ConnectedCodingPlatformRecord[] = ((cpRes.data ?? []) as Array<Record<string, any>>).map((row) => {
-    const platform = row.platform as "LeetCode" | "HackerRank" | "GitHub";
+    const platform = row.platform as CodingPlatform;
     const snap = (row.snapshot_data ?? {}) as Record<string, any>;
     return {
       studentRollNo: String(row.student_roll),
@@ -1272,8 +1272,20 @@ export async function fetchLiveRoleCodingBundle(session: MockUserSession): Promi
       lastError: row.last_error ? String(row.last_error) : null,
       snapshotSource: row.profile_url ? "live_public_api" : "none",
       leetcode: platform === "LeetCode" && snap.totalSolved !== undefined ? (snap as any) : null,
-      hackerrank: platform === "HackerRank" && snap.totalBadges !== undefined ? (snap as any) : null,
+      hackerrank:
+        platform === "HackerRank" &&
+        (snap.totalBadges !== undefined || snap.certifications !== undefined)
+          ? (snap as any)
+          : null,
       github: platform === "GitHub" && snap.publicRepoCount !== undefined ? (snap as any) : null,
+      codechef:
+        platform === "CodeChef" &&
+        (snap.currentRating !== undefined ||
+          snap.totalSolved !== undefined ||
+          snap.totalBadges !== undefined ||
+          snap.totalCertificates !== undefined)
+          ? (snap as any)
+          : null,
     };
   });
 
@@ -1320,7 +1332,7 @@ export async function decideLiveCodingManualClaim(params: {
 
 export async function triggerLiveAdminCodingSync(params: {
   studentId?: string;
-  platform?: "LeetCode" | "HackerRank" | "GitHub";
+  platform?: CodingPlatform;
 }): Promise<void> {
   const client = requireLiveClient();
   const { error, data } = await client.functions.invoke("sync-coding-profiles", {

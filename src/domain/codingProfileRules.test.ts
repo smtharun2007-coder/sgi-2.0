@@ -43,6 +43,13 @@ describe("codingProfileRules URL validation & schedule", () => {
       username: "aarav-cse",
       canonicalUrl: "https://github.com/aarav-cse",
     });
+    expect(
+      validateAndParseCodingProfileUrl("https://www.codechef.com/users/aarav.cc_01", "CodeChef")
+    ).toEqual({
+      platform: "CodeChef",
+      username: "aarav.cc_01",
+      canonicalUrl: "https://www.codechef.com/users/aarav.cc_01",
+    });
   });
 
   it("rejects unrelated domains, non-HTTPS, repo URLs, reserved paths, and credential params", () => {
@@ -58,6 +65,12 @@ describe("codingProfileRules URL validation & schedule", () => {
     expect(() =>
       validateAndParseCodingProfileUrl("https://www.hackerrank.com/domains/sql", "HackerRank")
     ).toThrow(/username/i);
+    expect(() =>
+      validateAndParseCodingProfileUrl("https://www.codechef.com/problems/TEST", "CodeChef")
+    ).toThrow(/CodeChef profile URL/i);
+    expect(() =>
+      validateAndParseCodingProfileUrl("https://www.codechef.com/users/..bad", "CodeChef")
+    ).toThrow(/CodeChef username/i);
     expect(() =>
       validateAndParseCodingProfileUrl("https://github.com/aarav-cse/sgi-app", "GitHub")
     ).toThrow(/repository URL/i);
@@ -372,5 +385,56 @@ describe("codingProfileStore connection, sync, cooldown & verification workflows
       workshop: 1,
     });
     expect(sgiAfter.finalSgi).toBe(baseSgi.finalSgi);
+  });
+
+  it("connects and syncs CodeChef profile URL independently and preserves prior snapshot on sync failure", async () => {
+    let failNext = false;
+    setCodingPlatformProviders({
+      fetchCodeChef: async (username, profileUrl) => {
+        if (failNext) {
+          return {
+            platform: "CodeChef",
+            status: "Sync Failed",
+            error: "CodeChef temporarily unavailable",
+          };
+        }
+        return {
+          platform: "CodeChef",
+          status: "Synced",
+          codechef: {
+            username,
+            profileUrl,
+            currentRating: 1842,
+            highestRating: 1905,
+            stars: "4★",
+            globalRank: 4210,
+            countryRank: 3120,
+            totalSolved: 185,
+            contestsParticipated: 19,
+            recentContests: [
+              { code: "START150B", name: "Starters 150", rating: 1842, rank: 145 },
+            ],
+          },
+        };
+      },
+    });
+
+    const connected = await connectCodingProfile({
+      studentRollNo: "25CSR326",
+      platform: "CodeChef",
+      rawUrl: "https://codechef.com/users/tharun_cc",
+    });
+    expect(connected.syncStatus).toBe("Synced");
+    expect(connected.profileUrl).toBe("https://www.codechef.com/users/tharun_cc");
+    expect(connected.codechef?.currentRating).toBe(1842);
+    expect(connected.codechef?.stars).toBe("4★");
+
+    failNext = true;
+    const failedRefresh = await syncSinglePlatform("25CSR326", "CodeChef", {
+      mode: "MANUAL",
+      bypassCooldown: true,
+    });
+    expect(failedRefresh.syncStatus).toBe("Sync Failed");
+    expect(failedRefresh.codechef?.currentRating).toBe(1842);
   });
 });

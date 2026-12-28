@@ -42,6 +42,7 @@ import {
   loadCodingProfilesState,
   subscribeCodingProfiles,
 } from "@/services/codingProfileStore";
+import { CODING_PLATFORMS } from "@/domain/codingProfileRules";
 import { getSgiGradeLabel } from "@/domain/sgiRules";
 import { fetchLiveStudentDashboardExtras } from "@/services/liveStudentPortalService";
 import { fetchLiveStudentAndMentorIdentity } from "@/services/profileMediaService";
@@ -186,30 +187,31 @@ export function StudentDashboardPage() {
     : liveCodingRecs.filter((r) => Boolean(r.profileUrl)).length;
   const liveLcRec = liveCodingRecs.find((r) => r.platform === "LeetCode");
   const liveGhRec = liveCodingRecs.find((r) => r.platform === "GitHub");
+  const totalCodingPlatforms = CODING_PLATFORMS.length;
   const liveCodingValue = isLiveSupabase
     ? liveExtras?.totalSolved !== null && liveExtras?.totalSolved !== undefined
       ? `${liveExtras.totalSolved} Solved`
       : liveExtras?.totalPublicRepos !== null && liveExtras?.totalPublicRepos !== undefined
         ? `${liveExtras.totalPublicRepos} Repos`
-        : `${liveConnectedCount}/3 Linked`
+        : `${liveConnectedCount}/${totalCodingPlatforms} Linked`
     : liveLcRec?.leetcode?.totalSolved !== null && liveLcRec?.leetcode?.totalSolved !== undefined
       ? `${liveLcRec.leetcode.totalSolved} Solved`
       : liveGhRec?.github?.publicRepoCount !== null &&
           liveGhRec?.github?.publicRepoCount !== undefined
         ? `${liveGhRec.github.publicRepoCount} Repos`
-        : `${liveConnectedCount}/3 Linked`;
+        : `${liveConnectedCount}/${totalCodingPlatforms} Linked`;
   const liveCodingSubtext = isLiveSupabase
     ? liveExtras?.streakDays !== null && liveExtras?.streakDays !== undefined
-      ? `${liveExtras.streakDays}-Day Streak · ${liveConnectedCount}/3 linked`
+      ? `${liveExtras.streakDays}-Day Streak · ${liveConnectedCount}/${totalCodingPlatforms} linked`
       : liveConnectedCount > 0
-        ? `${liveConnectedCount} of 3 profiles linked`
+        ? `${liveConnectedCount} of ${totalCodingPlatforms} profiles linked`
         : "No coding profiles linked yet"
     : liveLcRec?.leetcode?.activeStreakDays !== null &&
         liveLcRec?.leetcode?.activeStreakDays !== undefined
       ? `${liveLcRec.leetcode.activeStreakDays}-Day Streak`
       : liveConnectedCount > 0
-        ? `${liveConnectedCount} of 3 profiles connected`
-        : "Connect LeetCode, HackerRank & GitHub";
+        ? `${liveConnectedCount} of ${totalCodingPlatforms} profiles connected`
+        : "Connect LeetCode, HackerRank, CodeChef & GitHub";
   const liveCodingBadge = isLiveSupabase
     ? (liveExtras?.codingSyncedCount ?? 0) > 0
       ? "Synced"

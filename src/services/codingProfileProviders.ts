@@ -1,5 +1,6 @@
 import { SUPABASE_PUBLISHABLE_KEY, getSupabaseClient } from "@/lib/supabase";
 import type {
+  CodeChefProfileSnapshot,
   CodingPlatform,
   CodingSyncStatus,
   GitHubProfileSnapshot,
@@ -15,12 +16,14 @@ export interface ProviderSyncResult {
   leetcode?: LeetCodeProfileSnapshot;
   hackerrank?: HackerRankProfileSnapshot;
   github?: GitHubProfileSnapshot;
+  codechef?: CodeChefProfileSnapshot;
 }
 
 export interface CodingPlatformProviderRegistry {
   fetchLeetCode: (username: string, profileUrl: string) => Promise<ProviderSyncResult>;
   fetchHackerRank: (username: string, profileUrl: string) => Promise<ProviderSyncResult>;
   fetchGitHub: (username: string, profileUrl: string) => Promise<ProviderSyncResult>;
+  fetchCodeChef: (username: string, profileUrl: string) => Promise<ProviderSyncResult>;
 }
 
 const REQUEST_TIMEOUT_MS = 8500;
@@ -275,10 +278,11 @@ interface EdgeSyncEnvelope {
   status?: ProviderSyncResult["status"];
   leetcode?: LeetCodeProfileSnapshot;
   hackerrank?: HackerRankProfileSnapshot;
+  codechef?: CodeChefProfileSnapshot;
 }
 
 function mapEdgeResponseToProviderResult(
-  platform: "LeetCode" | "HackerRank",
+  platform: "LeetCode" | "HackerRank" | "CodeChef",
   username: string,
   profileUrl: string,
   res: { ok: boolean; status: number; data: EdgeSyncEnvelope | null }
@@ -303,12 +307,21 @@ function mapEdgeResponseToProviderResult(
         error: payload.error,
       };
     }
+    if (platform === "CodeChef" && payload.codechef) {
+      return {
+        platform: "CodeChef",
+        status: payload.status ?? "Synced",
+        codechef: payload.codechef,
+        error: payload.error,
+      };
+    }
     if (payload.status) {
       return {
         platform,
         status: payload.status,
         leetcode: payload.leetcode,
         hackerrank: payload.hackerrank,
+        codechef: payload.codechef,
         error: payload.error,
       };
     }
@@ -347,6 +360,15 @@ function mapEdgeResponseToProviderResult(
                     typeof snap.activeStreakDays === "number" ? snap.activeStreakDays : null,
                   maxStreakDays:
                     typeof snap.maxStreakDays === "number" ? snap.maxStreakDays : null,
+                  totalBadges:
+                    typeof snap.totalBadges === "number"
+                      ? snap.totalBadges
+                      : Array.isArray(snap.badges)
+                        ? snap.badges.length
+                        : null,
+                  badges: Array.isArray(snap.badges)
+                    ? (snap.badges as LeetCodeProfileSnapshot["badges"])
+                    : [],
                   recentHighlights: Array.isArray(snap.recentHighlights)
                     ? (snap.recentHighlights as LeetCodeProfileSnapshot["recentHighlights"])
                     : [],
@@ -382,6 +404,51 @@ function mapEdgeResponseToProviderResult(
                 },
               }
             : {}),
+          ...(platform === "CodeChef" && snap
+            ? {
+                codechef: {
+                  username: String(snap.username ?? matched.username ?? username),
+                  profileUrl: String(snap.profileUrl ?? matched.profile_url ?? profileUrl),
+                  currentRating: typeof snap.currentRating === "number" ? snap.currentRating : null,
+                  highestRating: typeof snap.highestRating === "number" ? snap.highestRating : null,
+                  stars: typeof snap.stars === "string" ? snap.stars : null,
+                  globalRank: typeof snap.globalRank === "number" ? snap.globalRank : null,
+                  countryRank: typeof snap.countryRank === "number" ? snap.countryRank : null,
+                  totalSolved: typeof snap.totalSolved === "number" ? snap.totalSolved : null,
+                  contestsParticipated:
+                    typeof snap.contestsParticipated === "number" ? snap.contestsParticipated : null,
+                  currentStreakDays:
+                    typeof snap.currentStreakDays === "number" ? snap.currentStreakDays : null,
+                  maxStreakDays:
+                    typeof snap.maxStreakDays === "number" ? snap.maxStreakDays : null,
+                  dailySubmissionsTotal:
+                    typeof snap.dailySubmissionsTotal === "number" ? snap.dailySubmissionsTotal : null,
+                  activeDaysCount:
+                    typeof snap.activeDaysCount === "number" ? snap.activeDaysCount : null,
+                  totalBadges:
+                    typeof snap.totalBadges === "number"
+                      ? snap.totalBadges
+                      : Array.isArray(snap.badges)
+                        ? snap.badges.length
+                        : null,
+                  badges: Array.isArray(snap.badges)
+                    ? (snap.badges as CodeChefProfileSnapshot["badges"])
+                    : [],
+                  totalCertificates:
+                    typeof snap.totalCertificates === "number"
+                      ? snap.totalCertificates
+                      : Array.isArray(snap.certificates)
+                        ? snap.certificates.length
+                        : null,
+                  certificates: Array.isArray(snap.certificates)
+                    ? (snap.certificates as CodeChefProfileSnapshot["certificates"])
+                    : [],
+                  recentContests: Array.isArray(snap.recentContests)
+                    ? (snap.recentContests as CodeChefProfileSnapshot["recentContests"])
+                    : [],
+                },
+              }
+            : {}),
         };
       }
     }
@@ -393,6 +460,7 @@ function mapEdgeResponseToProviderResult(
       status: payload.status,
       leetcode: payload.leetcode,
       hackerrank: payload.hackerrank,
+      codechef: payload.codechef,
       error: payload.error,
     };
   }
@@ -542,10 +610,72 @@ export async function defaultFetchHackerRankProfile(
   };
 }
 
+export async function defaultFetchCodeChefProfile(
+  username: string,
+  profileUrl: string,
+  deps?: {
+    mode?: "manual" | "read";
+    getAuthHeaders?: () => Promise<Record<string, string> | null>;
+    edgeUrlOverride?: string | null;
+  }
+): Promise<ProviderSyncResult> {
+  const edgeUrl =
+    deps?.edgeUrlOverride !== undefined ? deps.edgeUrlOverride : getConfiguredEdgeSyncEndpoint();
+  if (edgeUrl) {
+    try {
+      const headers = await (deps?.getAuthHeaders?.() ?? resolveCodingEdgeAuthHeaders());
+      if (headers) {
+        const res = await fetchJsonWithTimeout<EdgeSyncEnvelope>(
+          buildCodingSyncEdgeUrl(edgeUrl, {
+            mode: deps?.mode ?? "manual",
+            platform: "CodeChef",
+            username,
+          }),
+          { method: "GET", headers }
+        );
+        const mapped = mapEdgeResponseToProviderResult("CodeChef", username, profileUrl, res);
+        if (mapped) return mapped;
+      }
+    } catch {
+      // Fallback transparently below
+    }
+  }
+
+  return {
+    platform: "CodeChef",
+    status: "Data Unavailable",
+    error:
+      "CodeChef blocks direct cross-origin browser requests. Connect your profile URL to queue server-side Edge Function sync, or submit Mentor-verified evidence below.",
+    codechef: {
+      username,
+      profileUrl,
+      currentRating: null,
+      highestRating: null,
+      stars: null,
+      globalRank: null,
+      countryRank: null,
+      totalSolved: null,
+      contestsParticipated: null,
+      currentStreakDays: null,
+      maxStreakDays: null,
+      dailySubmissionsTotal: null,
+      activeDaysCount: null,
+      totalBadges: null,
+      badges: [],
+      totalCertificates: null,
+      certificates: [],
+      recentContests: [],
+      availabilityNote:
+        "Automatic statistics require backend Edge Function proxy (CORS restricted in browser).",
+    },
+  };
+}
+
 let activeRegistry: CodingPlatformProviderRegistry = {
   fetchLeetCode: defaultFetchLeetCodeProfile,
   fetchHackerRank: defaultFetchHackerRankProfile,
   fetchGitHub: defaultFetchGitHubProfile,
+  fetchCodeChef: defaultFetchCodeChefProfile,
 };
 
 export function getCodingPlatformProviders(): CodingPlatformProviderRegistry {
@@ -566,6 +696,7 @@ export function resetCodingPlatformProviders(): void {
     fetchLeetCode: defaultFetchLeetCodeProfile,
     fetchHackerRank: defaultFetchHackerRankProfile,
     fetchGitHub: defaultFetchGitHubProfile,
+    fetchCodeChef: defaultFetchCodeChefProfile,
   };
 }
 
@@ -579,6 +710,9 @@ export async function fetchPlatformPublicSnapshot(
   }
   if (platform === "HackerRank") {
     return activeRegistry.fetchHackerRank(username, profileUrl);
+  }
+  if (platform === "CodeChef") {
+    return activeRegistry.fetchCodeChef(username, profileUrl);
   }
   return activeRegistry.fetchGitHub(username, profileUrl);
 }

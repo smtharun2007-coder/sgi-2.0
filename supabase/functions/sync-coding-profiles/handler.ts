@@ -21,7 +21,7 @@ export const EXTERNAL_PROVIDER_TIMEOUT_MS = 8500;
 export const HACKERRANK_PUBLIC_CACHE_TTL_MS = 5 * 60 * 1000;
 const HACKERRANK_MAX_CACHE_ENTRIES = 200;
 const HACKERRANK_USER_AGENT = "SGI-2.0-CodingSync/1.0";
-export const VALID_PLATFORMS = new Set(["LeetCode", "HackerRank", "GitHub"]);
+export const VALID_PLATFORMS = new Set(["LeetCode", "HackerRank", "GitHub", "CodeChef"]);
 const INVALID_HANDLE_VALUES = new Set(["na", "n/a", "null", "undefined", "none", "-"]);
 const VALID_HANDLE_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 
@@ -45,11 +45,12 @@ async function fetchWithTimeout(
 }
 
 export interface PlatformFetchResult {
-  platform: "LeetCode" | "HackerRank" | "GitHub" | string;
+  platform: "LeetCode" | "HackerRank" | "GitHub" | "CodeChef" | string;
   status: "Synced" | "Sync Failed" | "Data Unavailable";
   leetcode?: Record<string, unknown>;
   hackerrank?: Record<string, unknown>;
   github?: Record<string, unknown>;
+  codechef?: Record<string, unknown>;
   recentAcSubmissions?: Array<{
     title: string;
     titleSlug?: string;
@@ -93,6 +94,15 @@ export async function fetchLeetCodePublic(
           streak
           totalActiveDays
           submissionCalendar
+        }
+        badges {
+          id
+          name
+          shortName
+          displayName
+          icon
+          creationDate
+          category
         }
       }
       userContestRanking(username: $username) {
@@ -196,6 +206,28 @@ export async function fetchLeetCodePublic(
       nowMs,
     });
 
+    const rawBadges: any[] = Array.isArray(user.badges) ? user.badges : [];
+    const badges = rawBadges
+      .filter((b) => b && typeof b === "object" && (b.displayName || b.name || b.shortName))
+      .map((b) => {
+        const rawIcon = typeof b.icon === "string" ? b.icon.trim() : "";
+        const iconUrl = rawIcon
+          ? rawIcon.startsWith("http")
+            ? rawIcon
+            : rawIcon.startsWith("/")
+              ? `https://leetcode.com${rawIcon}`
+              : undefined
+          : undefined;
+        return {
+          ...(b.id ? { id: String(b.id) } : {}),
+          name: String(b.name || b.shortName || b.displayName),
+          ...(b.displayName ? { displayName: String(b.displayName) } : {}),
+          ...(b.category ? { category: String(b.category) } : {}),
+          ...(b.creationDate ? { creationDate: String(b.creationDate) } : {}),
+          ...(iconUrl ? { iconUrl } : {}),
+        };
+      });
+
     return {
       platform: "LeetCode",
       status: "Synced",
@@ -214,6 +246,8 @@ export async function fetchLeetCodePublic(
             : null,
         activeStreakDays: currentStreakDays,
         maxStreakDays,
+        totalBadges: badges.length,
+        badges,
         recentHighlights,
       },
     };
@@ -306,6 +340,8 @@ interface ParsedHackerRankCertificate {
   id?: string;
   title: string;
   level?: string;
+  description?: string;
+  trackSlug?: string;
   completedAt?: string;
   verifyUrl?: string;
   imageUrl?: string;
@@ -343,6 +379,10 @@ function parseHackerRankCertificatesPayload(json: unknown): {
       certMeta && typeof certMeta.label === "string" ? certMeta.label.trim() : "";
     const metaLevel =
       certMeta && typeof certMeta.level === "string" ? certMeta.level.trim() : "";
+    const metaDescription =
+      certMeta && typeof certMeta.description === "string" ? certMeta.description.trim() : "";
+    const metaTrackSlug =
+      certMeta && typeof certMeta.track_slug === "string" ? certMeta.track_slug.trim() : "";
 
     const title =
       firstCertName ||
@@ -350,10 +390,12 @@ function parseHackerRankCertificatesPayload(json: unknown): {
     if (!title) continue;
 
     const id = typeof rawItem.id === "string" && rawItem.id.trim() ? rawItem.id.trim() : undefined;
-    const completedAt =
+    const rawCompleted =
       typeof attrs.completed_at === "string" && attrs.completed_at.trim()
         ? attrs.completed_at.trim()
-        : undefined;
+        : typeof attrs.alloted_at === "string" && attrs.alloted_at.trim()
+          ? attrs.alloted_at.trim()
+          : undefined;
     const verifyUrl = id
       ? `https://www.hackerrank.com/certificates/${encodeURIComponent(id)}`
       : undefined;
@@ -367,7 +409,9 @@ function parseHackerRankCertificatesPayload(json: unknown): {
       ...(id ? { id } : {}),
       title,
       ...(metaLevel ? { level: metaLevel } : {}),
-      ...(completedAt ? { completedAt } : {}),
+      ...(metaDescription ? { description: metaDescription } : {}),
+      ...(metaTrackSlug ? { trackSlug: metaTrackSlug } : {}),
+      ...(rawCompleted ? { completedAt: rawCompleted } : {}),
       ...(verifyUrl ? { verifyUrl } : {}),
       ...(imageUrl ? { imageUrl } : {}),
     });
@@ -608,6 +652,352 @@ export async function fetchGitHubPublic(
   }
 }
 
+function stripHtmlTags(raw: string): string {
+  return raw
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&#9733;/g, "★")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeCodeChefDayEpoch(rawDate: string): number | null {
+  const m = rawDate.trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (!Number.isInteger(year) || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+}
+
+export function parseCodeChefProfileHtml(
+  html: string,
+  username: string,
+  profileUrl: string,
+  nowMs: number = Date.now()
+): Record<string, unknown> | null {
+  if (!html || typeof html !== "string") return null;
+  const hasUserHeader =
+    /class=['"]m-username--link['"]/i.test(html) ||
+    /"currentUser"\s*:\s*"[^"]+"/i.test(html);
+  if (!hasUserHeader) return null;
+
+  const parseIntSafe = (raw: string | undefined): number | null => {
+    if (!raw) return null;
+    const cleaned = raw.replace(/,/g, "").trim();
+    if (!/^\d+$/.test(cleaned)) return null;
+    const num = Number.parseInt(cleaned, 10);
+    return Number.isFinite(num) ? num : null;
+  };
+
+  const ratingMatch = html.match(/<div\s+class=['"]rating-number['"][^>]*>\s*([^<\s]+)\s*<\/div>/i);
+  const currentRating = parseIntSafe(ratingMatch?.[1]);
+
+  const highestMatch = html.match(/Highest\s+Rating\s+(\d+)/i);
+  const highestNum = parseIntSafe(highestMatch?.[1]);
+  const highestRating = highestNum !== null && highestNum > 0 ? highestNum : null;
+
+  const starMatch = html.match(/<span\s+class=['"]rating['"][^>]*>(\d+)\s*(?:&#9733;|★)/i);
+  const stars = starMatch?.[1] ? `${starMatch[1]}★` : null;
+
+  const solvedMatch =
+    html.match(/Total\s+Problems\s+Solved:\s*([0-9,]+)/i) ??
+    html.match(/Fully\s+Solved\s*\(([0-9,]+)\)/i);
+  const totalSolved = parseIntSafe(solvedMatch?.[1]);
+
+  const contestsMatch = html.match(/No\.\s*of\s*Contests\s*Participated:\s*<b[^>]*>([0-9,]+)<\/b>/i);
+  const contestsParticipated = parseIntSafe(contestsMatch?.[1]);
+
+  const globalRankMatch = html.match(
+    /<strong[^>]*>\s*([0-9,]+|Inactive)\s*<\/strong>\s*<\/a>\s*Global\s*Rank/i
+  );
+  const globalRank = parseIntSafe(globalRankMatch?.[1]);
+
+  const countryRankMatch = html.match(
+    /<strong[^>]*>\s*([0-9,]+|Inactive)\s*<\/strong>\s*<\/a>\s*Country\s*Rank/i
+  );
+  const countryRank = parseIntSafe(countryRankMatch?.[1]);
+
+  // Parse CodeChef daily submission heatmap (userDailySubmissionsStats) for streak & daily total
+  let currentStreakDays: number | null = null;
+  let maxStreakDays: number | null = null;
+  let dailySubmissionsTotal: number | null = null;
+  let activeDaysCount: number | null = null;
+
+  const statsMatch = html.match(/var\s+userDailySubmissionsStats\s*=\s*(\[[\s\S]*?\]|\{[\s\S]*?\})\s*;/i);
+  if (statsMatch?.[1]) {
+    try {
+      const parsedStats = JSON.parse(statsMatch[1]);
+      const dayTotals = new Map<number, number>();
+      let sumValues = 0;
+
+      if (Array.isArray(parsedStats)) {
+        for (const entry of parsedStats) {
+          if (!entry || typeof entry !== "object") continue;
+          const epochDay = normalizeCodeChefDayEpoch(String((entry as Record<string, unknown>).date ?? ""));
+          const rawVal = Number((entry as Record<string, unknown>).value ?? (entry as Record<string, unknown>).count ?? 0);
+          if (epochDay !== null && Number.isFinite(rawVal) && rawVal > 0) {
+            dayTotals.set(epochDay, (dayTotals.get(epochDay) ?? 0) + Math.round(rawVal));
+            sumValues += Math.round(rawVal);
+          }
+        }
+      } else if (parsedStats && typeof parsedStats === "object") {
+        for (const [k, v] of Object.entries(parsedStats)) {
+          const epochDay = normalizeCodeChefDayEpoch(k);
+          const rawVal = Number(v ?? 0);
+          if (epochDay !== null && Number.isFinite(rawVal) && rawVal > 0) {
+            dayTotals.set(epochDay, (dayTotals.get(epochDay) ?? 0) + Math.round(rawVal));
+            sumValues += Math.round(rawVal);
+          }
+        }
+      }
+
+      dailySubmissionsTotal = sumValues;
+      const sortedDays = Array.from(dayTotals.keys()).sort((a, b) => a - b);
+      activeDaysCount = sortedDays.length;
+
+      if (sortedDays.length === 0) {
+        currentStreakDays = 0;
+        maxStreakDays = 0;
+      } else {
+        let bestRun = 1;
+        let run = 1;
+        for (let i = 1; i < sortedDays.length; i++) {
+          if (sortedDays[i] === sortedDays[i - 1] + 1) {
+            run += 1;
+            if (run > bestRun) bestRun = run;
+          } else {
+            run = 1;
+          }
+        }
+        maxStreakDays = bestRun;
+
+        const istOffsetMs = 330 * 60 * 1000;
+        const todayIstEpoch = Math.floor((nowMs + istOffsetMs) / 86_400_000);
+        const lastActiveEpoch = sortedDays[sortedDays.length - 1];
+        if (todayIstEpoch - lastActiveEpoch <= 1) {
+          let activeStreak = 1;
+          for (let i = sortedDays.length - 2; i >= 0; i--) {
+            if (sortedDays[i] + 1 === sortedDays[i + 1]) activeStreak += 1;
+            else break;
+          }
+          currentStreakDays = activeStreak;
+        } else {
+          currentStreakDays = 0;
+        }
+      }
+    } catch {
+      // Leave streak/daily metrics null if script payload is malformed
+    }
+  }
+
+  // Parse Badges from <div class='widget badges'>
+  const badges: Array<{ title: string; description?: string; imageUrl?: string }> = [];
+  const badgesWidgetMatch = html.match(/<div\s+class=['"]widget\s+badges['"][^>]*>([\s\S]*?)<\/div>\s*(?:<a\b|<div\s+class=['"]widget)/i);
+  const badgesBlock = badgesWidgetMatch?.[1] ?? "";
+  if (badgesBlock) {
+    const badgeCards = badgesBlock.split(/<div\s+class=['"]badge['"][^>]*>/i).slice(1);
+    for (const card of badgeCards) {
+      const titleMatch = card.match(/<p\s+class=['"]badge__title['"][^>]*>([\s\S]*?)<\/p>/i);
+      const imgMatch = card.match(/<img[^>]+src=['"]([^'"]+)['"][^>]*>/i);
+      const altMatch = card.match(/<img[^>]+alt=['"]([^'"]+)['"][^>]*>/i);
+      const descMatch = card.match(/<p\s+class=['"]badge__description['"][^>]*>([\s\S]*?)<\/p>/i);
+      const title = stripHtmlTags(titleMatch?.[1] ?? altMatch?.[1] ?? "");
+      if (!title) continue;
+      const description = descMatch?.[1] ? stripHtmlTags(descMatch[1]) : undefined;
+      const rawImg = imgMatch?.[1]?.trim();
+      const imageUrl = rawImg && /^https?:\/\//i.test(rawImg) ? rawImg : undefined;
+      badges.push({
+        title,
+        ...(description ? { description } : {}),
+        ...(imageUrl ? { imageUrl } : {}),
+      });
+    }
+  }
+
+  // Parse Certificates & Completed Learning/Practice Paths
+  const certificates: Array<{
+    title: string;
+    category?: string;
+    verifyUrl?: string;
+    completedAt?: string;
+  }> = [];
+  const seenCertKeys = new Set<string>();
+
+  const certAnchorRe = /<a[^>]+href=['"]([^'"]*(?:\/certificates\/|public_certificates\/)[^'"]*)['"][^>]*>([\s\S]*?)<\/a>/gi;
+  let certAnchorMatch: RegExpExecArray | null;
+  while ((certAnchorMatch = certAnchorRe.exec(html)) !== null) {
+    const rawHref = certAnchorMatch[1].trim();
+    const label = stripHtmlTags(certAnchorMatch[2]) || "CodeChef Certificate";
+    const verifyUrl = rawHref.startsWith("http")
+      ? rawHref
+      : rawHref.startsWith("/")
+        ? `https://www.codechef.com${rawHref}`
+        : undefined;
+    const key = `${label.toLowerCase()}::${verifyUrl ?? ""}`;
+    if (!seenCertKeys.has(key)) {
+      seenCertKeys.add(key);
+      certificates.push({
+        title: label,
+        category: "Certificate",
+        ...(verifyUrl ? { verifyUrl } : {}),
+      });
+    }
+  }
+
+  for (const pathCategory of ["Learning Paths", "Practice Paths"] as const) {
+    const pathSectionRe = new RegExp(
+      `<h3[^>]*>${pathCategory}\\s*\\((\\d+)\\)\\s*<\\/h3>([\\s\\S]*?)(?=<h3\\b|<\\/section>)`,
+      "i"
+    );
+    const sectionMatch = html.match(pathSectionRe);
+    const count = parseIntSafe(sectionMatch?.[1]);
+    const bodyHtml = sectionMatch?.[2] ?? "";
+    if (count && count > 0 && bodyHtml && !/^\s*<p>\s*None\s*<\/p>\s*$/i.test(bodyHtml)) {
+      const itemTitleRe = /<(?:h5|a|span)[^>]*>([\s\S]*?)<\/(?:h5|a|span)>/gi;
+      let itemMatch: RegExpExecArray | null;
+      while ((itemMatch = itemTitleRe.exec(bodyHtml)) !== null) {
+        const title = stripHtmlTags(itemMatch[1]);
+        if (!title || /^none$/i.test(title)) continue;
+        const key = `${title.toLowerCase()}::${pathCategory}`;
+        if (!seenCertKeys.has(key)) {
+          seenCertKeys.add(key);
+          certificates.push({
+            title,
+            category: pathCategory.replace(/s$/, ""),
+          });
+        }
+      }
+    }
+  }
+
+  const recentContests: Array<{
+    code: string;
+    name: string;
+    rating: number;
+    rank?: number | null;
+    endDate?: string;
+  }> = [];
+
+  const dvsMatch = html.match(/"date_versus_rating"\s*:\s*\{"all"\s*:\s*(\[[\s\S]*?\])\s*(?:,|})/i);
+  if (dvsMatch?.[1]) {
+    try {
+      const list = JSON.parse(dvsMatch[1]) as Array<Record<string, unknown>>;
+      if (Array.isArray(list)) {
+        for (const item of list.slice(-5).reverse()) {
+          const rating = Number(item?.rating);
+          const name = String(item?.name ?? item?.code ?? "").trim();
+          const code = String(item?.code ?? "").trim();
+          if (!name || !Number.isFinite(rating)) continue;
+          const rankVal = Number(item?.rank);
+          recentContests.push({
+            code,
+            name,
+            rating: Math.round(rating),
+            rank: Number.isFinite(rankVal) && rankVal > 0 ? Math.round(rankVal) : null,
+            ...(typeof item?.end_date === "string" && item.end_date.trim()
+              ? { endDate: item.end_date.trim() }
+              : {}),
+          });
+        }
+      }
+    } catch {
+      // Ignore malformed contest JSON; core profile metrics remain valid
+    }
+  }
+
+  return {
+    username,
+    profileUrl,
+    currentRating,
+    highestRating,
+    stars,
+    globalRank,
+    countryRank,
+    totalSolved,
+    contestsParticipated,
+    currentStreakDays,
+    maxStreakDays,
+    dailySubmissionsTotal,
+    activeDaysCount,
+    totalBadges: badges.length,
+    badges,
+    totalCertificates: certificates.length,
+    certificates,
+    recentContests,
+  };
+}
+
+export async function fetchCodeChefPublic(
+  username: string,
+  _profileUrl: string,
+  nowMs: number = Date.now()
+): Promise<PlatformFetchResult> {
+  const validHandle = validateCodingHandle(username);
+  if (!validHandle) {
+    return {
+      platform: "CodeChef",
+      status: "Data Unavailable",
+      error: "Invalid CodeChef username handle.",
+    };
+  }
+  const canonicalUrl = `https://www.codechef.com/users/${validHandle}`;
+
+  try {
+    const res = await fetchWithTimeout(
+      `https://www.codechef.com/users/${encodeURIComponent(validHandle)}`,
+      {
+        headers: {
+          Accept: "text/html,application/xhtml+xml",
+          "User-Agent": HACKERRANK_USER_AGENT,
+        },
+      }
+    );
+
+    if (res.status === 429) {
+      return { platform: "CodeChef", status: "Sync Failed", error: "CodeChef rate limit reached." };
+    }
+    if (res.status === 404) {
+      return {
+        platform: "CodeChef",
+        status: "Data Unavailable",
+        error: `CodeChef user "${validHandle}" was not found.`,
+      };
+    }
+    if (!res.ok) {
+      return {
+        platform: "CodeChef",
+        status: res.status >= 500 ? "Sync Failed" : "Data Unavailable",
+        error: `CodeChef returned HTTP ${res.status}.`,
+      };
+    }
+
+    const html = await res.text();
+    const parsed = parseCodeChefProfileHtml(html, validHandle, canonicalUrl, nowMs);
+    if (!parsed) {
+      return {
+        platform: "CodeChef",
+        status: "Data Unavailable",
+        error: `CodeChef profile "${validHandle}" not found or public stats unavailable.`,
+      };
+    }
+
+    return {
+      platform: "CodeChef",
+      status: "Synced",
+      codechef: parsed,
+    };
+  } catch (err) {
+    return {
+      platform: "CodeChef",
+      status: "Sync Failed",
+      error: err instanceof Error ? err.message : "CodeChef sync network failure.",
+    };
+  }
+}
+
 export const defaultPlatformFetcher: PlatformFetcher = async (
   platform: string,
   username: string,
@@ -617,6 +1007,7 @@ export const defaultPlatformFetcher: PlatformFetcher = async (
   if (platform === "LeetCode") return fetchLeetCodePublic(username, profileUrl, nowMs);
   if (platform === "HackerRank") return fetchHackerRankPublic(username, profileUrl);
   if (platform === "GitHub") return fetchGitHubPublic(username, profileUrl);
+  if (platform === "CodeChef") return fetchCodeChefPublic(username, profileUrl, nowMs);
   return { platform, status: "Sync Failed", error: `Unsupported platform "${platform}".` };
 };
 
@@ -624,6 +1015,7 @@ function extractSnapshot(res: PlatformFetchResult): Record<string, unknown> | nu
   if (res.platform === "LeetCode" && res.leetcode) return res.leetcode;
   if (res.platform === "HackerRank" && res.hackerrank) return res.hackerrank;
   if (res.platform === "GitHub" && res.github) return res.github;
+  if (res.platform === "CodeChef" && res.codechef) return res.codechef;
   return null;
 }
 
