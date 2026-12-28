@@ -113,13 +113,15 @@ const PRINT_CHART_DESKTOP_WIDTH = 700;
 
 function PrintableReportChart({
   height,
+  printHeight = height,
   renderLineChart,
 }: {
   height: number;
+  printHeight?: number;
   renderLineChart: (fixedDimensions?: { width: number; height: number }) => React.ReactElement;
 }) {
   return (
-    <div className="my-3 w-full min-w-0">
+    <div className="my-2.5 w-full min-w-0 print:mt-2 print:mb-0">
       <div
         className="sgi-print-chart-screen w-full min-w-0 overflow-hidden"
         style={{ height }}
@@ -131,9 +133,9 @@ function PrintableReportChart({
       <div
         aria-hidden="true"
         className="sgi-print-chart-desktop pointer-events-none fixed left-0 top-0 -z-10 overflow-hidden opacity-0"
-        style={{ width: PRINT_CHART_DESKTOP_WIDTH, height }}
+        style={{ width: PRINT_CHART_DESKTOP_WIDTH, height: printHeight }}
       >
-        {renderLineChart({ width: PRINT_CHART_DESKTOP_WIDTH, height })}
+        {renderLineChart({ width: PRINT_CHART_DESKTOP_WIDTH, height: printHeight })}
       </div>
     </div>
   );
@@ -1689,13 +1691,14 @@ export function ReportsPage() {
                 <div className="sgi-print-avoid-break w-full min-w-0 overflow-hidden print:overflow-visible">
                   <SectionHeading>CAT Performance Chart</SectionHeading>
                   <PrintableReportChart
-                    height={240}
+                    height={290}
+                    printHeight={320}
                     renderLineChart={(dimensions) => (
                       <LineChart
                         width={dimensions?.width}
                         height={dimensions?.height}
                         data={semesterCatChartData}
-                        margin={{ top: 8, right: 12, left: -14, bottom: 20 }}
+                        margin={{ top: 10, right: 14, left: -12, bottom: 20 }}
                       >
                         <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                         <XAxis
@@ -1703,10 +1706,10 @@ export function ReportsPage() {
                           interval={0}
                           angle={-22}
                           textAnchor="end"
-                          height={54}
-                          tick={{ fontSize: 8.5, fill: "#333" }}
+                          height={56}
+                          tick={{ fontSize: 9, fill: "#333" }}
                         />
-                        <YAxis width={38} domain={[0, 100]} tick={{ fontSize: 9.5, fill: "#333" }} />
+                        <YAxis width={38} domain={[0, 100]} tick={{ fontSize: 10, fill: "#333" }} />
                         <Tooltip />
                         <Legend />
                         <Line
@@ -1714,8 +1717,8 @@ export function ReportsPage() {
                           dataKey="cat1"
                           name="CAT 1"
                           stroke="#e94560"
-                          strokeWidth={2}
-                          dot={{ r: 4 }}
+                          strokeWidth={2.2}
+                          dot={{ r: 4.5 }}
                           isAnimationActive={false}
                         />
                         <Line
@@ -1723,8 +1726,8 @@ export function ReportsPage() {
                           dataKey="cat2"
                           name="CAT 2"
                           stroke="#1a1a2e"
-                          strokeWidth={2}
-                          dot={{ r: 4 }}
+                          strokeWidth={2.2}
+                          dot={{ r: 4.5 }}
                           isAnimationActive={false}
                         />
                         <Line
@@ -1732,8 +1735,8 @@ export function ReportsPage() {
                           dataKey="cat3"
                           name="CAT 3"
                           stroke="#f5a623"
-                          strokeWidth={2}
-                          dot={{ r: 4 }}
+                          strokeWidth={2.2}
+                          dot={{ r: 4.5 }}
                           isAnimationActive={false}
                         />
                       </LineChart>
@@ -1923,22 +1926,23 @@ export function ReportsPage() {
               <div className="sgi-print-avoid-break w-full min-w-0 overflow-hidden print:overflow-visible">
                 <SectionHeading>Performance Chart</SectionHeading>
                 <PrintableReportChart
-                  height={230}
+                  height={280}
+                  printHeight={300}
                   renderLineChart={(dimensions) => (
                     <LineChart
                       width={dimensions?.width}
                       height={dimensions?.height}
                       data={allTrends}
-                      margin={{ top: 8, right: 14, left: -14, bottom: 8 }}
+                      margin={{ top: 10, right: 16, left: -12, bottom: 10 }}
                     >
                       <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                      <XAxis dataKey="semester" tick={{ fontSize: 10, fill: "#333" }} />
-                      <YAxis width={34} domain={[0, 10]} tick={{ fontSize: 10, fill: "#333" }} />
+                      <XAxis dataKey="semester" tick={{ fontSize: 10.5, fill: "#333" }} />
+                      <YAxis width={36} domain={[0, 10]} tick={{ fontSize: 10.5, fill: "#333" }} />
                       <Tooltip />
                       <Legend />
-                      <Line type="monotone" dataKey="gpa" name="GPA" stroke="#2563eb" strokeWidth={2} isAnimationActive={false} />
-                      <Line type="monotone" dataKey="cgpa" name="CGPA" stroke="#27ae60" strokeWidth={2} isAnimationActive={false} />
-                      <Line type="monotone" dataKey="sgi" name="SGI" stroke="#e94560" strokeWidth={2.5} isAnimationActive={false} />
+                      <Line type="monotone" dataKey="gpa" name="GPA" stroke="#2563eb" strokeWidth={2.2} dot={{ r: 4 }} isAnimationActive={false} />
+                      <Line type="monotone" dataKey="cgpa" name="CGPA" stroke="#27ae60" strokeWidth={2.2} dot={{ r: 4 }} isAnimationActive={false} />
+                      <Line type="monotone" dataKey="sgi" name="SGI" stroke="#e94560" strokeWidth={2.6} dot={{ r: 4.5 }} isAnimationActive={false} />
                     </LineChart>
                   )}
                 />
