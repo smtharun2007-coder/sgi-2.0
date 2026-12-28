@@ -1521,23 +1521,53 @@ export function ReportsPage() {
           {reportType === "semester_academic" && (
             <div>
               <SectionHeading>Subject Marks — Semester {selectedSemNo}</SectionHeading>
-              <div className="w-full overflow-x-auto print:overflow-visible">
-                <table className="mb-4 w-full border-collapse text-[11px] tabular-nums print:text-[10px]">
+              <div className="w-full overflow-x-auto rounded-[8px] border border-[#cbd5e1] print:overflow-visible print:rounded-none">
+                <table className="sgi-sem-marks-table w-full border-collapse text-[11.5px] tabular-nums print:text-[10.25px]">
                   <thead className="table-header-group">
                     <tr>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-left text-white">Subject</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-left text-white">Code</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">Cr</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">CAT 1 (100)</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">CAT 2 (100)</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">CAT 3 (100)</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">Total</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">%</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">CA Marks</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">CA %</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">Grade</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">GP</th>
-                      <th className="bg-[#1a1a2e] px-1.5 py-2 text-center text-white">Cr × GP</th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-2.5 py-2.5 text-left font-semibold text-white">
+                        Subject
+                      </th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-2 py-2.5 text-left font-semibold text-white">
+                        Code
+                      </th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-1.5 py-2.5 text-center font-semibold text-white">
+                        Cr
+                      </th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-1.5 py-2.5 text-center font-semibold text-white">
+                        CAT 1
+                        <span className="block text-[9px] font-normal text-white/75">(100)</span>
+                      </th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-1.5 py-2.5 text-center font-semibold text-white">
+                        CAT 2
+                        <span className="block text-[9px] font-normal text-white/75">(100)</span>
+                      </th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-1.5 py-2.5 text-center font-semibold text-white">
+                        CAT 3
+                        <span className="block text-[9px] font-normal text-white/75">(100)</span>
+                      </th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-1.5 py-2.5 text-center font-semibold text-white">
+                        Total
+                      </th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-1.5 py-2.5 text-center font-semibold text-white">
+                        %
+                      </th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-1.5 py-2.5 text-center font-semibold text-white">
+                        CA
+                        <span className="block text-[9px] font-normal text-white/75">Marks</span>
+                      </th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-1.5 py-2.5 text-center font-semibold text-white">
+                        CA %
+                      </th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-1.5 py-2.5 text-center font-semibold text-white">
+                        Grade
+                      </th>
+                      <th className="border-r border-white/15 bg-[#1a1a2e] px-1.5 py-2.5 text-center font-semibold text-white">
+                        GP
+                      </th>
+                      <th className="bg-[#1a1a2e] px-1.5 py-2.5 text-center font-semibold text-white">
+                        Cr × GP
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1568,53 +1598,55 @@ export function ReportsPage() {
                           ? Math.round(sub.credits * gp * 100) / 100
                           : null;
                       return (
-                        <tr key={sub.id} className={i % 2 === 1 ? "bg-[#f9f9f9]" : "bg-white"}>
-                          <td className="border-b border-[#eee] px-1.5 py-2 font-medium text-[#1a1a2e]">
+                        <tr key={sub.id} className={i % 2 === 1 ? "bg-[#f8fafc]" : "bg-white"}>
+                          <td className="border-b border-r border-[#e2e8f0] px-2.5 py-2.5 font-medium text-[#1a1a2e]">
                             {sub.shortName || sub.name}
                           </td>
-                          <td className="border-b border-[#eee] px-1.5 py-2 font-mono whitespace-nowrap">{sub.code}</td>
-                          <td className="border-b border-[#eee] px-1.5 py-2 text-center">
+                          <td className="border-b border-r border-[#e2e8f0] px-2 py-2.5 font-mono whitespace-nowrap text-[#475569]">
+                            {sub.code}
+                          </td>
+                          <td className="border-b border-r border-[#e2e8f0] px-1.5 py-2.5 text-center font-medium">
                             {sub.credits}
                           </td>
                           {sub.isInternal ? (
                             <>
-                              <td className="border-b border-[#eee] px-1.5 py-2 text-center">
+                              <td className="border-b border-r border-[#e2e8f0] px-1.5 py-2.5 text-center">
                                 {formatCell(sub.cat1, true)}
                               </td>
-                              <td className="border-b border-[#eee] px-1.5 py-2 text-center">
+                              <td className="border-b border-r border-[#e2e8f0] px-1.5 py-2.5 text-center">
                                 {formatCell(sub.cat2, true)}
                               </td>
-                              <td className="border-b border-[#eee] px-1.5 py-2 text-center">
+                              <td className="border-b border-r border-[#e2e8f0] px-1.5 py-2.5 text-center">
                                 {formatCell(sub.cat3, true)}
                               </td>
-                              <td className="border-b border-[#eee] px-1.5 py-2 text-center font-semibold">
+                              <td className="border-b border-r border-[#e2e8f0] px-1.5 py-2.5 text-center font-semibold text-[#1a1a2e]">
                                 {catSummary.conducted > 0 ? catSummary.total : "—"}
                               </td>
-                              <td className="border-b border-[#eee] px-1.5 py-2 text-center whitespace-nowrap">
+                              <td className="border-b border-r border-[#e2e8f0] px-1.5 py-2.5 text-center whitespace-nowrap">
                                 {catSummary.percentage !== null ? `${catSummary.percentage}%` : "—"}
                               </td>
                             </>
                           ) : (
                             <td
                               colSpan={5}
-                              className="border-b border-[#eee] px-1.5 py-2 text-center text-[#999]"
+                              className="border-b border-r border-[#e2e8f0] px-1.5 py-2.5 text-center text-[#94a3b8]"
                             >
                               No Internal
                             </td>
                           )}
-                          <td className="border-b border-[#eee] px-1.5 py-2 text-center whitespace-nowrap">
+                          <td className="border-b border-r border-[#e2e8f0] px-1.5 py-2.5 text-center whitespace-nowrap">
                             {caScored !== null && caMax !== null ? `${caScored}/${caMax}` : caScored ?? "—"}
                           </td>
-                          <td className="border-b border-[#eee] px-1.5 py-2 text-center font-semibold whitespace-nowrap">
+                          <td className="border-b border-r border-[#e2e8f0] px-1.5 py-2.5 text-center font-semibold whitespace-nowrap text-[#1a1a2e]">
                             {caPercent !== null ? `${caPercent}%` : "—"}
                           </td>
-                          <td className="border-b border-[#eee] px-1.5 py-2 text-center font-semibold text-[#1a1a2e] whitespace-nowrap">
+                          <td className="border-b border-r border-[#e2e8f0] px-1.5 py-2.5 text-center font-bold text-[#1a1a2e] whitespace-nowrap">
                             {sub.grade ?? "—"}
                           </td>
-                          <td className="border-b border-[#eee] px-1.5 py-2 text-center font-medium whitespace-nowrap">
+                          <td className="border-b border-r border-[#e2e8f0] px-1.5 py-2.5 text-center font-medium whitespace-nowrap">
                             {gp !== null ? gp : "—"}
                           </td>
-                          <td className="border-b border-[#eee] px-1.5 py-2 text-center font-semibold text-[#1a1a2e] whitespace-nowrap">
+                          <td className="border-b border-[#e2e8f0] px-1.5 py-2.5 text-center font-semibold text-[#1a1a2e] whitespace-nowrap">
                             {crGp !== null ? crGp : "—"}
                           </td>
                         </tr>
@@ -1622,20 +1654,20 @@ export function ReportsPage() {
                     })}
                   </tbody>
                   <tfoot>
-                    <tr className="bg-[#f3f4f6] font-bold text-[#1a1a2e]">
-                      <td colSpan={2} className="border-t-2 border-[#1a1a2e] px-1.5 py-2 text-left">
+                    <tr className="bg-[#f1f5f9] font-bold text-[#1a1a2e]">
+                      <td colSpan={2} className="border-t-2 border-r border-[#1a1a2e] border-r-[#cbd5e1] px-2.5 py-2.5 text-left">
                         Total
                       </td>
-                      <td className="border-t-2 border-[#1a1a2e] px-1.5 py-2 text-center">
+                      <td className="border-t-2 border-r border-[#1a1a2e] border-r-[#cbd5e1] px-1.5 py-2.5 text-center">
                         {semesterCreditPointSummary.totalCredits}
                       </td>
-                      <td colSpan={8} className="border-t-2 border-[#1a1a2e] px-1.5 py-2 text-right text-[10.5px] font-semibold text-[#555]">
+                      <td colSpan={8} className="border-t-2 border-r border-[#1a1a2e] border-r-[#cbd5e1] px-2 py-2.5 text-right text-[10.5px] font-semibold text-[#475569]">
                         {semesterCreditPointSummary.gpa !== null
                           ? `SGPA (${semesterCreditPointSummary.totalCreditPoints} / ${semesterCreditPointSummary.gradedCredits}) = ${semesterCreditPointSummary.gpa.toFixed(2)}`
                           : "—"}
                       </td>
-                      <td className="border-t-2 border-[#1a1a2e] px-1.5 py-2 text-center">—</td>
-                      <td className="border-t-2 border-[#1a1a2e] px-1.5 py-2 text-center">
+                      <td className="border-t-2 border-r border-[#1a1a2e] border-r-[#cbd5e1] px-1.5 py-2.5 text-center">—</td>
+                      <td className="border-t-2 border-[#1a1a2e] px-1.5 py-2.5 text-center">
                         {semesterCreditPointSummary.gradedCredits > 0
                           ? semesterCreditPointSummary.totalCreditPoints
                           : "—"}
@@ -1647,7 +1679,7 @@ export function ReportsPage() {
 
               {/* CAT Summary Cards (3 equal 2px #1a1a2e bordered boxes) */}
               {semesterCatTotals.cat1Max > 0 && (
-                <div className="sgi-print-avoid-break my-4 grid grid-cols-1 gap-3 sm:grid-cols-3 print:grid-cols-3">
+                <div className="sgi-print-avoid-break my-5 grid grid-cols-1 gap-3 sm:grid-cols-3 print:my-4 print:grid-cols-3">
                   {[
                     {
                       label: "CAT 1 Total",
@@ -1688,11 +1720,11 @@ export function ReportsPage() {
 
               {/* CAT Performance Line Chart */}
               {semesterCatChartData.length > 0 && (
-                <div className="sgi-print-avoid-break w-full min-w-0 overflow-hidden print:overflow-visible">
+                <div className="sgi-print-avoid-break mt-6 w-full min-w-0 overflow-hidden print:mt-8 print:overflow-visible">
                   <SectionHeading>CAT Performance Chart</SectionHeading>
                   <PrintableReportChart
-                    height={290}
-                    printHeight={320}
+                    height={285}
+                    printHeight={290}
                     renderLineChart={(dimensions) => (
                       <LineChart
                         width={dimensions?.width}
