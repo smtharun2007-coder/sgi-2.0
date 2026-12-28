@@ -394,6 +394,14 @@ export function ReportsPage() {
     qrByScope,
   ]);
 
+  React.useEffect(() => {
+    const onBeforePrint = () => {
+      window.dispatchEvent(new Event("resize"));
+    };
+    window.addEventListener("beforeprint", onBeforePrint);
+    return () => window.removeEventListener("beforeprint", onBeforePrint);
+  }, []);
+
   if (loading) {
     return (
       <AppShell title="Reports & Print">
@@ -1411,7 +1419,10 @@ export function ReportsPage() {
                   <Button
                     type="button"
                     size="sm"
-                    onClick={() => window.print()}
+                    onClick={() => {
+                      window.dispatchEvent(new Event("resize"));
+                      requestAnimationFrame(() => window.print());
+                    }}
                     className="h-9 gap-1.5 px-4 text-xs"
                   >
                     <Printer className="h-3.5 w-3.5" />
@@ -1428,12 +1439,12 @@ export function ReportsPage() {
             ==================================================================== */}
         <div
           ref={sheetRef}
-          className="sgi-print-sheet mx-auto max-w-[900px] border border-[#ddd] bg-white p-4 text-[13px] text-[#333] shadow-sm sm:p-[30px] print:border-0 print:p-0 print:shadow-none"
+          className="sgi-print-sheet mx-auto w-full min-w-0 max-w-[900px] overflow-x-hidden border border-[#ddd] bg-white p-3 text-[12px] text-[#333] shadow-sm sm:p-[30px] sm:text-[13px] print:overflow-visible print:border-0 print:p-0 print:text-[12px] print:shadow-none"
         >
           {/* REPORT HEADER (matches print_report / print_dashboard / print_subjects) */}
           <div className="sgi-print-avoid-break mb-5 flex flex-wrap items-start justify-between gap-4 border-b-[3px] border-[#1a1a2e] pb-4 sm:flex-nowrap print:flex-nowrap">
-            <div className="flex min-w-0 items-start gap-4 sm:gap-5">
-              <div className="flex h-[165px] w-[124px] shrink-0 items-center justify-center overflow-hidden rounded-[6px] border-2 border-[#1a1a2e] bg-[#f8f9fa] print:h-[156px] print:w-[116px]">
+            <div className="flex min-w-0 items-start gap-3 sm:gap-5 print:gap-4">
+              <div className="flex h-[132px] w-[98px] shrink-0 items-center justify-center overflow-hidden rounded-[6px] border-2 border-[#1a1a2e] bg-[#f8f9fa] sm:h-[165px] sm:w-[124px] print:h-[150px] print:w-[112px]">
                 {resolvedProfile.photoUrl ? (
                   <img
                     src={resolvedProfile.photoUrl}
@@ -1448,39 +1459,39 @@ export function ReportsPage() {
                 )}
               </div>
 
-              <div className="text-left">
-                <div className="text-[22px] font-bold leading-snug text-[#1a1a2e]">
+              <div className="min-w-0 text-left break-words">
+                <div className="text-[18px] font-bold leading-snug text-[#1a1a2e] sm:text-[22px] print:text-[20px]">
                   {resolvedProfile.name}
                 </div>
-                <div className="my-1 text-[17px] font-semibold text-[#e94560]">
+                <div className="my-0.5 text-[15px] font-semibold text-[#e94560] sm:my-1 sm:text-[17px] print:text-[16px]">
                   {resolvedProfile.rollNo}
                 </div>
-                <p className="my-0.5 text-[13px] text-[#555]">{resolvedProfile.classSection}</p>
-                <p className="my-0.5 text-[13px] text-[#555]">{resolvedProfile.regNo}</p>
-                <p className="my-0.5 text-[13px] text-[#555]">{resolvedProfile.department}</p>
-                <p className="my-0.5 text-[13px] text-[#555]">{resolvedProfile.academicYears}</p>
+                <p className="my-0.5 text-[12px] text-[#555] sm:text-[13px]">{resolvedProfile.classSection}</p>
+                <p className="my-0.5 text-[12px] text-[#555] sm:text-[13px]">{resolvedProfile.regNo}</p>
+                <p className="my-0.5 text-[12px] text-[#555] sm:text-[13px]">{resolvedProfile.department}</p>
+                <p className="my-0.5 text-[12px] text-[#555] sm:text-[13px]">{resolvedProfile.academicYears}</p>
                 {activeIssuedReport?.report_number && (
-                  <p className="my-0.5 font-mono text-[11.5px] text-[#444]">
+                  <p className="my-0.5 font-mono text-[10.5px] text-[#444] sm:text-[11.5px]">
                     {activeIssuedReport.report_number}
                   </p>
                 )}
               </div>
             </div>
 
-            <div className="ml-auto shrink-0 text-right">
+            <div className="ml-auto w-full text-right sm:w-auto sm:shrink-0 print:w-auto print:shrink-0">
               <img
                 src="/assets/branding/th-logo-2.png"
                 alt="TH Logo 2"
-                className="ml-auto mb-2 block h-[55px] w-auto object-contain"
+                className="ml-auto mb-2 block h-[46px] w-auto object-contain sm:h-[55px] print:h-[52px]"
               />
-              <h1 className="text-[22px] font-bold text-[#1a1a2e]">Student Growth Index</h1>
-              <h2 className="mt-1 text-[15px] font-semibold text-[#e94560]">
+              <h1 className="text-[18px] font-bold text-[#1a1a2e] sm:text-[22px] print:text-[20px]">Student Growth Index</h1>
+              <h2 className="mt-1 text-[13.5px] font-semibold text-[#e94560] sm:text-[15px] print:text-[14px]">
                 {reportHeaderSubtitle}
               </h2>
-              <p className="mt-1.5 text-[12px] text-[#555]">
+              <p className="mt-1.5 text-[11.5px] text-[#555] sm:text-[12px]">
                 Batch: <strong className="text-[#1a1a2e]">{resolvedProfile.batchNo}</strong>
               </p>
-              <p className="mt-0.5 text-[12px] text-[#555]">
+              <p className="mt-0.5 text-[11.5px] text-[#555] sm:text-[12px]">
                 Mentor ID: <strong className="text-[#1a1a2e]">{resolvedProfile.mentorId}</strong>
               </p>
             </div>
@@ -1492,7 +1503,7 @@ export function ReportsPage() {
           {reportType === "semester_academic" && (
             <div>
               <SectionHeading>Subject Marks — Semester {selectedSemNo}</SectionHeading>
-              <div className="overflow-x-auto print:overflow-visible">
+              <div className="w-full overflow-x-auto print:overflow-visible">
                 <table className="mb-4 w-full border-collapse text-[11px] tabular-nums print:text-[10px]">
                   <thead className="table-header-group">
                     <tr>
@@ -1659,17 +1670,24 @@ export function ReportsPage() {
 
               {/* CAT Performance Line Chart */}
               {semesterCatChartData.length > 0 && (
-                <div className="sgi-print-avoid-break">
+                <div className="sgi-print-avoid-break w-full min-w-0 overflow-hidden print:overflow-visible">
                   <SectionHeading>CAT Performance Chart</SectionHeading>
-                  <div className="my-3 h-[230px] w-full">
+                  <div className="my-3 h-[240px] w-full min-w-0 overflow-hidden print:overflow-visible">
                     <ResponsiveContainer width="100%" height="100%">
                       <LineChart
                         data={semesterCatChartData}
-                        margin={{ top: 8, right: 20, left: 0, bottom: 5 }}
+                        margin={{ top: 8, right: 12, left: -14, bottom: 20 }}
                       >
                         <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                        <XAxis dataKey="subject" tick={{ fontSize: 10, fill: "#333" }} />
-                        <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "#333" }} />
+                        <XAxis
+                          dataKey="subject"
+                          interval={0}
+                          angle={-22}
+                          textAnchor="end"
+                          height={54}
+                          tick={{ fontSize: 8.5, fill: "#333" }}
+                        />
+                        <YAxis width={38} domain={[0, 100]} tick={{ fontSize: 9.5, fill: "#333" }} />
                         <Tooltip />
                         <Legend />
                         <Line
@@ -1788,7 +1806,7 @@ export function ReportsPage() {
             <div>
               <div className="sgi-print-avoid-break">
                 <SectionHeading>Overall Summary</SectionHeading>
-                <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-5 print:grid-cols-5">
                   {[
                     { label: "Average GPA", val: avgGpa },
                     { label: "Average CGPA", val: avgCgpa },
@@ -1812,7 +1830,7 @@ export function ReportsPage() {
               {(bestSem || worstSem) && (
                 <div className="sgi-print-avoid-break">
                   <SectionHeading>Performance Highlights</SectionHeading>
-                  <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 print:grid-cols-2">
                     {bestSem && (
                       <div className="rounded-[10px] border-2 border-[#27ae60] bg-[#eafaf1] p-3.5 text-center">
                         <label className="mb-1 block text-[10px] font-bold uppercase tracking-[0.5px] text-[#27ae60]">
@@ -1844,7 +1862,8 @@ export function ReportsPage() {
               )}
 
               <SectionHeading>Semester-wise Performance</SectionHeading>
-              <table className="w-full border-collapse text-[12px]">
+              <div className="w-full overflow-x-auto print:overflow-visible">
+                <table className="w-full border-collapse text-[11px] sm:text-[12px]">
                 <thead>
                   <tr>
                     <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Semester</th>
@@ -1879,16 +1898,17 @@ export function ReportsPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+                </table>
+              </div>
 
-              <div className="sgi-print-avoid-break">
+              <div className="sgi-print-avoid-break w-full min-w-0 overflow-hidden print:overflow-visible">
                 <SectionHeading>Performance Chart</SectionHeading>
-                <div className="my-3 h-[230px] w-full">
+                <div className="my-3 h-[230px] w-full min-w-0 overflow-hidden print:overflow-visible">
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={allTrends}>
+                    <LineChart data={allTrends} margin={{ top: 8, right: 14, left: -14, bottom: 8 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                       <XAxis dataKey="semester" tick={{ fontSize: 10, fill: "#333" }} />
-                      <YAxis domain={[0, 10]} tick={{ fontSize: 10, fill: "#333" }} />
+                      <YAxis width={34} domain={[0, 10]} tick={{ fontSize: 10, fill: "#333" }} />
                       <Tooltip />
                       <Legend />
                       <Line type="monotone" dataKey="gpa" name="GPA" stroke="#2563eb" strokeWidth={2} isAnimationActive={false} />
@@ -1987,7 +2007,7 @@ export function ReportsPage() {
               </div>
 
               <SectionHeading>All Subjects Summary</SectionHeading>
-              <div className="overflow-x-auto print:overflow-visible">
+              <div className="w-full overflow-x-auto print:overflow-visible">
                 <table className="w-full border-collapse text-[11px] tabular-nums print:text-[10px]">
                   <thead className="table-header-group">
                     <tr>
@@ -2086,7 +2106,8 @@ export function ReportsPage() {
           {reportType === "gpa_history" && (
             <div>
               <SectionHeading>GPA, CGPA &amp; SGI Progression</SectionHeading>
-              <table className="w-full border-collapse text-[12px]">
+              <div className="w-full overflow-x-auto print:overflow-visible">
+                <table className="w-full border-collapse text-[11px] sm:text-[12px]">
                 <thead>
                   <tr>
                     <th className="bg-[#1a1a2e] px-3 py-2 text-center text-white">Semester</th>
@@ -2116,7 +2137,8 @@ export function ReportsPage() {
                     );
                   })}
                 </tbody>
-              </table>
+                </table>
+              </div>
             </div>
           )}
 
@@ -2125,7 +2147,8 @@ export function ReportsPage() {
               <SectionHeading>
                 CAT Marks Summary — Semester {selectedSemNo} ({selectedAy})
               </SectionHeading>
-              <table className="w-full border-collapse text-[12px]">
+              <div className="w-full overflow-x-auto print:overflow-visible">
+                <table className="w-full border-collapse text-[11px] sm:text-[12px]">
                 <thead>
                   <tr>
                     <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Code</th>
@@ -2170,7 +2193,8 @@ export function ReportsPage() {
                     ))
                   )}
                 </tbody>
-              </table>
+                </table>
+              </div>
             </div>
           )}
 
@@ -2180,7 +2204,7 @@ export function ReportsPage() {
                 <SectionHeading>
                   Semester {selectedSemNo} Attendance Overview ({selectedAy})
                 </SectionHeading>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 print:grid-cols-3">
                   <div className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center">
                     <label className="mb-1 block text-[10px] uppercase text-[#888]">Semester Scope</label>
                     <span className="text-[18px] font-bold text-[#1a1a2e]">
@@ -2207,7 +2231,8 @@ export function ReportsPage() {
               <SectionHeading>
                 Semester {selectedSemNo} — Subject-Wise Attendance Summary
               </SectionHeading>
-              <table className="w-full border-collapse text-[12px]">
+              <div className="w-full overflow-x-auto print:overflow-visible">
+                <table className="w-full border-collapse text-[11px] sm:text-[12px]">
                 <thead className="table-header-group">
                   <tr>
                     <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Code</th>
@@ -2250,7 +2275,8 @@ export function ReportsPage() {
                     ))
                   )}
                 </tbody>
-              </table>
+                </table>
+              </div>
               {!hasSessionAttendanceLogs && semesterAttendanceRows.length > 0 && (
                 <p className="mt-2.5 rounded border border-[#e5e7eb] bg-[#f8f9fa] px-3 py-2 text-[11px] text-[#555]">
                   Per-session subject attendance logs were not recorded in SGI 2.0 for Semester {selectedSemNo}; overall semester attendance (
@@ -2271,7 +2297,8 @@ export function ReportsPage() {
                   {resolvedProfile.leapSummaryText}
                 </p>
               )}
-              <table className="w-full border-collapse text-[12px]">
+              <div className="w-full overflow-x-auto print:overflow-visible">
+                <table className="w-full border-collapse text-[11px] sm:text-[12px]">
                 <thead>
                   <tr>
                     <th className="bg-[#1a1a2e] px-3 py-2 text-left text-white">Assessment</th>
@@ -2299,7 +2326,8 @@ export function ReportsPage() {
                     </tr>
                   )))}
                 </tbody>
-              </table>
+                </table>
+              </div>
             </div>
           )}
 
@@ -2395,8 +2423,8 @@ export function ReportsPage() {
             </div>
           </div>
 
-          <div className="mt-8 flex items-end justify-between gap-4 border-t border-[#ddd] pt-4 text-[11px] text-[#888]">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <div className="sgi-print-avoid-break mt-8 flex flex-wrap items-end justify-between gap-4 border-t border-[#ddd] pt-4 text-[11px] text-[#888] sm:flex-nowrap print:flex-nowrap">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
               <span>
                 &copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.
               </span>
@@ -2405,7 +2433,7 @@ export function ReportsPage() {
               </span>
             </div>
             {activeQrUrl && (
-              <div className="flex shrink-0 flex-col items-center">
+              <div className="ml-auto flex shrink-0 flex-col items-center">
                 <img
                   src={activeQrUrl}
                   alt="Document Verification QR Code"

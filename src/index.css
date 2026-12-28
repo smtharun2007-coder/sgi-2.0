@@ -369,8 +369,16 @@
   [data-portal] {
     background: #ffffff !important;
     color: #333333 !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: auto !important;
+    overflow: visible !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  [data-portal] {
+    display: block !important;
   }
 
   body {
@@ -383,7 +391,9 @@
   main {
     padding: 0 !important;
     margin: 0 !important;
+    width: 100% !important;
     max-width: 100% !important;
+    overflow: visible !important;
   }
 
   .sgi-print-sheet {
@@ -391,12 +401,34 @@
     box-shadow: none !important;
     margin: 0 !important;
     padding: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: visible !important;
+  }
+
+  .sgi-print-sheet .overflow-x-auto,
+  .sgi-print-sheet .recharts-responsive-container {
+    overflow: visible !important;
+    width: 100% !important;
     max-width: 100% !important;
   }
 
+  .sgi-print-sheet .recharts-wrapper,
+  .sgi-print-sheet svg.recharts-surface {
+    max-width: 100% !important;
+    margin: 0 auto !important;
+  }
+
   .sgi-print-sheet table {
+    width: 100% !important;
+    font-size: 9.5px !important;
     break-inside: auto !important;
     page-break-inside: auto !important;
+  }
+
+  .sgi-print-sheet th,
+  .sgi-print-sheet td {
+    padding: 4px 4px !important;
   }
 
   .sgi-print-sheet thead {

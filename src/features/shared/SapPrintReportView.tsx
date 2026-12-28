@@ -256,7 +256,10 @@ export function SapPrintReportView({
           <Button
             type="button"
             size="sm"
-            onClick={() => window.print()}
+            onClick={() => {
+              window.dispatchEvent(new Event("resize"));
+              requestAnimationFrame(() => window.print());
+            }}
             className="gap-1.5 text-xs"
           >
             <Printer className="h-3.5 w-3.5" />
@@ -268,12 +271,12 @@ export function SapPrintReportView({
       {/* Print Sheet (A4 Canvas) */}
       <div
         ref={sapSheetRef}
-        className="sgi-print-sheet mx-auto max-w-[900px] border border-[#d4d4d8] bg-white p-4 text-[12px] leading-snug text-[#222] shadow-sm sm:p-[26px] print:border-0 print:p-0 print:shadow-none"
+        className="sgi-print-sheet mx-auto w-full min-w-0 max-w-[900px] overflow-x-hidden border border-[#d4d4d8] bg-white p-3 text-[12px] leading-snug text-[#222] shadow-sm sm:p-[26px] print:overflow-visible print:border-0 print:p-0 print:shadow-none"
       >
         {/* PAGE 1 PRIORITY: Official Header with SGI Logo & Student Profile */}
-        <div className="sgi-print-avoid-break mb-4 flex flex-wrap items-start justify-between gap-4 border-b-[2.5px] border-[#1a1a2e] pb-3.5">
-          <div className="flex items-start gap-4">
-            <div className="flex h-[156px] w-[108px] shrink-0 items-center justify-center overflow-hidden rounded-[6px] border-2 border-[#1a1a2e] bg-[#f8f9fa]">
+        <div className="sgi-print-avoid-break mb-4 flex flex-wrap items-start justify-between gap-4 border-b-[2.5px] border-[#1a1a2e] pb-3.5 sm:flex-nowrap print:flex-nowrap">
+          <div className="flex min-w-0 items-start gap-3 sm:gap-4">
+            <div className="flex h-[128px] w-[92px] shrink-0 items-center justify-center overflow-hidden rounded-[6px] border-2 border-[#1a1a2e] bg-[#f8f9fa] sm:h-[156px] sm:w-[108px] print:h-[142px] print:w-[102px]">
               {student.photoUrl ? (
                 <img
                   src={student.photoUrl}
@@ -293,7 +296,7 @@ export function SapPrintReportView({
               <div className="font-mono text-[14px] font-semibold text-[#e94560]">
                 {student.rollNo}
               </div>
-              <div className="mt-1 grid grid-cols-2 gap-x-5 gap-y-0.5 text-[11.5px] text-[#444]">
+              <div className="mt-1 grid grid-cols-1 gap-x-4 gap-y-0.5 text-[11px] text-[#444] sm:grid-cols-2 sm:text-[11.5px] print:grid-cols-2">
                 <div>
                   <span className="font-semibold text-[#1a1a2e]">Year:</span> {student.yearLabel}
                 </div>
@@ -321,7 +324,7 @@ export function SapPrintReportView({
             </div>
           </div>
 
-          <div className="ml-auto text-right">
+          <div className="ml-auto w-full text-right sm:w-auto sm:shrink-0 print:w-auto print:shrink-0">
             <img
               src="/assets/branding/th-logo-2.png"
               alt="Student Growth Index Logo"
@@ -703,9 +706,9 @@ export function SapPrintReportView({
             </div>
           </div>
           {qrUrl && (
-            <div className="mt-6 flex items-end justify-between border-t border-[#ddd] pt-3 text-[10.5px] text-[#666]">
-              <span>&copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.</span>
-              <div className="flex flex-col items-center">
+            <div className="sgi-print-avoid-break mt-6 flex flex-wrap items-end justify-between gap-4 border-t border-[#ddd] pt-3 text-[10.5px] text-[#666] sm:flex-nowrap print:flex-nowrap">
+              <span className="min-w-0">&copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.</span>
+              <div className="ml-auto flex shrink-0 flex-col items-center">
                 <img src={qrUrl} alt="SAP Verification QR Code" className="h-[68px] w-[68px] object-contain" />
                 <span className="mt-0.5 text-[8px] font-bold uppercase tracking-[0.08em] text-[#555]">
                   SCAN TO VERIFY
