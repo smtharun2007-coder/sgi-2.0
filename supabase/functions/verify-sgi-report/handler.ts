@@ -298,8 +298,28 @@ export async function handleVerifySgiReport(
     );
   }
 
-  // Server-side SHA-256 verification against stored PDF bytes in private Storage
+  // Pending unsealed/unapproved reports must report PENDING before failing on absent stored hash
   const storedHash = row.pdf_sha256 ? String(row.pdf_sha256).toLowerCase() : null;
+  if (String(row.approval_status) === "PENDING" && !storedHash) {
+    return reqJson(
+      buildSanitizedPublicPayload({
+        status: "PENDING",
+        statusLabel: "PENDING APPROVAL",
+        explanation:
+          "Required mentor or institutional approval has not been completed yet, or the official PDF seal is still pending.",
+        authenticityStatus: "Pending Institutional Approval",
+        integrityStatus: uploadedSha256
+          ? "Pending Approval (No Sealed Hash Yet)"
+          : "Pending Seal & Approval",
+        row,
+        uploadedSha256,
+        originalPdfSignedUrl: null,
+        requiresAuthForOriginalPdf: false,
+      })
+    );
+  }
+
+  // Server-side SHA-256 verification against stored PDF bytes in private Storage
   let storedFileMatchesHash = false;
   if (storedHash && row.pdf_storage_path && deps.adminClient.storage) {
     const dlRes = await deps.adminClient.storage

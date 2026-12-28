@@ -77,13 +77,62 @@ interface LoadedImageData {
   format: "PNG" | "JPEG";
 }
 
-async function fetchImageAsDataUrl(url: string | null | undefined): Promise<LoadedImageData | null> {
+async function downscaleDataUrlIfPossible(
+  rawDataUrl: string,
+  preferPng: boolean
+): Promise<LoadedImageData> {
+  const defaultFormat: "PNG" | "JPEG" = rawDataUrl.startsWith("data:image/png") ? "PNG" : "JPEG";
+  if (typeof document === "undefined" || typeof Image === "undefined") {
+    return { dataUrl: rawDataUrl, format: defaultFormat };
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 480;
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h || (w <= maxDim && h <= maxDim && rawDataUrl.length < 180_000)) {
+          resolve({ dataUrl: rawDataUrl, format: defaultFormat });
+          return;
+        }
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve({ dataUrl: rawDataUrl, format: defaultFormat });
+          return;
+        }
+        if (!preferPng) {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, targetW, targetH);
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const targetMime = preferPng ? "image/png" : "image/jpeg";
+        const outUrl = canvas.toDataURL(targetMime, 0.86);
+        resolve({ dataUrl: outUrl, format: preferPng ? "PNG" : "JPEG" });
+      } catch {
+        resolve({ dataUrl: rawDataUrl, format: defaultFormat });
+      }
+    };
+    img.onerror = () => resolve({ dataUrl: rawDataUrl, format: defaultFormat });
+    img.src = rawDataUrl;
+  });
+}
+
+async function fetchImageAsDataUrl(
+  url: string | null | undefined,
+  preferPng = false
+): Promise<LoadedImageData | null> {
   if (!url) return null;
   const trimmed = url.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("data:image/png")) return { dataUrl: trimmed, format: "PNG" };
-  if (trimmed.startsWith("data:image/jpeg") || trimmed.startsWith("data:image/jpg")) {
-    return { dataUrl: trimmed, format: "JPEG" };
+  if (trimmed.startsWith("data:image/png") || trimmed.startsWith("data:image/jpeg") || trimmed.startsWith("data:image/jpg") || trimmed.startsWith("data:image/webp")) {
+    return downscaleDataUrlIfPossible(trimmed, preferPng || trimmed.startsWith("data:image/png"));
   }
   try {
     const controller = new AbortController();
@@ -93,7 +142,7 @@ async function fetchImageAsDataUrl(url: string | null | undefined): Promise<Load
     if (!res.ok) return null;
     const blob = await res.blob();
     const mime = blob.type.toLowerCase();
-    const format: "PNG" | "JPEG" = mime.includes("png") ? "PNG" : "JPEG";
+    if (!mime.startsWith("image/")) return null;
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => {
@@ -103,7 +152,7 @@ async function fetchImageAsDataUrl(url: string | null | undefined): Promise<Load
       reader.onerror = () => reject(new Error("Image conversion error"));
       reader.readAsDataURL(blob);
     });
-    return { dataUrl, format };
+    return downscaleDataUrlIfPossible(dataUrl, preferPng || mime.includes("png"));
   } catch {
     return null;
   }
@@ -141,7 +190,7 @@ function drawGreenCircleCheck(doc: jsPDF, cx: number, cy: number, r: number) {
 export async function buildUniversalSgiPdfBytes(
   payload: UniversalReportPdfPayload
 ): Promise<Uint8Array> {
-  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
   const marginX = 14;
@@ -149,9 +198,9 @@ export async function buildUniversalSgiPdfBytes(
 
   const [qrDataUrl, logoImg, photoImg, sigImg] = await Promise.all([
     generateQrDataUrl(payload.verificationUrl),
-    fetchImageAsDataUrl("/assets/branding/th-logo-2.png"),
-    fetchImageAsDataUrl(payload.student.photoUrl),
-    fetchImageAsDataUrl(payload.student.signatureUrl),
+    fetchImageAsDataUrl("/assets/branding/th-logo-2.png", true),
+    fetchImageAsDataUrl(payload.student.photoUrl, false),
+    fetchImageAsDataUrl(payload.student.signatureUrl, true),
   ]);
 
   // --------------------------------------------------------------------------
@@ -166,7 +215,7 @@ export async function buildUniversalSgiPdfBytes(
   doc.rect(marginX, y, photoW, photoH, "FD");
   if (photoImg) {
     try {
-      doc.addImage(photoImg.dataUrl, photoImg.format, marginX + 0.4, y + 0.4, photoW - 0.8, photoH - 0.8);
+      doc.addImage(photoImg.dataUrl, photoImg.format, marginX + 0.4, y + 0.4, photoW - 0.8, photoH - 0.8, undefined, "FAST");
     } catch {
       // Fallback text below if image decoding fails
     }
@@ -177,7 +226,7 @@ export async function buildUniversalSgiPdfBytes(
     doc.text("PHOTO", marginX + photoW / 2, y + 14, { align: "center" });
     doc.setFont("courier", "normal");
     doc.setFontSize(6.5);
-    doc.text(payload.student.rollNo, marginX + photoW / 2, y + 19, { align: "center" });
+    doc.text(sanitizePdfText(payload.student.rollNo), marginX + photoW / 2, y + 19, { align: "center" });
   }
 
   // Left profile stack beside photograph
@@ -186,13 +235,13 @@ export async function buildUniversalSgiPdfBytes(
   doc.setFont("helvetica", "bold");
   doc.setFontSize(13.5);
   doc.setTextColor(26, 26, 46);
-  doc.text(payload.student.name, profX, py);
+  doc.text(sanitizePdfText(payload.student.name), profX, py);
   py += 5;
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10.5);
   doc.setTextColor(233, 69, 96);
-  doc.text(payload.student.rollNo, profX, py);
+  doc.text(sanitizePdfText(payload.student.rollNo), profX, py);
   py += 4.3;
 
   doc.setFont("helvetica", "normal");
@@ -222,7 +271,7 @@ export async function buildUniversalSgiPdfBytes(
   let ry = y;
   if (logoImg) {
     try {
-      doc.addImage(logoImg.dataUrl, logoImg.format, pageW - marginX - 30, ry, 30, 11);
+      doc.addImage(logoImg.dataUrl, logoImg.format, pageW - marginX - 30, ry, 30, 11, undefined, "FAST");
       ry += 14.5;
     } catch {
       ry += 2;
@@ -445,7 +494,7 @@ export async function buildUniversalSgiPdfBytes(
   // Column 1: Student Signature
   if (sigImg) {
     try {
-      doc.addImage(sigImg.dataUrl, sigImg.format, col1X + colW / 2 - 14, lineY - 12.5, 28, 11.5);
+      doc.addImage(sigImg.dataUrl, sigImg.format, col1X + colW / 2 - 14, lineY - 12.5, 28, 11.5, undefined, "FAST");
     } catch {
       // skip if invalid
     }
@@ -561,7 +610,7 @@ export async function buildUniversalSgiPdfBytes(
   doc.text(`Downloaded on: ${payload.downloadedAtLabel}`, marginX, footerLineY + 8);
 
   // Embed real QR image on bottom-right of final page + "SCAN TO VERIFY" caption only
-  doc.addImage(qrDataUrl, "PNG", qrX, qrY, qrSizeMm, qrSizeMm);
+  doc.addImage(qrDataUrl, "PNG", qrX, qrY, qrSizeMm, qrSizeMm, undefined, "FAST");
   doc.setFont("helvetica", "bold");
   doc.setFontSize(5.8);
   doc.setTextColor(75, 85, 99);

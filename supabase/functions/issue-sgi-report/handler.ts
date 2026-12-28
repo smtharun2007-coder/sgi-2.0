@@ -175,6 +175,13 @@ async function resolveAuthoritativeReportState(params: {
       .order("semester_no", { ascending: true }),
   ]);
 
+  if (wfRes.error) {
+    throw new Error(`Unable to query semester workflow state: ${wfRes.error.message ?? "database error"}`);
+  }
+  if (acadRes.error) {
+    throw new Error(`Unable to query academic approval state: ${acadRes.error.message ?? "database error"}`);
+  }
+
   const wfs = ((wfRes?.data ?? []) as Array<Record<string, any>>).sort(
     (a, b) => Number(a.semester_no ?? 0) - Number(b.semester_no ?? 0)
   );
@@ -202,26 +209,23 @@ async function resolveAuthoritativeReportState(params: {
   let resolvedAyLabel = academicYearLabel;
 
   if (reportType === "sap_report") {
-    const { data: sapRow } = await adminClient
-      .from("sap_semester_summaries")
-      .select("status, finalized_at, total_approved_points, sap_out_of_5")
-      .eq("student_id", studentId)
-      .eq("semester_no", semesterNo ?? 1)
-      .maybeSingle();
-    const { data: sapSubs } = await adminClient
+    const { data: sapSubs, error: sapSubErr } = await adminClient
       .from("sap_submissions")
-      .select("id, status, decided_at")
+      .select("id, status, reviewed_at, created_at")
       .eq("student_id", studentId)
       .eq("semester_no", semesterNo ?? 1)
       .eq("status", "APPROVED")
+      .order("reviewed_at", { ascending: false })
       .limit(1);
 
-    const sapApproved =
-      String(sapRow?.status ?? "").toUpperCase() === "FINALIZED" ||
-      (Array.isArray(sapSubs) && sapSubs.length > 0);
+    if (sapSubErr) {
+      throw new Error(`Unable to query SAP approvals: ${sapSubErr.message ?? "database error"}`);
+    }
+
+    const sapApproved = Array.isArray(sapSubs) && sapSubs.length > 0;
     approvalStatus = sapApproved ? "APPROVED" : "PENDING";
     approvedAt = sapApproved
-      ? String(sapRow?.finalized_at ?? sapSubs?.[0]?.decided_at ?? new Date().toISOString())
+      ? String(sapSubs[0]?.reviewed_at ?? sapSubs[0]?.created_at ?? new Date().toISOString())
       : null;
     sealId = sapApproved ? `SGI-SAP-S${semesterNo ?? 1}` : null;
   } else if (cumulativeTypes.has(reportType)) {
@@ -302,7 +306,7 @@ async function resolveAuthoritativeReportState(params: {
     sourceFingerprint: fpSource,
     safeMetadata: {
       studentName: String(stuProf.name ?? "Student"),
-      maskedRegNo: maskRegisterNumber(stuProf.reg_no || stuProf.roll_no || stuProf.identifier),
+      maskedRegNo: maskRegisterNumber(stuProf.roll_no || stuProf.identifier || stuProf.reg_no),
       department: String(stuProf.department ?? "—"),
       batchNo: String(stuProf.batch_no ?? "—"),
       reportTitle: REPORT_TITLES[reportType] ?? reportType,

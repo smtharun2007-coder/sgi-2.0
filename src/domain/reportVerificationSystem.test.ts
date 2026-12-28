@@ -1,6 +1,34 @@
 import fs from "node:fs";
 import path from "node:path";
+import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+
+function extractPdfReadableText(pdfBytes: Uint8Array): string {
+  const raw = Buffer.from(pdfBytes);
+  const latin = raw.toString("latin1");
+  const chunks: string[] = [latin];
+  let cursor = 0;
+  while (true) {
+    const sIdx = latin.indexOf("stream", cursor);
+    if (sIdx < 0) break;
+    let dataStart = sIdx + 6;
+    if (latin[dataStart] === "\r" && latin[dataStart + 1] === "\n") dataStart += 2;
+    else if (latin[dataStart] === "\n" || latin[dataStart] === "\r") dataStart += 1;
+    const eIdx = latin.indexOf("endstream", dataStart);
+    if (eIdx < 0) break;
+    let dataEnd = eIdx;
+    if (latin[dataEnd - 1] === "\n") dataEnd -= 1;
+    if (latin[dataEnd - 1] === "\r") dataEnd -= 1;
+    try {
+      const inflated = inflateSync(raw.subarray(dataStart, dataEnd));
+      chunks.push(inflated.toString("latin1"));
+    } catch {
+      // non-Flate stream (e.g. raw image/font stream)
+    }
+    cursor = eIdx + 9;
+  }
+  return chunks.join("\n");
+}
 import {
   handleIssueSgiReport,
   hasIssuedPdfMagicBytes,
@@ -412,7 +440,8 @@ describe("SGI 2.0 Universal Report Number & QR Document Verification System", ()
     expect(pdfSha).toMatch(/^[a-f0-9]{64}$/);
 
     // Verify Report Number appears in the PDF ONLY ONCE (below Academic Year beside photo)
-    const pdfAscii = new TextDecoder("latin1").decode(pdfBytes);
+    expect(pdfBytes.byteLength).toBeLessThan(2 * 1024 * 1024);
+    const pdfAscii = extractPdfReadableText(pdfBytes);
     const occurrences = pdfAscii.split(reserveBody.report.report_number).length - 1;
     expect(occurrences).toBe(1);
     expect(pdfAscii).toContain("SCAN TO VERIFY");
@@ -428,7 +457,7 @@ describe("SGI 2.0 Universal Report Number & QR Document Verification System", ()
       })
     );
     expect(hasIssuedPdfMagicBytes(multiPdfBytes)).toBe(true);
-    const multiAscii = new TextDecoder("latin1").decode(multiPdfBytes);
+    const multiAscii = extractPdfReadableText(multiPdfBytes);
     expect(multiAscii.split(reserveBody.report.report_number).length - 1).toBe(1);
     expect(multiAscii.split("SCAN TO VERIFY").length - 1).toBe(1);
 
@@ -476,7 +505,7 @@ describe("SGI 2.0 Universal Report Number & QR Document Verification System", ()
     expect(publicVerifyJson.report.reportNumber).toBe("SGI/2026-27/S03/00086");
     expect(publicVerifyJson.approval.mentorId).toBe("MTG094");
     expect(publicVerifyJson.approval.sealId).toBe("A1B2C3D4E5F6");
-    expect(publicVerifyJson.student.maskedRegNo).toBe("71••••••••26");
+    expect(publicVerifyJson.student.maskedRegNo).toBe("25••••26");
     expect(publicVerifyJson.originalPdfSignedUrl).toBeNull();
     expect(publicVerifyJson.requiresAuthForOriginalPdf).toBe(true);
 
@@ -620,6 +649,18 @@ describe("SGI 2.0 Universal Report Number & QR Document Verification System", ()
     ).json()) as any;
     expect(res.report.approval_status).toBe("PENDING");
     expect(res.report.report_number).toBe("SGI/2026-27/OVR/00086");
+
+    // Unsealed PENDING reservation must also report PENDING rather than INTEGRITY_FAILED
+    const unsealedVerifyJson = (await (
+      await handleVerifySgiReport(
+        new Request(`https://edge.local/verify-sgi-report?v=${res.report.verification_id}`, {
+          method: "GET",
+          headers: { Origin: "https://tgsgi.vercel.app" },
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(unsealedVerifyJson.status).toBe("PENDING");
 
     const pdfBytes = await buildUniversalSgiPdfBytes(
       buildSamplePdfPayload({
