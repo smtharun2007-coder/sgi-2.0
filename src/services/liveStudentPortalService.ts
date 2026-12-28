@@ -4,7 +4,9 @@ import {
   formatDateDDMMYYYY,
   formatDateTime12h,
   formatDatesInTextDDMMYYYY,
+  formatLocalIsoDate,
 } from "@/lib/dateTimeFormat";
+import { buildUpcomingDashboardMilestones } from "@/domain/upcomingEvents";
 import {
   CODING_PLATFORMS,
   validateAndParseCodingProfileUrl,
@@ -752,7 +754,20 @@ export async function fetchLiveStudentDashboardExtras(
   studentId: string
 ): Promise<LiveStudentDashboardExtras> {
   const client = requireLiveClient();
-  const [codingRes, sapRes, annRes, leapWinRes] = await Promise.all([
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const todayIso = formatLocalIsoDate(now);
+  const startOfTodayIso = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    0,
+    0,
+    0,
+    0
+  ).toISOString();
+
+  const [codingRes, sapRes, annRes, leapWinRes, calendarRes] = await Promise.all([
     client
       .from("coding_profiles")
       .select("platform, profile_url, sync_status, snapshot_data")
@@ -765,14 +780,25 @@ export async function fetchLiveStudentDashboardExtras(
       .from("announcements")
       .select("id, title, category_type, publish_at, expires_at, created_at")
       .eq("status", "PUBLISHED")
+      .or(
+        `expires_at.gte.${nowIso},publish_at.gte.${startOfTodayIso},created_at.gte.${startOfTodayIso}`
+      )
       .order("created_at", { ascending: false })
-      .limit(4),
+      .limit(15),
     client
       .from("leap_registration_windows")
       .select("id, title, target_type, batch_no, opening_at, closing_at, manually_closed_at")
       .is("manually_closed_at", null)
+      .gte("closing_at", nowIso)
       .order("closing_at", { ascending: true })
-      .limit(3),
+      .limit(10),
+    client
+      .from("mentor_calendar_events")
+      .select("id, event_date, title, event_type, description, author_role")
+      .gte("event_date", todayIso)
+      .order("event_date", { ascending: true })
+      .order("created_at", { ascending: false })
+      .limit(30),
   ]);
 
   const codingRows = codingRes.error ? [] : ((codingRes.data ?? []) as Array<Record<string, any>>);
@@ -790,36 +816,18 @@ export async function fetchLiveStudentDashboardExtras(
     .filter((r) => r.status === "PENDING" || r.status === "CLARIFICATION_REQUESTED")
     .reduce((sum, r) => sum + Number(r.claimed_points ?? 0), 0);
 
-  const upcomingEvents: UpcomingMilestone[] = [];
-  if (!leapWinRes.error) {
-    for (const w of (leapWinRes.data ?? []) as Array<Record<string, any>>) {
-      const closingMs = Date.parse(String(w.closing_at ?? ""));
-      if (Number.isNaN(closingMs) || closingMs >= Date.now()) {
-        upcomingEvents.push({
-          id: `leap-${w.id}`,
-          title: String(w.title ?? "LEAP Registration Window"),
-          category: "LEAP",
-          dateLabel: w.closing_at
-            ? `Closes ${formatDateTime12h(String(w.closing_at))}`
-            : "Open",
-          detail: `Batch ${String(w.batch_no ?? "Cohort")} · ${String(w.target_type ?? "ENROLLMENT")}`,
-          targetPath: "/leap",
-        });
-      }
-    }
-  }
-  if (!annRes.error) {
-    for (const ann of (annRes.data ?? []) as Array<Record<string, any>>) {
-      upcomingEvents.push({
-        id: `ann-${ann.id}`,
-        title: String(ann.title ?? "Institutional Notice"),
-        category: "Announcement",
-        dateLabel: formatDateTime12h(String(ann.publish_at ?? ann.created_at)),
-        detail: String(ann.category_type ?? "Notice"),
-        targetPath: "/announcements",
-      });
-    }
-  }
+  const upcomingEvents = buildUpcomingDashboardMilestones({
+    leapWindows: leapWinRes.error ? [] : ((leapWinRes.data ?? []) as Array<Record<string, any>>),
+    calendarEvents: calendarRes.error ? [] : ((calendarRes.data ?? []) as Array<Record<string, any>>),
+    announcements: annRes.error ? [] : ((annRes.data ?? []) as Array<Record<string, any>>),
+    now,
+    limit: 5,
+    routes: {
+      leap: { targetPath: "/leap" },
+      announcement: { targetPath: "/announcements" },
+      calendar: { targetPath: "/calendar" },
+    },
+  });
 
   return {
     codingConnectedCount: connected.length,
@@ -830,7 +838,7 @@ export async function fetchLiveStudentDashboardExtras(
     sapApprovedPoints: Math.min(5, Math.round(sapApprovedPoints * 100) / 100),
     sapPendingPoints: Math.round(sapPendingPoints * 100) / 100,
     sapTotalSubmissions: sapRows.length,
-    upcomingEvents: upcomingEvents.slice(0, 5),
+    upcomingEvents,
   };
 }
 

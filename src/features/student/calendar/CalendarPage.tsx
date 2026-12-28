@@ -10,6 +10,7 @@ import { EmptyState, ErrorState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useMockAuth } from "@/context/MockAuthContext";
+import { filterUpcomingAgendaEvents } from "@/domain/upcomingEvents";
 import {
   formatDateDDMMYYYY,
   formatLocalIsoDate,
@@ -183,6 +184,8 @@ export function CalendarPage() {
     selectedCategory === "All"
       ? events
       : events.filter((ev) => ev.category === selectedCategory);
+
+  const upcomingAgendaEvents = filterUpcomingAgendaEvents(filtered);
 
   const year = viewDate.getFullYear();
   const month = viewDate.getMonth();
@@ -534,13 +537,13 @@ export function CalendarPage() {
                 <CardTitle className="text-base">Upcoming Schedule Agenda</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                {filtered.length === 0 ? (
+                {upcomingAgendaEvents.length === 0 ? (
                   <EmptyState
-                    title="No events matching filter"
-                    description="Adjust category filters above to view scheduled items."
+                    title="No upcoming events matching filter"
+                    description="Adjust category filters above or switch to Monthly View to browse past records."
                   />
                 ) : (
-                  filtered.map((ev) => (
+                  upcomingAgendaEvents.map((ev) => (
                   <div
                     key={ev.id}
                     className="flex flex-col justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 p-4 sm:flex-row sm:items-center"

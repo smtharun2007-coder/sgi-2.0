@@ -149,7 +149,7 @@ export interface ApprovalItem {
 export interface UpcomingMilestone {
   id: string;
   title: string;
-  category: "Academic" | "LEAP" | "Attendance" | "Announcement";
+  category: "Academic" | "LEAP" | "Attendance" | "Announcement" | (string & {});
   dateLabel: string;
   detail: string;
   targetPath: string;
