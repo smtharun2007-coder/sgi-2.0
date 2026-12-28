@@ -1,5 +1,5 @@
 import * as React from "react";
-import { CheckCircle2, Info, Lock, Printer } from "lucide-react";
+import { CheckCircle2, Download, Info, Lock, Printer, RefreshCw } from "lucide-react";
 import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import {
   CartesianGrid,
@@ -43,6 +43,18 @@ import {
   fetchLiveStudentSgiGrowth,
 } from "@/services/liveStudentPortalService";
 import { fetchLiveStudentAndMentorIdentity } from "@/services/profileMediaService";
+import {
+  fetchLatestIssuedReportForScope,
+  generateQrDataUrl,
+  type IssuedReportRecord,
+} from "@/services/reportVerificationService";
+import {
+  buildUniversalSgiPdfBytes,
+  issueAndBuildOfficialSgiPdf,
+  triggerPdfBlobDownload,
+  type PdfSection,
+  type UniversalReportPdfPayload,
+} from "@/services/universalPdfGenerator";
 import {
   getResolvedStudentProfile,
   MOCK_ALL_SEMESTERS,
@@ -284,6 +296,77 @@ export function ReportsPage() {
     () => formatDateTime12h(new Date()),
     [reportType, semesterFilter]
   );
+
+  const [issuedByScope, setIssuedByScope] = React.useState<Record<string, IssuedReportRecord>>({});
+  const [qrByScope, setQrByScope] = React.useState<Record<string, string>>({});
+  const [pdfBusy, setPdfBusy] = React.useState(false);
+  const [pdfError, setPdfError] = React.useState("");
+  const issuedAttemptRef = React.useRef<Set<string>>(new Set());
+  const latestPdfIssuerRef = React.useRef<{
+    scopeKey: string;
+    isVerified: boolean;
+    semesterNo: number;
+    academicYear: string;
+    buildPayload: (issued: IssuedReportRecord) => UniversalReportPdfPayload;
+  } | null>(null);
+
+  React.useEffect(() => {
+    const studentUid = session?.userId;
+    if (!isLiveSupabase || !studentUid || !liveReportData || !latestPdfIssuerRef.current) {
+      return;
+    }
+    const snap = latestPdfIssuerRef.current;
+    const scopeKey = snap.scopeKey;
+    if (issuedByScope[scopeKey]?.pdf_sha256 && qrByScope[scopeKey]) {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const existing = await fetchLatestIssuedReportForScope({
+          studentId: studentUid,
+          reportType,
+          semesterNo: snap.semesterNo,
+          academicYear: snap.academicYear,
+        });
+        if (cancelled) return;
+        if (existing && existing.pdf_sha256) {
+          const qr = await generateQrDataUrl(existing.verification_url);
+          if (cancelled) return;
+          setIssuedByScope((prev) => ({ ...prev, [scopeKey]: existing }));
+          setQrByScope((prev) => ({ ...prev, [scopeKey]: qr }));
+          return;
+        }
+        if (snap.isVerified && !issuedAttemptRef.current.has(scopeKey)) {
+          issuedAttemptRef.current.add(scopeKey);
+          const issuedRes = await issueAndBuildOfficialSgiPdf({
+            reportType,
+            semesterNo: snap.semesterNo,
+            academicYear: snap.academicYear,
+            buildPayload: snap.buildPayload,
+          });
+          if (cancelled) return;
+          const qr = await generateQrDataUrl(issuedRes.issued.verification_url);
+          if (cancelled) return;
+          setIssuedByScope((prev) => ({ ...prev, [scopeKey]: issuedRes.issued }));
+          setQrByScope((prev) => ({ ...prev, [scopeKey]: qr }));
+        }
+      } catch {
+        // Non-fatal on auto-issue; user can still click Download Official PDF explicitly
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isLiveSupabase,
+    session?.userId,
+    liveReportData,
+    reportType,
+    semesterFilter,
+    issuedByScope,
+    qrByScope,
+  ]);
 
   if (loading) {
     return (
@@ -663,6 +746,528 @@ export function ReportsPage() {
       ? `SGI-SEM${verificationTargetSem.semesterNumber}-VERIFIED`
       : null);
 
+  const currentScopeKey = `${reportType}:${selectedSemNo}:${selectedAy}`;
+  const activeIssuedReport = issuedByScope[currentScopeKey] ?? null;
+  const activeQrUrl = qrByScope[currentScopeKey] ?? null;
+
+  const buildPdfPayload = (issued: IssuedReportRecord): UniversalReportPdfPayload => {
+    const sections: PdfSection[] = [];
+    if (reportType === "semester_academic") {
+      sections.push({ kind: "heading", title: `Subject Marks — Semester ${selectedSemNo}` });
+      sections.push({
+        kind: "table",
+        head: [
+          "Subject",
+          "Code",
+          "Cr",
+          "CAT 1",
+          "CAT 2",
+          "CAT 3",
+          "Total",
+          "%",
+          "CA",
+          "CA %",
+          "Grade",
+          "GP",
+          "Cr×GP",
+        ],
+        columnAligns: [
+          "left",
+          "left",
+          "center",
+          "center",
+          "center",
+          "center",
+          "center",
+          "center",
+          "center",
+          "center",
+          "center",
+          "center",
+          "center",
+        ],
+        body: semesterSubjects.map((sub) => {
+          const c1 = extractCatCellValue(sub.cat1);
+          const c2 = extractCatCellValue(sub.cat2);
+          const c3 = extractCatCellValue(sub.cat3);
+          const catSummary = calculateSubjectCatSummary(c1.mark, c2.mark, c3.mark, {
+            cat1Max: c1.maxScore,
+            cat2Max: c2.maxScore,
+            cat3Max: c3.maxScore,
+          });
+          const caScored = sub.finalCa.state === "published" ? sub.finalCa.score : null;
+          const caMax = sub.finalCa.state === "published" ? sub.finalCa.maxScore : null;
+          const caPct =
+            caScored !== null && caMax && caMax > 0 && caScored >= 0 && caScored <= caMax
+              ? calculateCaPercent(caScored, caMax)
+              : null;
+          const gp = getSubjectGradePoint(sub.grade);
+          const crGp = gp !== null ? Math.round(sub.credits * gp * 100) / 100 : null;
+          return [
+            sub.shortName || sub.name,
+            sub.code,
+            String(sub.credits),
+            sub.isInternal ? formatCell(sub.cat1, true) : "—",
+            sub.isInternal ? formatCell(sub.cat2, true) : "No Internal",
+            sub.isInternal ? formatCell(sub.cat3, true) : "—",
+            sub.isInternal && catSummary.conducted > 0 ? String(catSummary.total) : "—",
+            sub.isInternal && catSummary.percentage !== null ? `${catSummary.percentage}%` : "—",
+            caScored !== null && caMax !== null ? `${caScored}/${caMax}` : String(caScored ?? "—"),
+            caPct !== null ? `${caPct}%` : "—",
+            sub.grade ?? "—",
+            gp !== null ? String(gp) : "—",
+            crGp !== null ? String(crGp) : "—",
+          ];
+        }),
+        foot: [
+          [
+            "Total",
+            "",
+            String(semesterCreditPointSummary.totalCredits),
+            "",
+            "",
+            "",
+            "",
+            "",
+            semesterCreditPointSummary.gpa !== null
+              ? `SGPA: ${semesterCreditPointSummary.gpa.toFixed(2)}`
+              : "—",
+            "",
+            "—",
+            "",
+            semesterCreditPointSummary.gradedCredits > 0
+              ? String(semesterCreditPointSummary.totalCreditPoints)
+              : "—",
+          ],
+        ],
+      });
+      if (semesterCatTotals.cat1Max > 0) {
+        sections.push({
+          kind: "kpiGrid",
+          items: [
+            {
+              label: "CAT 1 Total",
+              value: `${formatCatOutOf100Total(semesterCatTotals.cat1Total, semesterCatTotals.cat1Max)} / 100`,
+              subtext: `${formatCatOutOf100Total(semesterCatTotals.cat1Total, semesterCatTotals.cat1Max)}%`,
+            },
+            {
+              label: "CAT 2 Total",
+              value: `${formatCatOutOf100Total(semesterCatTotals.cat2Total, semesterCatTotals.cat2Max)} / 100`,
+              subtext: `${formatCatOutOf100Total(semesterCatTotals.cat2Total, semesterCatTotals.cat2Max)}%`,
+            },
+            {
+              label: "CAT 3 Total",
+              value: `${formatCatOutOf100Total(semesterCatTotals.cat3Total, semesterCatTotals.cat3Max)} / 100`,
+              subtext: `${formatCatOutOf100Total(semesterCatTotals.cat3Total, semesterCatTotals.cat3Max)}%`,
+            },
+          ],
+        });
+      }
+      sections.push({ kind: "heading", title: "Academic Summary" });
+      sections.push({
+        kind: "kpiGrid",
+        items: [
+          { label: "GPA", value: selectedSemesterObj?.gpa?.toFixed(2) ?? "—" },
+          { label: "CGPA", value: selectedSemesterObj?.cgpa?.toFixed(2) ?? "—" },
+          {
+            label: "Attendance",
+            value:
+              selectedSemesterObj && selectedSemesterObj.attendancePct !== null
+                ? `${selectedSemesterObj.attendancePct.toFixed(1)}%`
+                : "—",
+          },
+          { label: "Previous GPA", value: prevSemesterObj?.gpa?.toFixed(2) ?? "—" },
+        ],
+      });
+      if (selectedSemesterPillars.length > 0) {
+        sections.push({ kind: "heading", title: "SGI Component Scores" });
+        sections.push({
+          kind: "kpiGrid",
+          items: selectedSemesterPillars.map((p) => ({
+            label: p.pillar,
+            value: p.score.toFixed(2),
+          })),
+        });
+      }
+      if (selectedSemesterObj?.sgiScore !== null && selectedSemesterObj?.sgiScore !== undefined) {
+        sections.push({
+          kind: "sgiBanner",
+          score: selectedSemesterObj.sgiScore.toFixed(2),
+          gradeLabel: getSgiGradeLabel(selectedSemesterObj.sgiScore),
+        });
+      }
+    } else if (reportType === "overall_sgi") {
+      sections.push({ kind: "heading", title: "Overall Summary" });
+      sections.push({
+        kind: "kpiGrid",
+        items: [
+          { label: "Average GPA", value: avgGpa },
+          { label: "Average CGPA", value: avgCgpa },
+          { label: "Average SGI", value: avgSgi },
+          { label: "Total Semesters", value: String(trendCount) },
+          { label: "Total Credits", value: String(totalCreditsAllSemesters) },
+        ],
+      });
+      if (bestSem || worstSem) {
+        sections.push({ kind: "heading", title: "Performance Highlights" });
+        sections.push({
+          kind: "kpiGrid",
+          items: [
+            ...(bestSem
+              ? [
+                  {
+                    label: "Best Semester",
+                    value: bestSem.semester,
+                    subtext: `SGI: ${bestSem.sgi.toFixed(2)} — ${getSgiGradeLabel(bestSem.sgi)}`,
+                    tone: "positive" as const,
+                  },
+                ]
+              : []),
+            ...(worstSem
+              ? [
+                  {
+                    label: "Needs Improvement",
+                    value: worstSem.semester,
+                    subtext: `SGI: ${worstSem.sgi.toFixed(2)} — ${getSgiGradeLabel(worstSem.sgi)}`,
+                    tone: "warning" as const,
+                  },
+                ]
+              : []),
+          ],
+        });
+      }
+      sections.push({ kind: "heading", title: "Semester-wise Performance" });
+      sections.push({
+        kind: "table",
+        head: ["Semester", "GPA", "CGPA", "Attendance", "SGI Score", "Grade"],
+        columnAligns: ["center", "center", "center", "center", "center", "center"],
+        body: allTrends.map((row) => [
+          row.semester,
+          row.gpa.toFixed(2),
+          row.cgpa.toFixed(2),
+          `${row.attendancePct.toFixed(1)}%`,
+          row.sgi.toFixed(2),
+          getSgiGradeLabel(row.sgi),
+        ]),
+      });
+    } else if (reportType === "subject_performance") {
+      sections.push({ kind: "heading", title: "Overall Summary" });
+      sections.push({
+        kind: "kpiGrid",
+        items: [
+          { label: "CGPA", value: computedSubjectCgpa },
+          { label: "Average SGI", value: avgSgi },
+          { label: "Total Semesters", value: String(trendCount) },
+          {
+            label: "Total Credits",
+            value: String(allSubjectCreditPointSummary.totalCredits || totalCreditsAllSemesters),
+          },
+        ],
+      });
+      if (bestSem || worstSem || bestSubject || worstSubject) {
+        sections.push({ kind: "heading", title: "Performance Highlights" });
+        sections.push({
+          kind: "kpiGrid",
+          items: [
+            ...(bestSem
+              ? [
+                  {
+                    label: "Best Semester",
+                    value: bestSem.semester,
+                    subtext: `SGI: ${bestSem.sgi.toFixed(2)}`,
+                    tone: "positive" as const,
+                  },
+                ]
+              : []),
+            ...(worstSem
+              ? [
+                  {
+                    label: "Needs Improvement",
+                    value: worstSem.semester,
+                    subtext: `SGI: ${worstSem.sgi.toFixed(2)}`,
+                    tone: "warning" as const,
+                  },
+                ]
+              : []),
+            ...(bestSubject
+              ? [
+                  {
+                    label: "Best Subject",
+                    value: bestSubject.name,
+                    subtext: `Score ${bestSubject.rankingScore}/100 · Sem ${bestSubject.sem}`,
+                    tone: "positive" as const,
+                  },
+                ]
+              : []),
+            ...(worstSubject
+              ? [
+                  {
+                    label: "Needs Focus",
+                    value: worstSubject.name,
+                    subtext: `Score ${worstSubject.rankingScore}/100 · Sem ${worstSubject.sem}`,
+                    tone: "warning" as const,
+                  },
+                ]
+              : []),
+          ],
+        });
+      }
+      sections.push({ kind: "heading", title: "All Subjects Summary" });
+      sections.push({
+        kind: "table",
+        head: ["S.No", "Subject", "Sem", "Avg CAT", "CA Marks", "CA %", "Grade", "Cr", "GP", "Cr × GP"],
+        columnAligns: [
+          "center",
+          "left",
+          "center",
+          "center",
+          "center",
+          "center",
+          "center",
+          "center",
+          "center",
+          "center",
+        ],
+        body: allSubjectStats.map((item, idx) => [
+          String(idx + 1),
+          item.name,
+          `Sem ${item.sem}`,
+          item.avgCat !== null ? String(item.avgCat) : "NC",
+          item.caScored !== null && item.caMax !== null
+            ? `${item.caScored}/${item.caMax}`
+            : String(item.caScored ?? "—"),
+          item.caPct !== null ? `${item.caPct}%` : "—",
+          item.grade ?? "—",
+          String(item.credits),
+          item.gradePoint !== null ? String(item.gradePoint) : "—",
+          item.creditPoints !== null ? String(item.creditPoints) : "—",
+        ]),
+        foot: [
+          [
+            "Total",
+            "",
+            "",
+            "",
+            "",
+            "",
+            allSubjectCreditPointSummary.gpa !== null
+              ? `CGPA: ${allSubjectCreditPointSummary.gpa.toFixed(2)}`
+              : "—",
+            String(allSubjectCreditPointSummary.totalCredits),
+            "—",
+            allSubjectCreditPointSummary.gradedCredits > 0
+              ? String(allSubjectCreditPointSummary.totalCreditPoints)
+              : "—",
+          ],
+        ],
+        note: "NC — NO CAT Exams · GP Scale — S:10, A+:9, A:8, B+:7, B:6.5, C+:6, C:5, U/SC:0 · Best/Worst Rule — Credited subjects with CAT & CA marks · 50% GP + 25% Avg CAT + 25% CA",
+      });
+    } else if (reportType === "gpa_history") {
+      sections.push({ kind: "heading", title: "GPA, CGPA & SGI Progression" });
+      sections.push({
+        kind: "table",
+        head: ["Semester", "Credits", "GPA", "CGPA", "SGI Score", "Grade"],
+        columnAligns: ["center", "center", "center", "center", "center", "center"],
+        body: allTrends.map((r) => [
+          r.semester,
+          String(r.credits),
+          r.gpa.toFixed(2),
+          r.cgpa.toFixed(2),
+          r.sgi.toFixed(2),
+          getSgiGradeLabel(r.sgi),
+        ]),
+      });
+    } else if (reportType === "cat_performance") {
+      sections.push({
+        kind: "heading",
+        title: `CAT Marks Summary — Semester ${selectedSemNo} (${selectedAy})`,
+      });
+      sections.push({
+        kind: "table",
+        head: ["Code", "Subject", "CAT 1 (100)", "CAT 2 (100)", "CAT 3 (100)", "Avg CAT %", "CA %"],
+        columnAligns: ["left", "left", "center", "center", "center", "center", "center"],
+        body: selectedCatRows.map((sub) => [
+          sub.code,
+          sub.name,
+          sub.isInternal ? formatCell(sub.cat1, true) : "—",
+          sub.isInternal ? formatCell(sub.cat2, true) : "No Internal",
+          sub.isInternal ? formatCell(sub.cat3, true) : "—",
+          sub.isInternal ? (sub.avgCat !== null ? `${sub.avgCat}%` : "NC") : "—",
+          sub.caPct !== null ? `${sub.caPct}%` : "—",
+        ]),
+      });
+    } else if (reportType === "attendance") {
+      sections.push({
+        kind: "heading",
+        title: `Semester ${selectedSemNo} Attendance Overview (${selectedAy})`,
+      });
+      sections.push({
+        kind: "kpiGrid",
+        items: [
+          { label: "Semester Scope", value: `Semester ${selectedSemNo}` },
+          { label: "Subjects in Semester", value: String(semesterAttendanceRows.length) },
+          {
+            label: "Overall Semester Attendance",
+            value:
+              selectedSemesterObj && selectedSemesterObj.attendancePct !== null
+                ? `${selectedSemesterObj.attendancePct.toFixed(1)}%`
+                : "—",
+          },
+        ],
+      });
+      sections.push({
+        kind: "heading",
+        title: `Semester ${selectedSemNo} — Subject-Wise Attendance Summary`,
+      });
+      sections.push({
+        kind: "table",
+        head: ["Code", "Subject", "Cr", "Conducted", "Present + OD", "Absent", "Standing %"],
+        columnAligns: ["left", "left", "center", "center", "center", "center", "center"],
+        body: semesterAttendanceRows.map((sub) => [
+          sub.code,
+          sub.subject,
+          String(sub.credits),
+          sub.conducted !== null ? String(sub.conducted) : "—",
+          sub.present !== null && sub.odApproved !== null
+            ? `${sub.present + sub.odApproved}${sub.odApproved > 0 ? ` (${sub.odApproved} OD)` : ""}`
+            : "—",
+          sub.absent !== null ? String(sub.absent) : "—",
+          sub.percentage !== null ? `${sub.percentage.toFixed(1)}%` : "—",
+        ]),
+        note:
+          !hasSessionAttendanceLogs && semesterAttendanceRows.length > 0
+            ? `Per-session subject attendance logs were not recorded in SGI 2.0 for Semester ${selectedSemNo}; overall semester attendance reflects the verified institutional record.`
+            : undefined,
+      });
+    } else {
+      sections.push({ kind: "heading", title: "LEAP Assessment & Participation Report" });
+      if (resolvedProfile.leapSummaryText) {
+        sections.push({ kind: "notice", text: resolvedProfile.leapSummaryText });
+      }
+      sections.push({
+        kind: "table",
+        head: ["Assessment", "Schedule", "Score", "Status"],
+        columnAligns: ["left", "left", "center", "center"],
+        body:
+          resolvedProfile.leapTests.length === 0
+            ? [["No LEAP mock test records recorded yet.", "—", "—", "—"]]
+            : resolvedProfile.leapTests.map((t) => [
+                t.title,
+                t.dateLabel,
+                t.scoredMarks !== null ? `${t.scoredMarks}/${t.maxMarks}` : `Max ${t.maxMarks}`,
+                t.status,
+              ]),
+      });
+    }
+
+    const authoritativeMentorId = issued.mentor_id || verifiedMentorId;
+    const authoritativeApproved = issued.approval_status === "APPROVED";
+    const authoritativeApprovedAt = issued.approved_at
+      ? formatDateTime12h(issued.approved_at, issued.approved_at)
+      : verifiedAtLabel;
+    const authoritativeSeal = issued.seal_id || verificationSealCode;
+
+    return {
+      reportTitle: "Student Growth Index",
+      reportSubtitle: reportHeaderSubtitle,
+      reportNumber: issued.report_number,
+      verificationUrl: issued.verification_url,
+      downloadedAtLabel,
+      student: {
+        name: resolvedProfile.name,
+        rollNo: resolvedProfile.rollNo,
+        regNo: resolvedProfile.regNo,
+        classSection: resolvedProfile.classSection,
+        department: resolvedProfile.department,
+        academicYear: resolvedProfile.academicYears,
+        batchNo: resolvedProfile.batchNo,
+        photoUrl: resolvedProfile.photoUrl,
+        signatureUrl: resolvedProfile.signatureUrl,
+      },
+      verification: {
+        isVerified: authoritativeApproved,
+        mentorId: authoritativeMentorId,
+        approvedAtLabel: authoritativeApprovedAt,
+        sealId: authoritativeSeal,
+        semesterSuffix:
+          isCumulativeReport && verificationTargetSem
+            ? `Sem ${verificationTargetSem.semesterNumber}`
+            : undefined,
+        caoStatus: issued.cao_status,
+      },
+      sections,
+      declarationText,
+    };
+  };
+
+  latestPdfIssuerRef.current = {
+    scopeKey: currentScopeKey,
+    isVerified: Boolean(isDigitallyVerified),
+    semesterNo: selectedSemNo,
+    academicYear: selectedAy,
+    buildPayload: buildPdfPayload,
+  };
+
+  const handleDownloadOfficialPdf = async (forceNewVersion = false) => {
+    if (pdfBusy) return;
+    setPdfError("");
+    setPdfBusy(true);
+    try {
+      if (isLiveSupabase) {
+        const res = await issueAndBuildOfficialSgiPdf({
+          reportType,
+          semesterNo: selectedSemNo,
+          academicYear: selectedAy,
+          forceNewVersion,
+          buildPayload: buildPdfPayload,
+        });
+        const qr = await generateQrDataUrl(res.issued.verification_url);
+        setIssuedByScope((prev) => ({ ...prev, [currentScopeKey]: res.issued }));
+        setQrByScope((prev) => ({ ...prev, [currentScopeKey]: qr }));
+        const safeNo = res.issued.report_number.replace(/[^A-Za-z0-9_-]+/g, "_");
+        triggerPdfBlobDownload(res.pdfBytes, `${resolvedProfile.rollNo}_${safeNo}.pdf`);
+      } else {
+        const previewReport: IssuedReportRecord = {
+          id: "preview-report",
+          verification_id: "0123456789abcdef0123456789abcdef",
+          report_number: `SGI/2026-27/S${String(selectedSemNo).padStart(2, "0")}/00001`,
+          report_type: reportType,
+          report_type_code: `S${String(selectedSemNo).padStart(2, "0")}`,
+          student_id: null,
+          workflow_id: null,
+          semester_no: selectedSemNo,
+          academic_year_label: selectedAy,
+          academic_year_code: "2026-27",
+          report_version: 1,
+          previous_report_id: null,
+          is_latest: true,
+          verification_url: `${window.location.origin}/verify/0123456789abcdef0123456789abcdef`,
+          pdf_storage_path: null,
+          pdf_sha256: null,
+          pdf_size_bytes: null,
+          approval_status: isDigitallyVerified ? "APPROVED" : "PENDING",
+          mentor_id: verifiedMentorId,
+          approved_at: verifiedAtRaw ?? null,
+          seal_id: verificationSealCode,
+          cao_status: "Not Required",
+          cao_approved_at: null,
+          source_fingerprint: null,
+          issued_at: new Date().toISOString(),
+          sealed_at: null,
+          revoked_at: null,
+          revocation_reason: null,
+          metadata_snapshot: {},
+        };
+        const bytes = await buildUniversalSgiPdfBytes(buildPdfPayload(previewReport));
+        triggerPdfBlobDownload(bytes, `${resolvedProfile.rollNo}_Preview_Sem${selectedSemNo}.pdf`);
+      }
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : "Failed to generate official PDF.");
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
   return (
     <AppShell
       title="Reports & Print"
@@ -816,23 +1421,55 @@ export function ReportsPage() {
                   ))}
                 </select>
               </div>
-              <div className="flex items-end justify-between gap-2">
-                <div className="min-w-0 flex-1 rounded-lg border border-border/80 bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div className="min-w-[120px] flex-1 rounded-lg border border-border/80 bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground">
                   Scope:{" "}
                   <strong className="text-foreground">
                     Sem {selectedSemNo} ({selectedAy})
                   </strong>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => window.print()}
-                  className="h-9 gap-1.5 bg-[#1a1a2e] px-4 text-xs text-white hover:bg-[#2a2a46]"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  Print Report
-                </Button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={pdfBusy}
+                    onClick={() => void handleDownloadOfficialPdf(false)}
+                    className="h-9 gap-1.5 bg-[#e94560] px-3.5 text-xs text-white hover:bg-[#d63651]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {pdfBusy ? "Generating PDF..." : "Download Official PDF"}
+                  </Button>
+                  {isLiveSupabase && activeIssuedReport && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={pdfBusy}
+                      onClick={() => void handleDownloadOfficialPdf(true)}
+                      title="Issue a new version with a new permanent Report Number"
+                      className="h-9 gap-1 text-xs"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Re-issue
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => window.print()}
+                    className="h-9 gap-1.5 text-xs"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    Print
+                  </Button>
+                </div>
               </div>
+              {pdfError && (
+                <div className="col-span-full rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  {pdfError}
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -870,6 +1507,11 @@ export function ReportsPage() {
                 <p className="my-0.5 text-[13px] text-[#555]">{resolvedProfile.regNo}</p>
                 <p className="my-0.5 text-[13px] text-[#555]">{resolvedProfile.department}</p>
                 <p className="my-0.5 text-[13px] text-[#555]">{resolvedProfile.academicYears}</p>
+                {activeIssuedReport?.report_number && (
+                  <p className="my-0.5 font-mono text-[11.5px] text-[#444]">
+                    {activeIssuedReport.report_number}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1791,13 +2433,27 @@ export function ReportsPage() {
             </div>
           </div>
 
-          <div className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-[#ddd] pt-4 text-[11px] text-[#888]">
-            <span>
-              &copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.
-            </span>
-            <span className="font-mono text-[10.5px] text-[#666]">
-              Downloaded on: {downloadedAtLabel}
-            </span>
+          <div className="mt-8 flex items-end justify-between gap-4 border-t border-[#ddd] pt-4 text-[11px] text-[#888]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span>
+                &copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.
+              </span>
+              <span className="font-mono text-[10.5px] text-[#666]">
+                Downloaded on: {downloadedAtLabel}
+              </span>
+            </div>
+            {activeQrUrl && (
+              <div className="flex shrink-0 flex-col items-center">
+                <img
+                  src={activeQrUrl}
+                  alt="Document Verification QR Code"
+                  className="h-[70px] w-[70px] object-contain"
+                />
+                <span className="mt-0.5 text-[8px] font-bold uppercase tracking-[0.08em] text-[#555]">
+                  SCAN TO VERIFY
+                </span>
+              </div>
+            )}
           </div>
         </div>
       </div>

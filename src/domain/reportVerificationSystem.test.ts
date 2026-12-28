@@ -1,0 +1,656 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  handleIssueSgiReport,
+  hasIssuedPdfMagicBytes,
+  maskRegisterNumber,
+} from "../../supabase/functions/issue-sgi-report/handler";
+import { handleVerifySgiReport } from "../../supabase/functions/verify-sgi-report/handler";
+import {
+  computePdfSha256Hex,
+  formatAcademicYearReportCode,
+  generateQrDataUrl,
+  getReportTypeShortCode,
+} from "@/services/reportVerificationService";
+import {
+  buildUniversalSgiPdfBytes,
+  type UniversalReportPdfPayload,
+} from "@/services/universalPdfGenerator";
+
+const STUDENT_UID = "11111111-1111-4111-8111-111111111111";
+const MENTOR_UID = "22222222-2222-4222-8222-222222222222";
+const OTHER_STUDENT_UID = "33333333-3333-4333-8333-333333333333";
+const WF_SEM3_ID = "44444444-4444-4444-8444-444444444444";
+
+function createInMemoryVerificationBackend(options?: {
+  sem3Approved?: boolean;
+  workflowReopened?: boolean;
+}) {
+  let seqCounter = 85;
+  const reports: Array<Record<string, any>> = [];
+  const auditLogs: Array<Record<string, any>> = [];
+  const storageObjects = new Map<string, Uint8Array>();
+
+  const profiles = [
+    {
+      id: STUDENT_UID,
+      role: "student",
+      identifier: "25CSR326",
+      roll_no: "25CSR326",
+      reg_no: "714025104326",
+      name: "Tharun S M",
+      email: "tharun@example.edu",
+      department: "CSE",
+      batch_no: "86TCS25",
+      academic_years: "2025 - 2029",
+      assigned_mentor_id: MENTOR_UID,
+      assigned_mentor_code: "MTG094",
+      account_status: "Active",
+    },
+    {
+      id: MENTOR_UID,
+      role: "mentor",
+      identifier: "MTG094",
+      mentor_code: "MTG094",
+      name: "Faculty Mentor",
+      email: "mentor@example.edu",
+      department: "CSE",
+      batch_no: "86TCS25",
+      account_status: "Active",
+    },
+    {
+      id: OTHER_STUDENT_UID,
+      role: "student",
+      identifier: "25CSR999",
+      roll_no: "25CSR999",
+      reg_no: "714025104999",
+      name: "Other Student",
+      email: "other@example.edu",
+      department: "CSE",
+      batch_no: "86TCS25",
+      assigned_mentor_id: MENTOR_UID,
+      assigned_mentor_code: "MTG094",
+      account_status: "Active",
+    },
+  ];
+
+  const workflows = [
+    {
+      id: WF_SEM3_ID,
+      student_id: STUDENT_UID,
+      semester_no: 3,
+      academic_year_label: "2026 - 2027",
+      workflow_status: options?.sem3Approved === false ? "ACTIVE" : "FINALIZED",
+      sgi_approved: options?.sem3Approved === false ? false : !options?.workflowReopened,
+      final_ca_approved: options?.sem3Approved === false ? false : true,
+      sgi_snapshot_hash: "a1b2c3d4e5f6a1b2c3d4e5f6",
+      finalized_at: "2026-12-27T06:55:00Z",
+      updated_at: "2026-12-27T06:55:00Z",
+      reopened_count: options?.workflowReopened ? 1 : 0,
+      assigned_mentor_code: "MTG094",
+    },
+  ];
+
+  const academics = [
+    {
+      student_id: STUDENT_UID,
+      semester_no: 3,
+      academic_year_label: "2026 - 2027",
+      approval_status: options?.sem3Approved === false ? "PENDING" : "VERIFIED",
+      projects_approval_status: "APPROVED",
+      is_current: true,
+      invalidated_at: null,
+      final_sgi: options?.sem3Approved === false ? null : 6.06,
+      updated_at: "2026-12-27T06:55:00Z",
+    },
+  ];
+
+  const makeTableQuery = (table: string) => {
+    const filters: Array<(row: Record<string, any>) => boolean> = [];
+    const apply = (rows: Array<Record<string, any>>) =>
+      rows.filter((r) => filters.every((fn) => fn(r)));
+
+    const api: any = {
+      select: () => api,
+      eq: (col: string, val: unknown) => {
+        filters.push((r) => r[col] === val);
+        return api;
+      },
+      is: (col: string, val: unknown) => {
+        filters.push((r) => (r[col] ?? null) === val);
+        return api;
+      },
+      in: (col: string, vals: unknown[]) => {
+        filters.push((r) => vals.includes(r[col]));
+        return api;
+      },
+      order: () => api,
+      limit: () => api,
+      insert: async (row: Record<string, any>) => {
+        if (table === "issued_report_audit_logs") {
+          auditLogs.push({ id: `aud-${auditLogs.length + 1}`, ...row });
+        }
+        return { error: null };
+      },
+      single: async () => {
+        const list = apply(
+          table === "profiles"
+            ? profiles
+            : table === "issued_reports"
+              ? reports
+              : table === "student_semester_workflows"
+                ? workflows
+                : academics
+        );
+        return list[0]
+          ? { data: list[0], error: null }
+          : { data: null, error: { message: "Not found" } };
+      },
+      maybeSingle: async () => {
+        const list = apply(
+          table === "profiles"
+            ? profiles
+            : table === "issued_reports"
+              ? reports
+              : table === "student_semester_workflows"
+                ? workflows
+                : academics
+        );
+        return { data: list[0] ?? null, error: null };
+      },
+      then: (resolve: (val: any) => void) => {
+        const list = apply(
+          table === "profiles"
+            ? profiles
+            : table === "issued_reports"
+              ? reports
+              : table === "student_semester_workflows"
+                ? workflows
+                : academics
+        );
+        resolve({ data: list, error: null });
+      },
+    };
+    return api;
+  };
+
+  const adminClient: any = {
+    auth: {
+      getUser: async (token: string) => {
+        if (token === "stu-jwt") return { data: { user: { id: STUDENT_UID } }, error: null };
+        if (token === "mentor-jwt") return { data: { user: { id: MENTOR_UID } }, error: null };
+        if (token === "other-jwt") return { data: { user: { id: OTHER_STUDENT_UID } }, error: null };
+        return { data: { user: null }, error: { message: "Invalid token" } };
+      },
+    },
+    from: (table: string) => makeTableQuery(table),
+    rpc: async (fn: string, params: Record<string, any>) => {
+      if (fn === "reserve_issued_sgi_report_server") {
+        seqCounter += 1;
+        const ayCode = formatAcademicYearReportCode(params.p_academic_year_label);
+        const typeCode = getReportTypeShortCode(params.p_report_type, params.p_semester_no);
+        const reportNo = `SGI/${ayCode}/${typeCode}/${String(seqCounter).padStart(5, "0")}`;
+        const prev = reports.find(
+          (r) =>
+            r.student_id === params.p_student_id &&
+            r.report_type === params.p_report_type &&
+            r.semester_no === params.p_semester_no &&
+            r.academic_year_code === ayCode &&
+            r.is_latest
+        );
+        if (prev) prev.is_latest = false;
+        const vid = `${String(seqCounter).padStart(32, "a")}`;
+        const id = `55555555-5555-4555-8555-${String(seqCounter).padStart(12, "0")}`;
+        const newRow = {
+          id,
+          verification_id: vid,
+          report_number: reportNo,
+          report_type: params.p_report_type,
+          report_type_code: typeCode,
+          student_id: params.p_student_id,
+          workflow_id: params.p_workflow_id,
+          semester_no: params.p_semester_no,
+          academic_year_label: params.p_academic_year_label,
+          academic_year_code: ayCode,
+          report_version: prev ? prev.report_version + 1 : 1,
+          previous_report_id: prev ? prev.id : null,
+          is_latest: true,
+          verification_url: `${params.p_verification_base_url}/verify/${vid}`,
+          pdf_storage_bucket: "sgi-issued-reports",
+          pdf_storage_path: null,
+          pdf_sha256: null,
+          pdf_size_bytes: null,
+          approval_status: params.p_approval_status,
+          mentor_id: params.p_mentor_id,
+          approved_at: params.p_approved_at,
+          seal_id: params.p_seal_id,
+          cao_status: params.p_cao_status,
+          cao_approved_at: params.p_cao_approved_at,
+          source_fingerprint: params.p_source_fingerprint,
+          metadata_snapshot: params.p_metadata_snapshot,
+          issued_by: params.p_issued_by,
+          issued_at: "2026-12-28T13:50:00Z",
+          revoked_at: null,
+          revocation_reason: null,
+        };
+        reports.push(newRow);
+        auditLogs.push({ report_id: id, event_type: prev ? "REVISED" : "ISSUED" });
+        return { data: newRow, error: null };
+      }
+      if (fn === "seal_issued_sgi_report_pdf_server") {
+        const target = reports.find((r) => r.id === params.p_report_id);
+        if (!target) return { data: null, error: { message: "Not found" } };
+        if (target.pdf_sha256) return { data: null, error: { message: "Already sealed" } };
+        target.pdf_storage_path = params.p_storage_path;
+        target.pdf_sha256 = params.p_pdf_sha256;
+        target.pdf_size_bytes = params.p_pdf_size_bytes;
+        auditLogs.push({ report_id: target.id, event_type: "PDF_SEALED" });
+        return { data: target, error: null };
+      }
+      if (fn === "revoke_issued_sgi_report_server") {
+        const target = reports.find((r) => r.id === params.p_report_id);
+        if (!target) return { data: null, error: { message: "Not found" } };
+        target.approval_status = "REVOKED";
+        target.revoked_at = "2026-12-28T14:00:00Z";
+        target.revocation_reason = params.p_reason;
+        auditLogs.push({ report_id: target.id, event_type: "REVOKED" });
+        return { data: target, error: null };
+      }
+      return { data: null, error: { message: `Unknown RPC ${fn}` } };
+    },
+    storage: {
+      from: () => ({
+        upload: async (objectPath: string, bytes: Uint8Array) => {
+          storageObjects.set(objectPath, new Uint8Array(bytes));
+          return { error: null };
+        },
+        download: async (objectPath: string) => {
+          const buf = storageObjects.get(objectPath);
+          if (!buf) return { data: null, error: { message: "Missing object" } };
+          return {
+            data: { arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) },
+            error: null,
+          };
+        },
+        createSignedUrl: async (objectPath: string) => ({
+          data: { signedUrl: `https://storage.local/signed/${objectPath}` },
+          error: null,
+        }),
+        remove: async (paths: string[]) => {
+          for (const p of paths) storageObjects.delete(p);
+          return { error: null };
+        },
+      }),
+    },
+  };
+
+  return { adminClient, reports, auditLogs, storageObjects, workflows };
+}
+
+function buildSamplePdfPayload(params: {
+  reportNumber: string;
+  verificationUrl: string;
+  manyRows?: boolean;
+}): UniversalReportPdfPayload {
+  const baseRows = [
+    ["Data Structures", "24CSC31", "4", "90", "96", "82", "268", "89.33%", "48/50", "96%", "A+", "9", "36"],
+    ["Operating Systems", "24CSC32", "4", "92", "90", "52", "234", "78.00%", "35.6/40", "89%", "A", "8", "32"],
+  ];
+  const body = params.manyRows
+    ? Array.from({ length: 38 }, (_, i) => [
+        `Subject Paper ${i + 1}`,
+        `24CS${10 + i}`,
+        "3",
+        "85",
+        "88",
+        "82",
+        "255",
+        "85.00%",
+        "34/40",
+        "85%",
+        "A+",
+        "9",
+        "27",
+      ])
+    : baseRows;
+
+  return {
+    reportTitle: "Student Growth Index",
+    reportSubtitle: "Semester 3 Performance Report",
+    reportNumber: params.reportNumber,
+    verificationUrl: params.verificationUrl,
+    downloadedAtLabel: "28 Dec 2026, 07:15 PM",
+    student: {
+      name: "Tharun S M",
+      rollNo: "25CSR326",
+      regNo: "TG1561",
+      classSection: "CSE-F",
+      department: "CSE",
+      academicYear: "2026 - 2027",
+      batchNo: "86TCS25",
+    },
+    verification: {
+      isVerified: true,
+      mentorId: "MTG094",
+      approvedAtLabel: "27 Dec 2026, 12:25 PM",
+      sealId: "A1B2C3D4E5F6",
+      caoStatus: "Not Required",
+    },
+    sections: [
+      { kind: "heading", title: "Subject Marks — Semester 3" },
+      {
+        kind: "table",
+        head: ["Subject", "Code", "Cr", "CAT 1", "CAT 2", "CAT 3", "Total", "%", "CA", "CA %", "Grade", "GP", "Cr×GP"],
+        body,
+      },
+      { kind: "sgiBanner", score: "6.06", gradeLabel: "C (Average)" },
+    ],
+    declarationText:
+      "I hereby declare that all information provided in this report is true and correct to the best of my knowledge.",
+  };
+}
+
+describe("SGI 2.0 Universal Report Number & QR Document Verification System", () => {
+  it("enforces Migration 0049 sequence, immutability triggers, auto-revoke trigger, and strict RLS", () => {
+    const sql0049 = fs.readFileSync(
+      path.join(process.cwd(), "supabase/migrations/202612060049_report_numbers_and_qr_verification.sql"),
+      "utf8"
+    );
+    expect(sql0049).toContain("CREATE SEQUENCE IF NOT EXISTS public.sgi_report_number_seq");
+    expect(sql0049).toContain("NO CYCLE");
+    expect(sql0049).toContain("CREATE TABLE IF NOT EXISTS public.issued_reports");
+    expect(sql0049).toContain("CREATE OR REPLACE FUNCTION public.guard_issued_reports_immutability()");
+    expect(sql0049).toContain("Sealed PDF SHA-256 hash and storage path are immutable.");
+    expect(sql0049).toContain("CREATE OR REPLACE FUNCTION public.auto_revoke_reports_on_workflow_reopen()");
+    expect(sql0049).toContain("REVOKE ALL ON TABLE public.issued_reports FROM PUBLIC, anon, authenticated, service_role;");
+  });
+
+  it("issues Semester 3 PDF with real QR + SGI/2026-27/S03/00086 format, verifies intact PDF, fails tampered PDF, and handles revoked/pending/invalid states", async () => {
+    const { adminClient, reports } = createInMemoryVerificationBackend({ sem3Approved: true });
+    const allowedOrigins = "https://tgsgi.vercel.app";
+
+    // 1. Reserve Report Number for Sem 3
+    const reserveReq = new Request("https://edge.local/issue-sgi-report", {
+      method: "POST",
+      headers: {
+        Origin: "https://tgsgi.vercel.app",
+        Authorization: "Bearer stu-jwt",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        action: "reserve",
+        reportType: "semester_academic",
+        semesterNo: 3,
+        academicYear: "2026 - 2027",
+      }),
+    });
+    const reserveRes = await handleIssueSgiReport(reserveReq, {
+      adminClient,
+      allowedOrigins,
+      verificationBaseUrl: "https://tgsgi.vercel.app",
+    });
+    expect(reserveRes.status).toBe(200);
+    const reserveBody = (await reserveRes.json()) as any;
+    expect(reserveBody.report.report_number).toBe("SGI/2026-27/S03/00086");
+    expect(reserveBody.report.verification_url).toMatch(
+      /^https:\/\/tgsgi\.vercel\.app\/verify\/[a-f0-9]{32}$/
+    );
+
+    // 2. Generate real QR image and real binary PDF bytes (single-page + multi-page check)
+    const qrDataUrl = await generateQrDataUrl(reserveBody.report.verification_url);
+    expect(qrDataUrl.startsWith("data:image/png;base64,")).toBe(true);
+
+    const pdfBytes = await buildUniversalSgiPdfBytes(
+      buildSamplePdfPayload({
+        reportNumber: reserveBody.report.report_number,
+        verificationUrl: reserveBody.report.verification_url,
+      })
+    );
+    expect(hasIssuedPdfMagicBytes(pdfBytes)).toBe(true);
+    const pdfSha = await computePdfSha256Hex(pdfBytes);
+    expect(pdfSha).toMatch(/^[a-f0-9]{64}$/);
+
+    // Verify Report Number appears in the PDF ONLY ONCE (below Academic Year beside photo)
+    const pdfAscii = new TextDecoder("latin1").decode(pdfBytes);
+    const occurrences = pdfAscii.split(reserveBody.report.report_number).length - 1;
+    expect(occurrences).toBe(1);
+    expect(pdfAscii).toContain("SCAN TO VERIFY");
+    expect(pdfAscii).not.toContain("Verified by Mentor");
+    expect(pdfAscii).toContain("VERIFIED");
+
+    // Multi-page PDF check (All Subject / 38 rows): Report Number once, QR + SCAN TO VERIFY only once on final page
+    const multiPdfBytes = await buildUniversalSgiPdfBytes(
+      buildSamplePdfPayload({
+        reportNumber: reserveBody.report.report_number,
+        verificationUrl: reserveBody.report.verification_url,
+        manyRows: true,
+      })
+    );
+    expect(hasIssuedPdfMagicBytes(multiPdfBytes)).toBe(true);
+    const multiAscii = new TextDecoder("latin1").decode(multiPdfBytes);
+    expect(multiAscii.split(reserveBody.report.report_number).length - 1).toBe(1);
+    expect(multiAscii.split("SCAN TO VERIFY").length - 1).toBe(1);
+
+    // 3. Finalize / Seal PDF SHA-256 on backend
+    const sealFd = new FormData();
+    sealFd.set("reportId", reserveBody.report.id);
+    sealFd.set("clientSha256", pdfSha);
+    const pdfBlobCopy = new Uint8Array(pdfBytes.byteLength);
+    pdfBlobCopy.set(pdfBytes);
+    sealFd.set("pdf", new Blob([pdfBlobCopy], { type: "application/pdf" }), "report.pdf");
+    const sealRes = await handleIssueSgiReport(
+      new Request("https://edge.local/issue-sgi-report", {
+        method: "POST",
+        headers: { Origin: "https://tgsgi.vercel.app", Authorization: "Bearer stu-jwt" },
+        body: sealFd,
+      }),
+      { adminClient, allowedOrigins }
+    );
+    expect(sealRes.status).toBe(200);
+
+    // Prevent overwriting an already sealed PDF hash
+    const resealFd = new FormData();
+    resealFd.set("reportId", reserveBody.report.id);
+    resealFd.set("pdf", new Blob([pdfBlobCopy], { type: "application/pdf" }), "report.pdf");
+    const resealRes = await handleIssueSgiReport(
+      new Request("https://edge.local/issue-sgi-report", {
+        method: "POST",
+        headers: { Origin: "https://tgsgi.vercel.app", Authorization: "Bearer stu-jwt" },
+        body: resealFd,
+      }),
+      { adminClient, allowedOrigins }
+    );
+    expect(resealRes.status).toBe(409);
+
+    // 4. Verify QR URL publicly (unauthenticated): VERIFIED + masked reg no + NO confidential marks
+    const publicVerifyRes = await handleVerifySgiReport(
+      new Request(
+        `https://edge.local/verify-sgi-report?v=${reserveBody.report.verification_id}`,
+        { method: "GET", headers: { Origin: "https://tgsgi.vercel.app" } }
+      ),
+      { adminClient, allowedOrigins }
+    );
+    const publicVerifyJson = (await publicVerifyRes.json()) as any;
+    expect(publicVerifyJson.status).toBe("VERIFIED");
+    expect(publicVerifyJson.report.reportNumber).toBe("SGI/2026-27/S03/00086");
+    expect(publicVerifyJson.approval.mentorId).toBe("MTG094");
+    expect(publicVerifyJson.approval.sealId).toBe("A1B2C3D4E5F6");
+    expect(publicVerifyJson.student.maskedRegNo).toBe("71••••••••26");
+    expect(publicVerifyJson.originalPdfSignedUrl).toBeNull();
+    expect(publicVerifyJson.requiresAuthForOriginalPdf).toBe(true);
+
+    // 5. Verify uploaded UNTOUCHED PDF -> VERIFIED; modified by 1 byte -> INTEGRITY_FAILED
+    const intactFd = new FormData();
+    intactFd.set("verificationId", reserveBody.report.verification_id);
+    intactFd.set("pdf", new Blob([pdfBlobCopy], { type: "application/pdf" }), "intact.pdf");
+    const intactCheck = (await (
+      await handleVerifySgiReport(
+        new Request("https://edge.local/verify-sgi-report", {
+          method: "POST",
+          headers: { Origin: "https://tgsgi.vercel.app" },
+          body: intactFd,
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(intactCheck.status).toBe("VERIFIED");
+
+    const tamperedBytes = new Uint8Array(pdfBytes);
+    tamperedBytes[Math.floor(tamperedBytes.length / 2)] ^= 0xff;
+    const tamperedFd = new FormData();
+    tamperedFd.set("verificationId", reserveBody.report.verification_id);
+    tamperedFd.set("pdf", new Blob([tamperedBytes], { type: "application/pdf" }), "tampered.pdf");
+    const tamperedCheck = (await (
+      await handleVerifySgiReport(
+        new Request("https://edge.local/verify-sgi-report", {
+          method: "POST",
+          headers: { Origin: "https://tgsgi.vercel.app" },
+          body: tamperedFd,
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(tamperedCheck.status).toBe("INTEGRITY_FAILED");
+
+    // 6. Issue revised version (S03/00087) -> old version preserved, new sequence assigned
+    const revRes = (await (
+      await handleIssueSgiReport(
+        new Request("https://edge.local/issue-sgi-report", {
+          method: "POST",
+          headers: {
+            Origin: "https://tgsgi.vercel.app",
+            Authorization: "Bearer stu-jwt",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            action: "reserve",
+            reportType: "semester_academic",
+            semesterNo: 3,
+            academicYear: "2026 - 2027",
+            forceNewVersion: true,
+          }),
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(revRes.report.report_number).toBe("SGI/2026-27/S03/00087");
+    expect(revRes.report.report_version).toBe(2);
+    expect(revRes.report.previous_report_id).toBe(reserveBody.report.id);
+
+    // 7. Student cannot revoke; Mentor revokes v1 -> QR verifies as REVOKED (number never reused)
+    const stuRevoke = await handleIssueSgiReport(
+      new Request("https://edge.local/issue-sgi-report", {
+        method: "POST",
+        headers: {
+          Origin: "https://tgsgi.vercel.app",
+          Authorization: "Bearer stu-jwt",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: "revoke", reportId: reserveBody.report.id, reason: "Test" }),
+      }),
+      { adminClient, allowedOrigins }
+    );
+    expect(stuRevoke.status).toBe(403);
+
+    const mentorRevoke = await handleIssueSgiReport(
+      new Request("https://edge.local/issue-sgi-report", {
+        method: "POST",
+        headers: {
+          Origin: "https://tgsgi.vercel.app",
+          Authorization: "Bearer mentor-jwt",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "revoke",
+          reportId: reserveBody.report.id,
+          reason: "Superseded after marks audit",
+        }),
+      }),
+      { adminClient, allowedOrigins }
+    );
+    expect(mentorRevoke.status).toBe(200);
+
+    const revokedVerify = (await (
+      await handleVerifySgiReport(
+        new Request(
+          `https://edge.local/verify-sgi-report?v=${reserveBody.report.verification_id}`,
+          { method: "GET", headers: { Origin: "https://tgsgi.vercel.app" } }
+        ),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(revokedVerify.status).toBe("REVOKED");
+    expect(reports[0].report_number).toBe("SGI/2026-27/S03/00086");
+
+    // 8. INVALID / NOT FOUND state
+    const invalidVerify = (await (
+      await handleVerifySgiReport(
+        new Request(`https://edge.local/verify-sgi-report?v=${"f".repeat(32)}`, {
+          method: "GET",
+          headers: { Origin: "https://tgsgi.vercel.app" },
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(invalidVerify.status).toBe("INVALID");
+  });
+
+  it("never marks unapproved PENDING reports as VERIFIED", async () => {
+    const { adminClient } = createInMemoryVerificationBackend({ sem3Approved: false });
+    const allowedOrigins = "https://tgsgi.vercel.app";
+
+    const res = (await (
+      await handleIssueSgiReport(
+        new Request("https://edge.local/issue-sgi-report", {
+          method: "POST",
+          headers: {
+            Origin: "https://tgsgi.vercel.app",
+            Authorization: "Bearer stu-jwt",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            action: "reserve",
+            reportType: "overall_sgi",
+            academicYear: "2026 - 2027",
+          }),
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(res.report.approval_status).toBe("PENDING");
+    expect(res.report.report_number).toBe("SGI/2026-27/OVR/00086");
+
+    const pdfBytes = await buildUniversalSgiPdfBytes(
+      buildSamplePdfPayload({
+        reportNumber: res.report.report_number,
+        verificationUrl: res.report.verification_url,
+      })
+    );
+    const fd = new FormData();
+    fd.set("reportId", res.report.id);
+    const pdfCopy = new Uint8Array(pdfBytes.byteLength);
+    pdfCopy.set(pdfBytes);
+    fd.set("pdf", new Blob([pdfCopy], { type: "application/pdf" }), "pending.pdf");
+    await handleIssueSgiReport(
+      new Request("https://edge.local/issue-sgi-report", {
+        method: "POST",
+        headers: { Origin: "https://tgsgi.vercel.app", Authorization: "Bearer stu-jwt" },
+        body: fd,
+      }),
+      { adminClient, allowedOrigins }
+    );
+
+    const verifyJson = (await (
+      await handleVerifySgiReport(
+        new Request(`https://edge.local/verify-sgi-report?v=${res.report.verification_id}`, {
+          method: "GET",
+          headers: { Origin: "https://tgsgi.vercel.app" },
+        }),
+        { adminClient, allowedOrigins }
+      )
+    ).json()) as any;
+    expect(verifyJson.status).toBe("PENDING");
+    expect(maskRegisterNumber("TG1561")).toBe("TG••••61");
+  });
+});

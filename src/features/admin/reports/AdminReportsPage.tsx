@@ -35,9 +35,16 @@ import { SyncStatusBadge, formatSyncTimestamp } from "@/features/shared/CodingPr
 import { ReadOnlyPreviewBanner } from "@/features/shared/PreviewReadOnlyGuard";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { usePortalQuery } from "@/hooks/usePortalQuery";
+import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { isPreviewAuthEnabled } from "@/lib/supabase";
 import { fetchLiveAdminInstitutionalBundle } from "@/services/liveRolePortalService";
 import { resolveAcademicResultState } from "@/services/semesterWorkflowService";
+import type { IssuedReportRecord } from "@/services/reportVerificationService";
+import {
+  issueAndBuildOfficialSgiPdf,
+  triggerPdfBlobDownload,
+  type UniversalReportPdfPayload,
+} from "@/services/universalPdfGenerator";
 import { loadAdminGovernanceState, subscribeAdminGovernance } from "@/services/adminGovernanceStore";
 import { createEmptyAttendanceState, loadAttendanceState, subscribeAttendanceStore } from "@/services/attendanceStore";
 import {
@@ -101,6 +108,8 @@ export function AdminReportsPage() {
   const [batchFilter, setBatchFilter] = React.useState("All");
   const [sortBy, setSortBy] = React.useState<"roll" | "metric_desc" | "metric_asc">("metric_desc");
   const [page, setPage] = React.useState(1);
+  const [adminPdfBusy, setAdminPdfBusy] = React.useState(false);
+  const [adminPdfErr, setAdminPdfErr] = React.useState("");
   const pageSize = 8;
 
   React.useEffect(() => {
@@ -385,6 +394,72 @@ export function AdminReportsPage() {
 
     const pagedLiveRows = liveRows.slice((page - 1) * pageSize, page * pageSize);
 
+    const handleAdminDownloadPdf = async () => {
+      if (adminPdfBusy) return;
+      setAdminPdfErr("");
+      setAdminPdfBusy(true);
+      try {
+        const ayLabel = `${new Date().getFullYear()} - ${new Date().getFullYear() + 1}`;
+        const buildPayload = (issued: IssuedReportRecord): UniversalReportPdfPayload => ({
+          reportTitle: "Student Growth Index",
+          reportSubtitle: "Institutional Summary Report",
+          reportNumber: issued.report_number,
+          verificationUrl: issued.verification_url,
+          downloadedAtLabel: formatDateTime12h(new Date()),
+          student: {
+            name: "Institutional Cohort Summary",
+            rollNo: session?.identifier || "ADMIN",
+            regNo: deptFilter === "All" ? "All Departments" : deptFilter,
+            classSection: batchFilter === "All" ? "All Batches" : batchFilter,
+            department: deptFilter,
+            academicYear: ayLabel,
+            batchNo: `${liveRows.length} Students`,
+          },
+          verification: {
+            isVerified: issued.approval_status === "APPROVED",
+            mentorId: issued.mentor_id || session?.identifier || "INSTITUTIONAL",
+            approvedAtLabel: issued.approved_at ? formatDateTime12h(issued.approved_at) : null,
+            sealId: issued.seal_id || "SGI-INST-VERIFIED",
+            caoStatus: issued.cao_status,
+          },
+          sections: [
+            { kind: "heading", title: `Institutional Cohort Summary (${liveRows.length} Students)` },
+            {
+              kind: "table",
+              head: ["Roll No", "Student", "Dept", "Batch", "GPA", "CGPA", "SGI", "Att %", "SAP"],
+              columnAligns: ["left", "left", "center", "center", "center", "center", "center", "center", "center"],
+              body: liveRows.map((r) => [
+                r.identifier,
+                r.name,
+                r.department,
+                r.batchNo,
+                r.gpa?.toFixed(2) ?? "—",
+                r.cgpa?.toFixed(2) ?? "—",
+                r.verifiedSgi !== null ? r.verifiedSgi.toFixed(2) : r.statusLabel,
+                r.attendancePct !== null ? `${r.attendancePct.toFixed(1)}%` : "—",
+                r.sapApprovedPts.toFixed(1),
+              ]),
+            },
+          ],
+          declarationText:
+            "Generated from verified live institutional SGI 2.0 records for administrative reporting.",
+        });
+
+        const res = await issueAndBuildOfficialSgiPdf({
+          reportType: "admin_report",
+          semesterNo: null,
+          academicYear: ayLabel,
+          buildPayload,
+        });
+        const safeNo = res.issued.report_number.replace(/[^A-Za-z0-9_-]+/g, "_");
+        triggerPdfBlobDownload(res.pdfBytes, `SGI_Institutional_${safeNo}.pdf`);
+      } catch (err) {
+        setAdminPdfErr(err instanceof Error ? err.message : "Failed to generate institutional PDF.");
+      } finally {
+        setAdminPdfBusy(false);
+      }
+    };
+
     return (
       <AppShell
         portal="admin"
@@ -407,12 +482,27 @@ export function AdminReportsPage() {
                   <Download className="h-3.5 w-3.5" />
                   Export CSV
                 </Button>
-                <Button type="button" size="sm" onClick={() => window.print()} className="h-8 gap-1.5 text-xs">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={adminPdfBusy}
+                  onClick={() => void handleAdminDownloadPdf()}
+                  className="h-8 gap-1.5 bg-[#e94560] text-xs text-white hover:bg-[#d63651]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {adminPdfBusy ? "Generating PDF..." : "Download Official PDF"}
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => window.print()} className="h-8 gap-1.5 text-xs">
                   <Printer className="h-3.5 w-3.5" />
                   Print A4 Report
                 </Button>
               </div>
             </CardHeader>
+            {adminPdfErr && (
+              <div className="mx-6 mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {adminPdfErr}
+              </div>
+            )}
             <CardContent className="grid gap-3 sm:grid-cols-3">
               <div className="relative">
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />

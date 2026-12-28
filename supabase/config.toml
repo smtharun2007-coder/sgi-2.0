@@ -58,6 +58,12 @@ verify_jwt = true
 [functions.scheduled-leetcode-streak-guardian]
 verify_jwt = false
 
+[functions.issue-sgi-report]
+verify_jwt = true
+
+[functions.verify-sgi-report]
+verify_jwt = false
+
 # Branded Supabase Auth Email Templates (pushed via `supabase config push`)
 [auth.email.template.recovery]
 subject = "Reset Your SGI Account Password"

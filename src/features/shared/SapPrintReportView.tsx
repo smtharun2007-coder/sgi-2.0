@@ -1,7 +1,19 @@
 import * as React from "react";
-import { Printer } from "lucide-react";
+import { Download, Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { formatDateDDMMYYYY } from "@/lib/dateTimeFormat";
+import { useMockAuth } from "@/context/MockAuthContext";
+import { formatDateDDMMYYYY, formatDateTime12h } from "@/lib/dateTimeFormat";
+import {
+  fetchLatestIssuedReportForScope,
+  generateQrDataUrl,
+  type IssuedReportRecord,
+} from "@/services/reportVerificationService";
+import {
+  buildUniversalSgiPdfBytes,
+  issueAndBuildOfficialSgiPdf,
+  triggerPdfBlobDownload,
+  type UniversalReportPdfPayload,
+} from "@/services/universalPdfGenerator";
 import {
   BE_BTECH_MSC_CONVERSION_TABLE,
   BSC_CONVERSION_TABLE,
@@ -14,6 +26,7 @@ import type {
 } from "@/types/sap";
 
 export interface SapPrintStudentInfo {
+  studentId?: string;
   name: string;
   rollNo: string;
   regNo?: string;
@@ -21,8 +34,11 @@ export interface SapPrintStudentInfo {
   classSection: string;
   department: string;
   academicYears: string;
+  batchNo?: string;
   mentorName: string;
+  mentorCode?: string;
   photoUrl?: string | null;
+  signatureUrl?: string | null;
 }
 
 interface SapPrintReportViewProps {
@@ -51,6 +67,13 @@ export function SapPrintReportView({
   submissions,
   scoringRules,
 }: SapPrintReportViewProps) {
+  const { session } = useMockAuth();
+  const isLiveSupabase = session?.authMode === "supabase";
+  const [issuedReport, setIssuedReport] = React.useState<IssuedReportRecord | null>(null);
+  const [qrUrl, setQrUrl] = React.useState<string | null>(null);
+  const [pdfBusy, setPdfBusy] = React.useState(false);
+  const [pdfErr, setPdfErr] = React.useState("");
+
   const semesterSubs = React.useMemo(
     () =>
       submissions.filter(
@@ -63,6 +86,168 @@ export function SapPrintReportView({
   );
 
   const paccSubs = semesterSubs.filter((s) => s.categoryNumber === 9);
+  const targetStudentId =
+    student.studentId ?? (session?.role === "student" ? session.userId : null);
+
+  React.useEffect(() => {
+    if (!isLiveSupabase || !targetStudentId) return;
+    let cancelled = false;
+    (async () => {
+      const existing = await fetchLatestIssuedReportForScope({
+        studentId: targetStudentId,
+        reportType: "sap_report",
+        semesterNo: summary.semesterNumber,
+        academicYear: summary.academicYear,
+      });
+      if (cancelled || !existing) return;
+      const qr = await generateQrDataUrl(existing.verification_url);
+      if (cancelled) return;
+      setIssuedReport(existing);
+      setQrUrl(qr);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isLiveSupabase, targetStudentId, summary.semesterNumber, summary.academicYear]);
+
+  const buildSapPdfPayload = (issued: IssuedReportRecord): UniversalReportPdfPayload => ({
+    reportTitle: "Student Growth Index",
+    reportSubtitle: `Student Activity Points (SAP) — Semester ${summary.semesterNumber}`,
+    reportNumber: issued.report_number,
+    verificationUrl: issued.verification_url,
+    downloadedAtLabel: formatDateTime12h(new Date()),
+    student: {
+      name: student.name,
+      rollNo: student.rollNo,
+      regNo: student.regNo || student.rollNo,
+      classSection: student.classSection,
+      department: student.department,
+      academicYear: summary.academicYear,
+      batchNo: student.batchNo || student.yearLabel,
+      photoUrl: student.photoUrl,
+      signatureUrl: student.signatureUrl,
+    },
+    verification: {
+      isVerified: issued.approval_status === "APPROVED",
+      mentorId: issued.mentor_id || student.mentorCode || student.mentorName || "Assigned Mentor",
+      approvedAtLabel: issued.approved_at ? formatDateTime12h(issued.approved_at) : null,
+      sealId: issued.seal_id || `SGI-SAP-S${summary.semesterNumber}`,
+      caoStatus: issued.cao_status,
+    },
+    sections: [
+      {
+        kind: "heading",
+        title: `Summary of Student Activity Points — Semester ${summary.semesterNumber} (${summary.academicYear})`,
+      },
+      {
+        kind: "table",
+        head: ["SI", "Activity", "Max Marks", "Marks Claimed", "Marks Awarded"],
+        columnAligns: ["center", "left", "center", "center", "center"],
+        body: summary.categories.map((cat) => [
+          String(cat.categoryNumber),
+          cat.categoryNumber === 9 ? "PaCC" : cat.title,
+          cat.maxMarks !== null ? String(cat.maxMarks) : "Manual",
+          String(cat.rawClaimedPoints - cat.rejectedClaimedPoints),
+          String(cat.cappedApprovedPoints),
+        ]),
+        foot: [
+          [
+            "Total",
+            "",
+            "100",
+            String(
+              summary.categories.reduce(
+                (acc, c) => acc + (c.rawClaimedPoints - c.rejectedClaimedPoints),
+                0
+              )
+            ),
+            `${summary.totalApprovedPoints} (SAP: ${(summary.finalizedSapOutOf5 ?? summary.computedSapOutOf5).toFixed(2)} / 5)`,
+          ],
+        ],
+      },
+      {
+        kind: "heading",
+        title: "Submission Criteria Breakdown",
+      },
+      {
+        kind: "table",
+        head: ["Activity", "Category", "Date(s)", "Claimed", "Awarded", "Status"],
+        columnAligns: ["left", "left", "center", "center", "center", "center"],
+        body:
+          semesterSubs.length === 0
+            ? [["No SAP submissions for this semester.", "—", "—", "—", "—", "—"]]
+            : semesterSubs.map((s) => [
+                s.eventTitle,
+                s.categoryTitle,
+                formatDateRange(s),
+                String(s.claimedPoints),
+                String(s.status === "APPROVED" ? s.mentorReview?.awardedPoints ?? 0 : 0),
+                s.status,
+              ]),
+      },
+    ],
+    declarationText: `I hereby declare that all Student Activity Points (SAP) claims and supporting records presented for Semester ${summary.semesterNumber} (${summary.academicYear}) are true and accurate.`,
+  });
+
+  const handleDownloadSapPdf = async () => {
+    if (pdfBusy) return;
+    setPdfErr("");
+    setPdfBusy(true);
+    try {
+      if (isLiveSupabase && targetStudentId) {
+        const res = await issueAndBuildOfficialSgiPdf({
+          reportType: "sap_report",
+          semesterNo: summary.semesterNumber,
+          academicYear: summary.academicYear,
+          targetStudentId: targetStudentId !== session?.userId ? targetStudentId : null,
+          buildPayload: buildSapPdfPayload,
+        });
+        const qr = await generateQrDataUrl(res.issued.verification_url);
+        setIssuedReport(res.issued);
+        setQrUrl(qr);
+        const safeNo = res.issued.report_number.replace(/[^A-Za-z0-9_-]+/g, "_");
+        triggerPdfBlobDownload(res.pdfBytes, `${student.rollNo}_${safeNo}.pdf`);
+      } else {
+        const previewRecord: IssuedReportRecord = {
+          id: "sap-preview",
+          verification_id: "0123456789abcdef0123456789abcdef",
+          report_number: `SGI/2026-27/SAP/00001`,
+          report_type: "sap_report",
+          report_type_code: "SAP",
+          student_id: null,
+          workflow_id: null,
+          semester_no: summary.semesterNumber,
+          academic_year_label: summary.academicYear,
+          academic_year_code: "2026-27",
+          report_version: 1,
+          previous_report_id: null,
+          is_latest: true,
+          verification_url: `${window.location.origin}/verify/0123456789abcdef0123456789abcdef`,
+          pdf_storage_path: null,
+          pdf_sha256: null,
+          pdf_size_bytes: null,
+          approval_status: summary.semesterStatus === "FINALIZED" ? "APPROVED" : "PENDING",
+          mentor_id: student.mentorCode || student.mentorName,
+          approved_at: null,
+          seal_id: `SGI-SAP-S${summary.semesterNumber}`,
+          cao_status: "Not Required",
+          cao_approved_at: null,
+          source_fingerprint: null,
+          issued_at: new Date().toISOString(),
+          sealed_at: null,
+          revoked_at: null,
+          revocation_reason: null,
+          metadata_snapshot: {},
+        };
+        const bytes = await buildUniversalSgiPdfBytes(buildSapPdfPayload(previewRecord));
+        triggerPdfBlobDownload(bytes, `${student.rollNo}_SAP_Sem${summary.semesterNumber}.pdf`);
+      }
+    } catch (err) {
+      setPdfErr(err instanceof Error ? err.message : "Failed to generate SAP PDF.");
+    } finally {
+      setPdfBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -76,16 +261,34 @@ export function SapPrintReportView({
           · Semester {summary.semesterNumber} ({summary.academicYear}) · Status:{" "}
           <strong className="text-foreground">{summary.semesterStatus}</strong>
         </div>
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => window.print()}
-          className="gap-1.5 text-xs"
-        >
-          <Printer className="h-3.5 w-3.5" />
-          Print / Save as PDF
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            disabled={pdfBusy}
+            onClick={() => void handleDownloadSapPdf()}
+            className="gap-1.5 bg-[#e94560] text-xs text-white hover:bg-[#d63651]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {pdfBusy ? "Generating PDF..." : "Download Official PDF"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => window.print()}
+            className="gap-1.5 text-xs"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Print / Save as PDF
+          </Button>
+        </div>
       </div>
+      {pdfErr && (
+        <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive print:hidden">
+          {pdfErr}
+        </div>
+      )}
 
       {/* Print Sheet (A4 Canvas) */}
       <div className="sgi-print-sheet mx-auto max-w-[900px] border border-[#d4d4d8] bg-white p-4 text-[12px] leading-snug text-[#222] shadow-sm sm:p-[26px] print:border-0 print:p-0 print:shadow-none">
@@ -127,6 +330,11 @@ export function SapPrintReportView({
                   <span className="font-semibold text-[#1a1a2e]">Academic Year:</span>{" "}
                   {summary.academicYear}
                 </div>
+                {issuedReport?.report_number && (
+                  <div className="col-span-2 font-mono text-[11px] text-[#374151]">
+                    {issuedReport.report_number}
+                  </div>
+                )}
                 <div className="col-span-2">
                   <span className="font-semibold text-[#1a1a2e]">Mentor:</span>{" "}
                   {student.mentorName}
@@ -516,6 +724,17 @@ export function SapPrintReportView({
               </table>
             </div>
           </div>
+          {qrUrl && (
+            <div className="mt-6 flex items-end justify-between border-t border-[#ddd] pt-3 text-[10.5px] text-[#666]">
+              <span>&copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.</span>
+              <div className="flex flex-col items-center">
+                <img src={qrUrl} alt="SAP Verification QR Code" className="h-[68px] w-[68px] object-contain" />
+                <span className="mt-0.5 text-[8px] font-bold uppercase tracking-[0.08em] text-[#555]">
+                  SCAN TO VERIFY
+                </span>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

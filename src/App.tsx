@@ -24,6 +24,11 @@ const ResetPasswordPage = React.lazy(() =>
     default: m.ResetPasswordPage,
   }))
 );
+const VerifyDocumentPage = React.lazy(() =>
+  import("@/features/public/VerifyDocumentPage").then((m) => ({
+    default: m.VerifyDocumentPage,
+  }))
+);
 import { runCumulativeAttendanceThresholdSweep } from "@/services/attendanceMonitorStore";
 import { subscribeAttendanceStore } from "@/services/attendanceStore";
 
@@ -426,6 +431,8 @@ export function App() {
               <Route path="/mentor/signup" element={<SignupPage defaultRole="mentor" />} />
               <Route path="/admin/login" element={<AdminLoginPage />} />
               <Route path="/reset-password" element={<ResetPasswordPage />} />
+              <Route path="/verify" element={<VerifyDocumentPage />} />
+              <Route path="/verify/:verificationId" element={<VerifyDocumentPage />} />
 
               {/* Student Portal Routes */}
               <Route path="/dashboard" element={<StudentRoute element={<StudentDashboardPage />} />} />
