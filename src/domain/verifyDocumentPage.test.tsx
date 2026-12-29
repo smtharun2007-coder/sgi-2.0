@@ -1,13 +1,14 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
+import { parseQrVerificationPayload } from "@/features/public/QrCameraScannerPanel";
 import {
   resolvePdfVerificationParams,
   VerifyDocumentPage,
 } from "@/features/public/VerifyDocumentPage";
 
-describe("VerifyDocumentPage QR-only validity & PDF correctness workflow", () => {
-  it("renders without any manual Report Number or Verification ID search bar", () => {
+describe("VerifyDocumentPage complete redesign (QR validity + camera scan + PDF upload)", () => {
+  it("renders hero, Scan QR CTA, PDF dropzone, and footer without any manual Report Number search input", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/verify"]}>
         <Routes>
@@ -16,14 +17,21 @@ describe("VerifyDocumentPage QR-only validity & PDF correctness workflow", () =>
         </Routes>
       </MemoryRouter>
     );
-    expect(html).not.toContain("Enter Report Number");
-    expect(html).not.toContain("Verify Document");
+    expect(html).toContain("Document Verification");
+    expect(html).toContain(
+      "Verify the authenticity of academic performance reports issued through Student Growth Index."
+    );
+    expect(html).toContain("Scan QR");
+    expect(html).toContain("Upload Printed PDF");
     expect(html).toContain("Step 1 · QR Validity Check");
     expect(html).toContain("Step 2 · PDF Correctness Check");
-    expect(html).toContain("Upload Printed SGI PDF to Check Correctness");
+    expect(html).toContain("support.tgsgi@gmail.com");
+    expect(html).toContain("Copyright © 2026 Student Growth Index (SGI).");
+    expect(html).not.toContain("Enter Report Number");
+    expect(html).not.toContain("Verify Document");
   });
 
-  it("shows 'Verifying report, please wait...' when loading from a scanned QR URL", () => {
+  it("shows 'Verifying report, please wait...' when opened from a scanned QR verification URL", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/verify/19e9a6e908c34f599782ca64e676bd67"]}>
         <Routes>
@@ -35,20 +43,39 @@ describe("VerifyDocumentPage QR-only validity & PDF correctness workflow", () =>
     expect(html).toContain("Verifying report, please wait...");
   });
 
-  it("locks PDF correctness check to the scanned QR verificationId when on /verify/:verificationId, and auto-extracts when opened on /verify", () => {
-    const lockedToQr = resolvePdfVerificationParams({
-      extracted: { reportNumber: "SGI/2026-27/S02/00099", verificationId: "aaaa" },
-      routeVerificationId: "11112222333344445555666677778888",
+  it("parses valid SGI QR URLs and bare 32-hex IDs while rejecting non-SGI QR codes cleanly", () => {
+    expect(
+      parseQrVerificationPayload("https://tgsgi.vercel.app/verify/19E9A6E908C34F599782CA64E676BD67")
+    ).toEqual({
+      type: "verificationId",
+      value: "19e9a6e908c34f599782ca64e676bd67",
     });
-    expect(lockedToQr).toEqual({
+
+    expect(parseQrVerificationPayload("19e9a6e908c34f599782ca64e676bd67")).toEqual({
+      type: "verificationId",
+      value: "19e9a6e908c34f599782ca64e676bd67",
+    });
+
+    const invalid = parseQrVerificationPayload("https://evil.example.com/phish");
+    expect(invalid.type).toBe("invalid");
+  });
+
+  it("locks PDF correctness check to the scanned QR verificationId on /verify/:id and auto-extracts on /verify", () => {
+    expect(
+      resolvePdfVerificationParams({
+        extracted: { reportNumber: "SGI/2026-27/S02/00099", verificationId: "aaaa" },
+        routeVerificationId: "11112222333344445555666677778888",
+      })
+    ).toEqual({
       vId: "11112222333344445555666677778888",
     });
 
-    const directPdfUpload = resolvePdfVerificationParams({
-      extracted: { reportNumber: "SGI/2026-27/S03/00013" },
-      routeVerificationId: undefined,
-    });
-    expect(directPdfUpload).toEqual({
+    expect(
+      resolvePdfVerificationParams({
+        extracted: { reportNumber: "SGI/2026-27/S03/00013" },
+        routeVerificationId: undefined,
+      })
+    ).toEqual({
       rNo: "SGI/2026-27/S03/00013",
     });
   });

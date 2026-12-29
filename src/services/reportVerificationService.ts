@@ -64,6 +64,7 @@ export interface PublicReportVerificationResult {
     batchNo: string;
   } | null;
   report: {
+    verificationId?: string;
     reportNumber: string;
     reportType: string;
     reportTypeCode: string;

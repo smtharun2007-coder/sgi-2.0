@@ -1,21 +1,38 @@
 import * as React from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowRight,
+  Award,
   BadgeCheck,
   Ban,
+  Building2,
+  Calendar,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
   Copy,
+  Download,
+  ExternalLink,
   FileCheck2,
   FileText,
   FileUp,
+  Fingerprint,
+  GraduationCap,
   Info,
+  Layers,
   Loader2,
+  Mail,
+  Maximize2,
+  Moon,
+  Printer,
   QrCode,
+  RefreshCw,
+  Share2,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
+  Sun,
   UploadCloud,
   UserCheck,
   XCircle,
@@ -23,8 +40,11 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useOptionalTheme } from "@/context/ThemeContext";
 import { formatDateTime12h } from "@/lib/dateTimeFormat";
+import { QrCameraScannerPanel } from "@/features/public/QrCameraScannerPanel";
 import {
   extractVerificationIdentifiersFromPdf,
   verifyPublicSgiReport,
@@ -34,10 +54,10 @@ import { REPORT_VALIDITY_NOTE } from "@/services/universalPdfGenerator";
 
 /**
  * Resolves server parameters for PDF correctness checking.
- * - When a QR route `:verificationId` is active, verification is strictly anchored to that
- *   QR ID so swapping in another student's PDF is caught server-side as INTEGRITY_FAILED.
+ * - When a QR route `:verificationId` is active, verification is anchored strictly to that
+ *   QR ID so swapping in another student's PDF is rejected as INTEGRITY_FAILED.
  * - When opened directly on `/verify` without a QR route ID, uses identifiers extracted
- *   from the uploaded PDF itself (plus server-side inspection fallback).
+ *   from the uploaded PDF itself.
  */
 export function resolvePdfVerificationParams(params: {
   extracted: { verificationId?: string; reportNumber?: string };
@@ -56,8 +76,77 @@ export function resolvePdfVerificationParams(params: {
   return {};
 }
 
+function VerificationIllustration() {
+  return (
+    <div
+      aria-hidden="true"
+      className="sgi-animate-float relative mx-auto hidden h-52 w-56 select-none items-center justify-center lg:flex"
+    >
+      <div className="absolute inset-2 rounded-3xl bg-gradient-to-br from-[#e94560]/30 via-[#6e2455]/25 to-[#2563eb]/20 blur-xl" />
+      <svg
+        viewBox="0 0 220 200"
+        className="relative h-full w-full drop-shadow-xl"
+        fill="none"
+      >
+        {/* Document Sheet */}
+        <rect
+          x="26"
+          y="16"
+          width="136"
+          height="168"
+          rx="16"
+          fill="rgba(255,255,255,0.96)"
+          stroke="rgba(255,255,255,0.5)"
+          strokeWidth="1.5"
+        />
+        <rect x="44" y="34" width="66" height="8" rx="4" fill="#211B3B" />
+        <rect x="44" y="50" width="44" height="5" rx="2.5" fill="#D12F4E" />
+        <rect x="44" y="68" width="100" height="2" rx="1" fill="#E5DDF0" />
+        {/* Data Bars */}
+        <rect x="44" y="82" width="100" height="8" rx="4" fill="#EDE8F4" />
+        <rect x="44" y="98" width="84" height="8" rx="4" fill="#EDE8F4" />
+        <rect x="44" y="114" width="92" height="8" rx="4" fill="#EDE8F4" />
+        {/* Mini QR Graphic on Document */}
+        <rect
+          x="108"
+          y="134"
+          width="36"
+          height="36"
+          rx="6"
+          fill="#211B3B"
+          opacity="0.08"
+        />
+        <rect x="113" y="139" width="10" height="10" rx="2" fill="#211B3B" />
+        <rect x="129" y="139" width="10" height="10" rx="2" fill="#211B3B" />
+        <rect x="113" y="155" width="10" height="10" rx="2" fill="#211B3B" />
+        <rect x="129" y="155" width="5" height="5" rx="1" fill="#D12F4E" />
+        <rect x="135" y="160" width="4" height="5" rx="1" fill="#211B3B" />
+        {/* Floating Verification Shield Badge */}
+        <circle cx="166" cy="126" r="34" fill="#15803D" />
+        <circle
+          cx="166"
+          cy="126"
+          r="38"
+          stroke="rgba(34,197,94,0.45)"
+          strokeWidth="2.5"
+        />
+        <path
+          d="M153 126.5L162 135.5L180 116.5"
+          stroke="#FFFFFF"
+          strokeWidth="5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </div>
+  );
+}
+
 export function VerifyDocumentPage() {
   const { verificationId } = useParams<{ verificationId?: string }>();
+  const navigate = useNavigate();
+  const themeCtx = useOptionalTheme();
+
   const normalizedRouteVid =
     verificationId && /^[a-f0-9]{32}$/i.test(verificationId.trim())
       ? verificationId.trim().toLowerCase()
@@ -65,13 +154,56 @@ export function VerifyDocumentPage() {
 
   const [loading, setLoading] = React.useState<boolean>(Boolean(normalizedRouteVid));
   const [checkingPdf, setCheckingPdf] = React.useState(false);
+  const [scannerOpen, setScannerOpen] = React.useState(false);
   const [dragOver, setDragOver] = React.useState(false);
-  const [copiedReportNo, setCopiedReportNo] = React.useState(false);
+  const [copiedField, setCopiedField] = React.useState<"report" | "vid" | "share" | null>(
+    null
+  );
   const [errorMsg, setErrorMsg] = React.useState("");
   const [result, setResult] = React.useState<PublicReportVerificationResult | null>(null);
   const [checkedFileName, setCheckedFileName] = React.useState<string | null>(null);
+  const [uploadedPdfUrl, setUploadedPdfUrl] = React.useState<string | null>(null);
+  const [previewFrameLoaded, setPreviewFrameLoaded] = React.useState(false);
+  const [fullscreenPreviewOpen, setFullscreenPreviewOpen] = React.useState(false);
   const [pdfChecked, setPdfChecked] = React.useState(false);
+
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const resultSectionRef = React.useRef<HTMLDivElement | null>(null);
+  const uploadedPdfUrlRef = React.useRef<string | null>(null);
+
+  const replaceUploadedPdfUrl = React.useCallback((file: File | null) => {
+    if (uploadedPdfUrlRef.current) {
+      URL.revokeObjectURL(uploadedPdfUrlRef.current);
+      uploadedPdfUrlRef.current = null;
+    }
+    setPreviewFrameLoaded(false);
+    if (!file || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      setUploadedPdfUrl(null);
+      return;
+    }
+    const nextUrl = URL.createObjectURL(file);
+    uploadedPdfUrlRef.current = nextUrl;
+    setUploadedPdfUrl(nextUrl);
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      if (uploadedPdfUrlRef.current) {
+        URL.revokeObjectURL(uploadedPdfUrlRef.current);
+        uploadedPdfUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const scrollToResultSmoothly = React.useCallback(() => {
+    if (typeof window === "undefined") return;
+    window.requestAnimationFrame(() => {
+      const target = resultSectionRef.current;
+      if (!target || typeof target.scrollIntoView !== "function") return;
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+    });
+  }, []);
 
   const runVerification = React.useCallback(
     async (opts: { vId?: string; rNo?: string; file?: File | null }) => {
@@ -91,31 +223,39 @@ export function VerifyDocumentPage() {
         if (opts.file) {
           setPdfChecked(true);
         }
+        scrollToResultSmoothly();
       } catch (err) {
         setErrorMsg(
-          err instanceof Error ? err.message : "Unable to contact SGI verification service."
+          err instanceof Error
+            ? err.message
+            : "Verification service is temporarily unavailable. Check your internet connection and retry."
         );
+        scrollToResultSmoothly();
       } finally {
         setLoading(false);
         setCheckingPdf(false);
       }
     },
-    []
+    [scrollToResultSmoothly]
   );
 
   React.useEffect(() => {
     setCheckedFileName(null);
     setPdfChecked(false);
+    replaceUploadedPdfUrl(null);
     if (normalizedRouteVid) {
+      setScannerOpen(false);
       void runVerification({ vId: normalizedRouteVid });
     } else {
       setResult(null);
       setLoading(false);
     }
-  }, [normalizedRouteVid, runVerification]);
+  }, [normalizedRouteVid, replaceUploadedPdfUrl, runVerification]);
 
   const verifySelectedPdfFile = async (file: File) => {
+    setScannerOpen(false);
     setCheckedFileName(file.name);
+    replaceUploadedPdfUrl(file);
     setErrorMsg("");
     setCheckingPdf(true);
 
@@ -146,13 +286,61 @@ export function VerifyDocumentPage() {
     await verifySelectedPdfFile(file);
   };
 
-  const handleCopyReportNumber = async (reportNumber: string) => {
+  const handleCopyText = async (text: string, field: "report" | "vid" | "share") => {
     try {
-      await navigator.clipboard.writeText(reportNumber);
-      setCopiedReportNo(true);
-      setTimeout(() => setCopiedReportNo(false), 1800);
+      await navigator.clipboard.writeText(text);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField(null), 1800);
     } catch {
-      // Clipboard unavailable in restricted context
+      // Clipboard unavailable
+    }
+  };
+
+  const resolvedVerificationId = result?.report?.verificationId || normalizedRouteVid || "";
+
+  const handleShareLink = async () => {
+    if (typeof window === "undefined") return;
+    const shareUrl = resolvedVerificationId
+      ? `${window.location.origin}/verify/${resolvedVerificationId}`
+      : window.location.href;
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({
+          title: result?.report?.reportNumber
+            ? `SGI Report Verification — ${result.report.reportNumber}`
+            : "SGI Document Verification",
+          text: "Verify official Student Growth Index academic report authenticity.",
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // User cancelled or share fallback to clipboard
+      }
+    }
+    await handleCopyText(shareUrl, "share");
+  };
+
+  const handleResetAndVerifyAnother = () => {
+    setResult(null);
+    setErrorMsg("");
+    setCheckedFileName(null);
+    setPdfChecked(false);
+    setScannerOpen(false);
+    replaceUploadedPdfUrl(null);
+    if (normalizedRouteVid) {
+      navigate("/verify");
+    }
+    if (typeof window !== "undefined") {
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+    }
+  };
+
+  const handleRetryVerification = () => {
+    if (normalizedRouteVid) {
+      void runVerification({ vId: normalizedRouteVid });
+    } else {
+      setErrorMsg("");
     }
   };
 
@@ -162,98 +350,126 @@ export function VerifyDocumentPage() {
         return {
           icon: CheckCircle2,
           heroClass:
-            "border-emerald-500/45 bg-gradient-to-br from-emerald-500/12 via-emerald-50/70 to-white dark:via-emerald-950/20 dark:to-card",
-          iconWrapClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 ring-1 ring-emerald-500/30",
+            "border-emerald-500/45 bg-gradient-to-br from-emerald-500/12 via-emerald-50/75 to-card dark:from-emerald-500/15 dark:via-emerald-950/25 dark:to-card",
+          iconWrapClass:
+            "bg-emerald-600 text-white ring-4 ring-emerald-500/20 shadow-md",
           badgeVariant: "success" as const,
-          heading: pdfChecked
-            ? "Report Valid & PDF Correctness Confirmed"
-            : "Report Validity Confirmed",
+          heading: "Document Successfully Verified",
         };
       case "INTEGRITY_FAILED":
         return {
           icon: ShieldAlert,
           heroClass:
-            "border-destructive/45 bg-gradient-to-br from-destructive/12 via-rose-50/60 to-white dark:via-rose-950/20 dark:to-card",
-          iconWrapClass: "bg-destructive/15 text-destructive ring-1 ring-destructive/30",
+            "border-destructive/45 bg-gradient-to-br from-destructive/12 via-rose-50/65 to-card dark:via-rose-950/25 dark:to-card",
+          iconWrapClass:
+            "bg-destructive text-white ring-4 ring-destructive/20 shadow-md",
           badgeVariant: "destructive" as const,
-          heading: "PDF Correctness Check Failed",
+          heading: "PDF Correctness Verification Failed",
         };
       case "REVOKED":
         return {
           icon: Ban,
           heroClass:
-            "border-destructive/45 bg-gradient-to-br from-destructive/12 via-rose-50/60 to-white dark:via-rose-950/20 dark:to-card",
-          iconWrapClass: "bg-destructive/15 text-destructive ring-1 ring-destructive/30",
+            "border-destructive/45 bg-gradient-to-br from-destructive/12 via-rose-50/65 to-card dark:via-rose-950/25 dark:to-card",
+          iconWrapClass:
+            "bg-destructive text-white ring-4 ring-destructive/20 shadow-md",
           badgeVariant: "destructive" as const,
-          heading: "Report Revoked",
+          heading: "Report Verification Revoked",
         };
       case "PENDING":
         return {
           icon: Clock,
           heroClass:
-            "border-amber-500/45 bg-gradient-to-br from-amber-500/12 via-amber-50/60 to-white dark:via-amber-950/20 dark:to-card",
-          iconWrapClass: "bg-amber-500/15 text-amber-600 dark:text-amber-400 ring-1 ring-amber-500/30",
+            "border-amber-500/45 bg-gradient-to-br from-amber-500/12 via-amber-50/70 to-card dark:via-amber-950/25 dark:to-card",
+          iconWrapClass:
+            "bg-amber-600 text-white ring-4 ring-amber-500/20 shadow-md",
           badgeVariant: "warning" as const,
           heading: "Mentor Approval Pending",
         };
       default:
         return {
           icon: XCircle,
-          heroClass: "border-destructive/35 bg-muted/40",
-          iconWrapClass: "bg-destructive/12 text-destructive ring-1 ring-destructive/25",
+          heroClass:
+            "border-destructive/35 bg-gradient-to-br from-destructive/10 via-muted/40 to-card",
+          iconWrapClass:
+            "bg-destructive text-white ring-4 ring-destructive/15 shadow-md",
           badgeVariant: "destructive" as const,
-          heading: "Invalid Verification QR",
+          heading: "Verification Record Not Found",
         };
     }
   })();
 
   const StatusIcon = statusMeta.icon;
-  const step1Done = Boolean(result && result.status !== "INVALID");
   const step1Valid = Boolean(
     result && (result.status === "VERIFIED" || (result.status === "INTEGRITY_FAILED" && result.report))
   );
+  const mentorApprovalText =
+    result?.approval?.approvalStatus === "APPROVED"
+      ? "Approved by Faculty Mentor"
+      : result?.approval?.approvalStatus === "REVOKED"
+        ? "Approval Revoked"
+        : "Pending Mentor Approval";
+  const caoIsOptional =
+    !result?.approval?.caoStatus || result.approval.caoStatus === "Not Required";
 
   return (
-    <div className="min-h-screen bg-[#f4f6fb] text-foreground dark:bg-background">
-      {/* Institutional Navy Header */}
-      <header className="sticky top-0 z-20 border-b-2 border-[#e94560] bg-[#1a1a2e] text-white shadow-sm">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+    <div className="min-h-screen bg-background text-foreground">
+      {/* Sticky Minimal Portal Header */}
+      <header className="sticky top-0 z-30 border-b border-border/80 bg-card/90 backdrop-blur-md print:hidden">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3">
             <img
               src="/assets/branding/sgi_icon.png"
               alt="SGI Logo"
-              className="h-10 w-10 rounded-xl border border-white/20 bg-white p-0.5 object-contain shadow-xs"
+              className="h-9 w-9 rounded-xl border border-border bg-white p-0.5 object-contain shadow-xs"
             />
             <div>
               <div className="flex items-center gap-2">
-                <span className="text-sm font-bold tracking-tight sm:text-base">
-                  Student Growth Index (SGI)
+                <span className="text-sm font-bold tracking-tight text-foreground sm:text-base">
+                  Student Growth Index
                 </span>
-                <span className="hidden rounded-full border border-emerald-400/35 bg-emerald-400/15 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-200 sm:inline-flex">
-                  Official Registry
-                </span>
+                <Badge
+                  variant="outline"
+                  className="hidden border-primary/30 bg-primary/8 text-[10px] font-semibold text-primary sm:inline-flex"
+                >
+                  Official Verification Portal
+                </Badge>
               </div>
-              <p className="text-[11px] text-slate-300">
-                QR Authenticity &amp; Printed PDF Integrity Verification
+              <p className="text-[11px] text-muted-foreground">
+                Institutional QR &amp; Document Integrity Registry
               </p>
             </div>
           </div>
-          <Link to="/login">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 gap-1.5 border-white/25 bg-white/10 text-xs text-white hover:bg-white/20 hover:text-white"
-            >
-              Open SGI Portal
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Button>
-          </Link>
+
+          <div className="flex items-center gap-2">
+            {themeCtx && (
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                aria-label={`Switch to ${themeCtx.theme === "dark" ? "light" : "dark"} mode`}
+                onClick={themeCtx.toggleTheme}
+                className="h-8 w-8 rounded-lg"
+              >
+                {themeCtx.theme === "dark" ? (
+                  <Sun className="h-4 w-4 text-amber-400" />
+                ) : (
+                  <Moon className="h-4 w-4 text-foreground" />
+                )}
+              </Button>
+            )}
+            <Link to="/login">
+              <Button type="button" variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
+                Open SGI Portal
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            </Link>
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl space-y-5 px-4 py-6 sm:px-6 sm:py-8">
-        {/* Shared Hidden PDF File Input */}
+      <main className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+        {/* Hidden File Picker */}
         <input
           ref={fileInputRef}
           type="file"
@@ -262,15 +478,89 @@ export function VerifyDocumentPage() {
           className="hidden"
         />
 
-        {/* Two-Step Verification Workflow Strip */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {/* Hero Section */}
+        <section className="sgi-animate-fade-up relative overflow-hidden rounded-3xl border border-border/60 bg-gradient-to-br from-[#141026] via-[#281B3F] to-[#5C1F48] p-6 text-white shadow-lg sm:p-8 print:hidden">
           <div
-            className={`flex items-center gap-3 rounded-2xl border px-4 py-3 shadow-2xs transition-colors ${
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -right-24 h-64 w-64 rounded-full bg-[#D12F4E]/25 blur-3xl"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-24 -left-16 h-56 w-56 rounded-full bg-[#6E2455]/35 blur-3xl"
+          />
+
+          <div className="relative grid grid-cols-1 items-center gap-6 lg:grid-cols-12">
+            <div className="space-y-4 lg:col-span-8">
+              <div className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3 py-1 text-[11px] font-semibold tracking-wide text-white/95 backdrop-blur-xs">
+                <Sparkles className="h-3.5 w-3.5 text-[#f472b6]" />
+                Official SGI 2.0 Verification Portal
+              </div>
+              <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-4xl">
+                Document Verification
+              </h1>
+              <p className="max-w-2xl text-xs leading-relaxed text-white/85 sm:text-sm">
+                Verify the authenticity of academic performance reports issued through Student Growth Index.
+              </p>
+
+              {/* Action Controls: Scan QR + Upload Printed PDF */}
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={loading || checkingPdf}
+                  onClick={() => setScannerOpen((open) => !open)}
+                  className="h-10 gap-2 rounded-xl bg-[#D12F4E] px-5 text-xs font-semibold text-white shadow-md transition-transform hover:scale-[1.01] hover:bg-[#b32440]"
+                >
+                  <Camera className="h-4 w-4" />
+                  {scannerOpen ? "Close QR Scanner" : "Scan QR"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loading || checkingPdf}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="h-10 gap-2 rounded-xl border-white/30 bg-white/12 px-5 text-xs font-semibold text-white backdrop-blur-xs transition-transform hover:scale-[1.01] hover:bg-white/20 hover:text-white"
+                >
+                  {checkingPdf ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <FileUp className="h-4 w-4" />
+                  )}
+                  {checkingPdf ? "Verifying PDF..." : "Upload Printed PDF"}
+                </Button>
+              </div>
+              <p className="text-[11px] text-white/75">
+                Verification runs exclusively via QR code scan or printed PDF upload (no manual Report Number lookup).
+              </p>
+            </div>
+
+            <div className="lg:col-span-4">
+              <VerificationIllustration />
+            </div>
+          </div>
+        </section>
+
+        {/* Interactive Camera QR Scanner (Permission requested ONLY when clicked) */}
+        {scannerOpen && (
+          <QrCameraScannerPanel
+            onDetectedVerificationId={(detectedVid) => {
+              setScannerOpen(false);
+              navigate(`/verify/${detectedVid}`);
+            }}
+            onClose={() => setScannerOpen(false)}
+          />
+        )}
+
+        {/* Two-Step Workflow Progress Bar */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 print:hidden">
+          <div
+            className={`flex items-center gap-3 rounded-2xl border px-4 py-3 transition-colors ${
               step1Valid
-                ? "border-emerald-500/35 bg-emerald-50/70 dark:bg-emerald-950/20"
-                : step1Done && result?.status === "REVOKED"
-                  ? "border-destructive/35 bg-rose-50/70 dark:bg-rose-950/20"
-                  : "border-border/80 bg-card"
+                ? "border-emerald-500/40 bg-emerald-500/8"
+                : result?.status === "REVOKED" || result?.status === "INVALID"
+                  ? "border-destructive/40 bg-destructive/8"
+                  : "border-border bg-card"
             }`}
           >
             <div
@@ -278,34 +568,34 @@ export function VerifyDocumentPage() {
                 step1Valid
                   ? "bg-emerald-600 text-white"
                   : normalizedRouteVid || pdfChecked
-                    ? "bg-[#1a1a2e] text-white"
-                    : "bg-primary/10 text-primary"
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-secondary text-secondary-foreground"
               }`}
             >
               {step1Valid ? <Check className="h-4 w-4" /> : "01"}
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-                <QrCode className="h-3.5 w-3.5 text-[#e94560]" />
+                <QrCode className="h-3.5 w-3.5 text-primary" />
                 Step 1 · QR Validity Check
               </div>
               <p className="truncate text-[11px] text-muted-foreground">
                 {step1Valid
-                  ? "QR record & mentor approval verified"
+                  ? "Official report authenticity & mentor approval confirmed"
                   : normalizedRouteVid
-                    ? "Verifying scanned QR record..."
-                    : "Scan the report QR code to verify validity"}
+                    ? "Checking scanned QR code against registry"
+                    : "Click Scan QR or scan the bottom-right QR code"}
               </p>
             </div>
           </div>
 
           <div
-            className={`flex items-center gap-3 rounded-2xl border px-4 py-3 shadow-2xs transition-colors ${
+            className={`flex items-center gap-3 rounded-2xl border px-4 py-3 transition-colors ${
               pdfChecked && result?.status === "VERIFIED"
-                ? "border-emerald-500/35 bg-emerald-50/70 dark:bg-emerald-950/20"
+                ? "border-emerald-500/40 bg-emerald-500/8"
                 : pdfChecked && result?.status === "INTEGRITY_FAILED"
-                  ? "border-destructive/40 bg-rose-50/70 dark:bg-rose-950/20"
-                  : "border-border/80 bg-card"
+                  ? "border-destructive/40 bg-destructive/8"
+                  : "border-border bg-card"
             }`}
           >
             <div
@@ -314,7 +604,7 @@ export function VerifyDocumentPage() {
                   ? "bg-emerald-600 text-white"
                   : pdfChecked && result?.status === "INTEGRITY_FAILED"
                     ? "bg-destructive text-white"
-                    : "bg-[#1a1a2e]/10 text-[#1a1a2e] dark:bg-white/10 dark:text-white"
+                    : "bg-secondary text-secondary-foreground"
               }`}
             >
               {pdfChecked && result?.status === "VERIFIED" ? (
@@ -325,25 +615,29 @@ export function VerifyDocumentPage() {
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-                <FileCheck2 className="h-3.5 w-3.5 text-[#2563eb]" />
+                <FileCheck2 className="h-3.5 w-3.5 text-primary" />
                 Step 2 · PDF Correctness Check
               </div>
               <p className="truncate text-[11px] text-muted-foreground">
                 {pdfChecked && result?.status === "VERIFIED"
-                  ? "Printed PDF matches official scores & seal"
+                  ? "Printed PDF matches official grades, SGI & seal"
                   : pdfChecked && result?.status === "INTEGRITY_FAILED"
-                    ? "Content or seal mismatch detected in PDF"
+                    ? "Mismatch detected — printed PDF failed verification"
                     : "Upload printed PDF to verify content correctness"}
               </p>
             </div>
           </div>
         </div>
 
-        {/* Live Please-Wait Progress Banner */}
+        {/* Live Verifying Please-Wait Banner */}
         {(loading || checkingPdf) && (
-          <Card className="border-primary/40 bg-card shadow-sm" role="status" aria-live="polite">
+          <Card
+            className="sgi-animate-fade-up border-primary/40 bg-card shadow-sm print:hidden"
+            role="status"
+            aria-live="polite"
+          >
             <CardContent className="flex items-center gap-4 p-4 sm:p-5">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-primary/12 text-primary">
                 <Loader2 className="h-6 w-6 animate-spin" />
               </div>
               <div className="min-w-0">
@@ -354,7 +648,7 @@ export function VerifyDocumentPage() {
                 </div>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {checkingPdf
-                    ? "Inspecting embedded QR record, Report Number, approval seal, and official academic scores..."
+                    ? "Checking embedded QR code, Report Number, approval seal, and official database records..."
                     : "Checking institutional registry, revocation status, and faculty mentor approval..."}
                 </p>
               </div>
@@ -362,66 +656,62 @@ export function VerifyDocumentPage() {
           </Card>
         )}
 
-        {loading ? (
-          <Card className="border-border/80 shadow-xs">
-            <CardContent className="space-y-4 p-6">
-              <Skeleton className="h-24 w-full rounded-2xl" />
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                <Skeleton className="h-44 w-full rounded-2xl" />
-                <Skeleton className="h-44 w-full rounded-2xl" />
-                <Skeleton className="h-44 w-full rounded-2xl" />
-              </div>
-            </CardContent>
-          </Card>
-        ) : errorMsg ? (
-          <Card className="border-destructive/40 bg-destructive/5 shadow-xs">
-            <CardContent className="flex items-center gap-3 p-5 text-sm text-destructive">
-              <ShieldAlert className="h-5 w-5 shrink-0" />
-              <span>{errorMsg}</span>
-            </CardContent>
-          </Card>
-        ) : !result ? (
-          /* Landing View (/verify without QR ID): QR Scan Instructions + PDF Correctness Dropzone */
-          <Card className="overflow-hidden border-border/80 shadow-sm">
-            <CardContent className="grid grid-cols-1 gap-6 p-6 sm:p-8 lg:grid-cols-12 lg:items-center">
-              <div className="space-y-4 lg:col-span-5">
-                <div className="inline-flex items-center gap-2 rounded-full border border-[#e94560]/25 bg-[#e94560]/10 px-3 py-1 text-[11px] font-semibold text-[#e94560]">
-                  <QrCode className="h-3.5 w-3.5" />
-                  QR-Backed Document Verification
+        {/* Verification Results & States Anchor */}
+        <div ref={resultSectionRef} id="verification-result" className="space-y-5">
+          {loading ? (
+            <Card className="border-border shadow-xs">
+              <CardContent className="space-y-4 p-6">
+                <Skeleton className="h-28 w-full rounded-2xl" />
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <Skeleton className="h-44 w-full rounded-2xl" />
+                  <Skeleton className="h-44 w-full rounded-2xl" />
+                  <Skeleton className="h-44 w-full rounded-2xl" />
                 </div>
-                <h1 className="text-xl font-bold tracking-tight text-[#1a1a2e] dark:text-foreground sm:text-2xl">
-                  Verify SGI Report Validity &amp; Correctness
-                </h1>
-                <p className="text-xs leading-relaxed text-muted-foreground sm:text-[13px]">
-                  For privacy and authenticity protection, SGI reports are verified exclusively via their embedded QR code or by uploading the printed PDF file—no manual number lookup is permitted.
-                </p>
-                <div className="space-y-2.5 pt-1 text-xs">
-                  <div className="flex items-start gap-2.5 rounded-xl border border-border/70 bg-muted/25 p-3">
-                    <QrCode className="mt-0.5 h-4 w-4 shrink-0 text-[#e94560]" />
-                    <div>
-                      <div className="font-semibold text-foreground">
-                        Scan QR to Check Validity
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        Point any mobile camera at the QR code on the bottom-right of the report&apos;s final page.
-                      </p>
-                    </div>
+              </CardContent>
+            </Card>
+          ) : errorMsg ? (
+            /* Network / Verification Unavailable State */
+            <Card className="sgi-animate-fade-up border-destructive/40 bg-destructive/5 shadow-sm">
+              <CardContent className="flex flex-col items-start justify-between gap-4 p-6 sm:flex-row sm:items-center">
+                <div className="flex items-start gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-destructive/15 text-destructive">
+                    <ShieldAlert className="h-6 w-6" />
                   </div>
-                  <div className="flex items-start gap-2.5 rounded-xl border border-border/70 bg-muted/25 p-3">
-                    <FileCheck2 className="mt-0.5 h-4 w-4 shrink-0 text-[#2563eb]" />
-                    <div>
-                      <div className="font-semibold text-foreground">
-                        Upload PDF to Check Correctness
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        Confirm that grades, SGI scores, student identity, and mentor seal match the institutional registry.
-                      </p>
-                    </div>
+                  <div>
+                    <h2 className="text-base font-bold text-foreground">
+                      Verification Temporarily Unavailable
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {errorMsg}
+                    </p>
                   </div>
                 </div>
-              </div>
-
-              <div className="lg:col-span-7">
+                <div className="flex flex-wrap gap-2 print:hidden">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleRetryVerification}
+                    className="gap-1.5 text-xs"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry Verification
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleResetAndVerifyAnother}
+                    className="text-xs"
+                  >
+                    Reset
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          ) : !result ? (
+            /* Empty Landing Dropzone */
+            <Card className="sgi-animate-fade-up border-border/80 shadow-sm print:hidden">
+              <CardContent className="p-6 sm:p-8">
                 <div
                   onDragOver={(ev) => {
                     ev.preventDefault();
@@ -429,324 +719,609 @@ export function VerifyDocumentPage() {
                   }}
                   onDragLeave={() => setDragOver(false)}
                   onDrop={(ev) => void handlePdfDrop(ev)}
-                  className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-7 text-center transition-all sm:p-10 ${
+                  className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-all sm:p-10 ${
                     dragOver
-                      ? "border-primary bg-primary/8 shadow-inner"
-                      : "border-border bg-gradient-to-b from-muted/30 to-background hover:border-primary/50"
+                      ? "border-primary bg-primary/10"
+                      : "border-border bg-muted/25 hover:border-primary/50"
                   }`}
                 >
-                  <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#1a1a2e] text-white shadow-sm">
+                  <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/12 text-primary">
                     {checkingPdf ? (
                       <Loader2 className="h-7 w-7 animate-spin" />
                     ) : (
                       <UploadCloud className="h-7 w-7" />
                     )}
                   </div>
-                  <h2 className="text-sm font-bold text-foreground sm:text-base">
-                    Upload Printed SGI PDF to Check Correctness
+                  <h2 className="text-base font-bold text-foreground sm:text-lg">
+                    Drop Your Printed SGI Report PDF to Verify Correctness
                   </h2>
-                  <p className="mt-1.5 max-w-sm text-xs text-muted-foreground">
-                    Drag &amp; drop your printed `.pdf` file here, or choose a file from your phone or computer.
+                  <p className="mt-1.5 max-w-md text-xs leading-relaxed text-muted-foreground">
+                    Upload the PDF saved via your browser&apos;s <strong className="text-foreground">Print → Save as PDF</strong> option—or click <strong className="text-foreground">Scan QR</strong> above to verify report validity with your camera.
                   </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={checkingPdf}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="mt-5 h-10 gap-2 bg-[#1a1a2e] px-5 text-xs font-semibold text-white hover:bg-[#1a1a2e]/90"
-                  >
-                    {checkingPdf ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <FileUp className="h-4 w-4" />
-                    )}
-                    {checkingPdf
-                      ? "Verifying Printed PDF..."
-                      : "Select Printed PDF File"}
-                  </Button>
-                  <div className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card px-3 py-1 text-[11px] text-muted-foreground">
-                    <Info className="h-3.5 w-3.5 text-primary" />
-                    Print using browser <strong className="text-foreground">Save as PDF</strong> (not Microsoft Print to PDF)
-                  </div>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        ) : (
-          <>
-            {/* A. Verification Status Hero Card */}
-            <Card className={`border-2 shadow-sm ${statusMeta.heroClass}`}>
-              <CardContent className="p-5 sm:p-6">
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="flex items-start gap-4">
-                    <div
-                      className={`flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl ${statusMeta.iconWrapClass}`}
+                  <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={checkingPdf}
+                      onClick={() => setScannerOpen(true)}
+                      variant="outline"
+                      className="h-10 gap-2 rounded-xl px-4 text-xs font-semibold"
                     >
-                      <StatusIcon className="h-7 w-7" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <h1 className="text-lg font-bold tracking-tight text-foreground sm:text-xl">
-                          {statusMeta.heading}
-                        </h1>
-                        <Badge
-                          variant={statusMeta.badgeVariant}
-                          className="font-mono text-[10px] tracking-wider"
-                        >
-                          {result.statusLabel}
-                        </Badge>
-                      </div>
-                      <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-muted-foreground sm:text-[13px]">
-                        {result.explanation}
-                      </p>
-                      <div className="mt-3.5 flex flex-wrap gap-2 text-[11px]">
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-3 py-1 shadow-2xs">
-                          <QrCode className="h-3.5 w-3.5 text-[#e94560]" />
-                          <span className="text-muted-foreground">Validity:</span>
-                          <strong className="text-foreground">{result.authenticityStatus}</strong>
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-3 py-1 shadow-2xs">
-                          <ShieldCheck className="h-3.5 w-3.5 text-[#2563eb]" />
-                          <span className="text-muted-foreground">Correctness:</span>
-                          <strong className="text-foreground">
-                            {pdfChecked ? result.integrityStatus : "Registry Active — Upload PDF Below to Verify Content"}
-                          </strong>
-                        </span>
-                      </div>
-                    </div>
+                      <Camera className="h-4 w-4 text-primary" />
+                      Scan QR with Camera
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={checkingPdf}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="h-10 gap-2 rounded-xl px-5 text-xs font-semibold"
+                    >
+                      <FileUp className="h-4 w-4" />
+                      {checkingPdf ? "Checking Printed PDF..." : "Select Printed PDF"}
+                    </Button>
+                  </div>
+                  <div className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-[11px] text-muted-foreground">
+                    <Info className="h-3.5 w-3.5 text-primary" />
+                    Avoid Microsoft Print to PDF / image-only drivers so text layer verification succeeds.
                   </div>
                 </div>
               </CardContent>
             </Card>
-
-            {/* B. Step 2 Correctness Upload Card (Always clear & prominent!) */}
-            {result.report && (
-              <Card className="border-border/90 shadow-xs">
-                <CardContent className="p-4 sm:p-5">
-                  <div
-                    onDragOver={(ev) => {
-                      ev.preventDefault();
-                      setDragOver(true);
-                    }}
-                    onDragLeave={() => setDragOver(false)}
-                    onDrop={(ev) => void handlePdfDrop(ev)}
-                    className={`flex flex-col justify-between gap-4 rounded-2xl border-2 border-dashed p-4 transition-colors sm:flex-row sm:items-center sm:p-5 ${
-                      dragOver
-                        ? "border-primary bg-primary/8"
-                        : pdfChecked && result.status === "VERIFIED"
-                          ? "border-emerald-500/40 bg-emerald-50/40 dark:bg-emerald-950/15"
-                          : pdfChecked && result.status === "INTEGRITY_FAILED"
-                            ? "border-destructive/45 bg-destructive/5"
-                            : "border-border bg-muted/20"
-                    }`}
-                  >
-                    <div className="flex items-start gap-3.5">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#1a1a2e] text-white">
-                        <FileCheck2 className="h-5 w-5" />
-                      </div>
-                      <div className="min-w-0 space-y-1">
-                        <div className="text-sm font-bold text-foreground">
-                          Check Printed PDF Correctness
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          Upload the printed PDF copy of this report to verify that its marks, SGI scores, Report Number, and seal have not been altered.
-                        </p>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 font-mono text-[10.5px] text-muted-foreground">
-                          <span>
-                            Record Seal:{" "}
-                            <strong className="text-foreground">
-                              {result.integrity.storedHashPreview ?? "Unavailable"}
-                            </strong>
-                          </span>
-                          {result.integrity.uploadedHashPreview && (
-                            <span>
-                              Uploaded ({checkedFileName ?? "PDF"}):{" "}
-                              <strong className="text-foreground">
-                                {result.integrity.uploadedHashPreview}
-                              </strong>
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 flex-col items-stretch gap-1.5 sm:items-end">
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={checkingPdf || loading}
-                        onClick={() => fileInputRef.current?.click()}
-                        className="h-10 gap-2 bg-[#1a1a2e] px-4 text-xs font-semibold text-white hover:bg-[#1a1a2e]/90"
+          ) : (
+            <>
+              {/* Verdict Hero Card */}
+              <Card className={`sgi-animate-fade-up border-2 shadow-sm ${statusMeta.heroClass}`}>
+                <CardContent className="space-y-4 p-5 sm:p-6">
+                  <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="flex items-start gap-4">
+                      <div
+                        className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl ${statusMeta.iconWrapClass}`}
                       >
-                        {checkingPdf ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <FileUp className="h-4 w-4" />
-                        )}
-                        {checkingPdf
-                          ? "Checking PDF..."
-                          : pdfChecked
-                            ? "Re-check Printed PDF"
-                            : "Upload Printed PDF"}
-                      </Button>
-                      <span className="text-center text-[10.5px] text-muted-foreground sm:text-right">
-                        Use browser <strong>Save as PDF</strong>
-                      </span>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
+                        <StatusIcon className="h-7 w-7" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <h2 className="text-xl font-extrabold tracking-tight text-foreground sm:text-2xl">
+                            {statusMeta.heading}
+                          </h2>
+                          <Badge
+                            variant={statusMeta.badgeVariant}
+                            className="font-mono text-[10px] tracking-wider"
+                          >
+                            {result.statusLabel}
+                          </Badge>
+                        </div>
 
-            {/* C. Verified Registry Metadata Grid (Student · Report · Approval) */}
-            {result.report && result.student && result.approval && (
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                {/* Student Information */}
-                <Card className="border-border/80 shadow-xs">
-                  <CardHeader className="border-b border-border/60 bg-muted/20 px-4 py-3">
-                    <CardTitle className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#1a1a2e] dark:text-foreground">
-                      <UserCheck className="h-4 w-4 text-[#e94560]" />
-                      Student Information
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-3 p-4 text-xs">
-                    <div>
-                      <div className="text-[11px] text-muted-foreground">Student Name</div>
-                      <div className="mt-0.5 font-semibold text-foreground">
-                        {result.student.name}
+                        {result.report?.reportNumber && (
+                          <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-border bg-card/90 px-3 py-1 font-mono text-xs font-bold text-foreground shadow-2xs">
+                            <span>{result.report.reportNumber}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyText(result.report!.reportNumber, "report")
+                              }
+                              aria-label="Copy report number"
+                              className="rounded p-0.5 text-muted-foreground hover:text-foreground print:hidden"
+                            >
+                              {copiedField === "report" ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        )}
+
+                        <p className="mt-2 max-w-2xl text-xs leading-relaxed text-muted-foreground sm:text-[13px]">
+                          {result.explanation}
+                        </p>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                      <span className="text-muted-foreground">Register No</span>
-                      <Badge variant="outline" className="font-mono text-[11px] font-semibold">
-                        {result.student.maskedRegNo}
-                      </Badge>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                      <span className="text-muted-foreground">Department</span>
-                      <span className="font-semibold text-foreground">
-                        {result.student.department}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                      <span className="text-muted-foreground">Batch</span>
-                      <span className="font-mono font-medium text-foreground">
-                        {result.student.batchNo}
-                      </span>
-                    </div>
-                  </CardContent>
-                </Card>
 
-                {/* Report Information */}
-                <Card className="border-border/80 shadow-xs">
-                  <CardHeader className="border-b border-border/60 bg-muted/20 px-4 py-3">
-                    <CardTitle className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#1a1a2e] dark:text-foreground">
-                      <FileText className="h-4 w-4 text-[#2563eb]" />
-                      Report Details
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-3 p-4 text-xs">
-                    <div>
-                      <div className="text-[11px] text-muted-foreground">Report Number</div>
-                      <div className="mt-0.5 flex items-center justify-between gap-2">
-                        <span className="font-mono text-[12px] font-bold text-foreground">
-                          {result.report.reportNumber}
-                        </span>
-                        <button
+                    {/* Interactive Actions Toolbar */}
+                    <div className="flex flex-wrap items-center gap-2 print:hidden">
+                      {result.report?.reportNumber && (
+                        <Button
                           type="button"
-                          onClick={() => void handleCopyReportNumber(result.report!.reportNumber)}
-                          aria-label="Copy report number"
-                          className="rounded-md border border-border/70 p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            void handleCopyText(result.report!.reportNumber, "report")
+                          }
+                          className="h-8 gap-1.5 rounded-lg bg-card/90 text-xs"
                         >
-                          {copiedReportNo ? (
+                          {copiedField === "report" ? (
                             <Check className="h-3.5 w-3.5 text-emerald-600" />
                           ) : (
                             <Copy className="h-3.5 w-3.5" />
                           )}
-                        </button>
-                      </div>
+                          {copiedField === "report" ? "Copied No." : "Copy Report No."}
+                        </Button>
+                      )}
+                      {resolvedVerificationId && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void handleCopyText(resolvedVerificationId, "vid")}
+                          className="h-8 gap-1.5 rounded-lg bg-card/90 text-xs"
+                        >
+                          {copiedField === "vid" ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Fingerprint className="h-3.5 w-3.5" />
+                          )}
+                          {copiedField === "vid" ? "Copied ID" : "Copy Verification ID"}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void handleShareLink()}
+                        className="h-8 gap-1.5 rounded-lg bg-card/90 text-xs"
+                      >
+                        {copiedField === "share" ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Share2 className="h-3.5 w-3.5" />
+                        )}
+                        {copiedField === "share" ? "Link Copied" : "Share"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => window.print()}
+                        className="h-8 gap-1.5 rounded-lg bg-card/90 text-xs"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        Print Summary
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={handleResetAndVerifyAnother}
+                        className="h-8 gap-1.5 rounded-lg text-xs"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Verify Another
+                      </Button>
                     </div>
-                    <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                      <span className="text-muted-foreground">Report Type</span>
-                      <span className="text-right font-medium text-foreground">
-                        {result.report.reportType}
+                  </div>
+
+                  {/* Distinct Verification vs Approval vs Correctness Pills */}
+                  <div className="flex flex-wrap gap-2 border-t border-border/60 pt-3.5 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card/90 px-3 py-1">
+                      <QrCode className="h-3.5 w-3.5 text-primary" />
+                      <span className="text-muted-foreground">Document Verification:</span>
+                      <strong className="text-foreground">{result.authenticityStatus}</strong>
+                    </span>
+                    {result.approval && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card/90 px-3 py-1">
+                        <BadgeCheck className="h-3.5 w-3.5 text-emerald-600" />
+                        <span className="text-muted-foreground">Mentor Approval:</span>
+                        <strong className="text-foreground">{mentorApprovalText}</strong>
                       </span>
+                    )}
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card/90 px-3 py-1">
+                      <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                      <span className="text-muted-foreground">PDF Correctness:</span>
+                      <strong className="text-foreground">
+                        {pdfChecked ? result.integrityStatus : "Pending PDF Upload Below"}
+                      </strong>
+                    </span>
+                  </div>
+
+                  {!result.report && (
+                    <div className="flex flex-wrap gap-2 pt-1 print:hidden">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setScannerOpen(true)}
+                        className="gap-1.5 text-xs"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        Scan QR Again
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="gap-1.5 text-xs"
+                      >
+                        <FileUp className="h-3.5 w-3.5" />
+                        Upload Printed PDF
+                      </Button>
                     </div>
-                    {result.report.semesterNo !== null && (
-                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                        <span className="text-muted-foreground">Semester</span>
-                        <span className="font-mono font-medium text-foreground">
-                          Sem {result.report.semesterNo} · v{result.report.reportVersion}
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* Step 2 Correctness Dropzone (Visible on verified / mismatch / pending records) */}
+              {result.report && (
+                <Card className="sgi-animate-fade-up border-border/80 shadow-xs print:hidden">
+                  <CardContent className="p-4 sm:p-5">
+                    <div
+                      onDragOver={(ev) => {
+                        ev.preventDefault();
+                        setDragOver(true);
+                      }}
+                      onDragLeave={() => setDragOver(false)}
+                      onDrop={(ev) => void handlePdfDrop(ev)}
+                      className={`flex flex-col justify-between gap-4 rounded-2xl border-2 border-dashed p-4 transition-colors sm:flex-row sm:items-center sm:p-5 ${
+                        dragOver
+                          ? "border-primary bg-primary/10"
+                          : pdfChecked && result.status === "VERIFIED"
+                            ? "border-emerald-500/40 bg-emerald-500/5"
+                            : pdfChecked && result.status === "INTEGRITY_FAILED"
+                              ? "border-destructive/45 bg-destructive/5"
+                              : "border-border bg-muted/25"
+                      }`}
+                    >
+                      <div className="flex items-start gap-3.5">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/12 text-primary">
+                          <FileCheck2 className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0 space-y-1">
+                          <div className="text-sm font-bold text-foreground">
+                            Check Printed PDF Correctness
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            Upload the printed PDF copy of this report to verify marks, SGI score, Report Number, and mentor seal correctness.
+                          </p>
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 font-mono text-[10.5px] text-muted-foreground">
+                            <span>
+                              Record Seal:{" "}
+                              <strong className="text-foreground">
+                                {result.integrity.storedHashPreview ?? "Unavailable"}
+                              </strong>
+                            </span>
+                            {result.integrity.uploadedHashPreview && (
+                              <span>
+                                Uploaded ({checkedFileName ?? "PDF"}):{" "}
+                                <strong className="text-foreground">
+                                  {result.integrity.uploadedHashPreview}
+                                </strong>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 flex-col items-stretch gap-1.5 sm:items-end">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={checkingPdf || loading}
+                          onClick={() => fileInputRef.current?.click()}
+                          className="h-10 gap-2 rounded-xl px-4 text-xs font-semibold"
+                        >
+                          {checkingPdf ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <FileUp className="h-4 w-4" />
+                          )}
+                          {checkingPdf
+                            ? "Checking PDF..."
+                            : pdfChecked
+                              ? "Check Another PDF"
+                              : "Upload Printed PDF"}
+                        </Button>
+                        <span className="text-center text-[10.5px] text-muted-foreground sm:text-right">
+                          Print via browser <strong>Save as PDF</strong>
                         </span>
                       </div>
-                    )}
-                    <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                      <span className="text-muted-foreground">Academic Year</span>
-                      <span className="font-medium text-foreground">
-                        {result.report.academicYear}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                      <span className="text-muted-foreground">Issued On</span>
-                      <span className="font-mono text-[11px] text-foreground">
-                        {formatDateTime12h(result.report.issuedAt, result.report.issuedAt)}
-                      </span>
                     </div>
                   </CardContent>
                 </Card>
+              )}
 
-                {/* Approval & Digital Seal */}
-                <Card className="border-border/80 shadow-xs">
-                  <CardHeader className="border-b border-border/60 bg-muted/20 px-4 py-3">
-                    <CardTitle className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#1a1a2e] dark:text-foreground">
-                      <BadgeCheck className="h-4 w-4 text-emerald-600" />
-                      Mentor &amp; Approval Seal
-                    </CardTitle>
+              {/* Verified Metadata Cards Grid */}
+              {result.report && result.student && result.approval && (
+                <div className="sgi-animate-fade-up grid grid-cols-1 gap-4 md:grid-cols-3">
+                  {/* Card 1: Student Information */}
+                  <Card className="border-border/80 shadow-xs">
+                    <CardHeader className="border-b border-border/60 bg-muted/25 px-4 py-3">
+                      <CardTitle className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-foreground">
+                        <UserCheck className="h-4 w-4 text-primary" />
+                        Student Information
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-3 p-4 text-xs">
+                      <div>
+                        <div className="text-[11px] text-muted-foreground">Student Name</div>
+                        <div className="mt-0.5 text-sm font-bold text-foreground">
+                          {result.student.name}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                          <Fingerprint className="h-3.5 w-3.5" />
+                          Register Number
+                        </span>
+                        <Badge variant="outline" className="font-mono text-[11px] font-semibold">
+                          {result.student.maskedRegNo}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                          <Building2 className="h-3.5 w-3.5" />
+                          Department
+                        </span>
+                        <span className="font-semibold text-foreground">
+                          {result.student.department}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                          <GraduationCap className="h-3.5 w-3.5" />
+                          Batch
+                        </span>
+                        <span className="font-mono font-medium text-foreground">
+                          {result.student.batchNo}
+                        </span>
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  {/* Card 2: Report Information */}
+                  <Card className="border-border/80 shadow-xs">
+                    <CardHeader className="border-b border-border/60 bg-muted/25 px-4 py-3">
+                      <CardTitle className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-foreground">
+                        <FileText className="h-4 w-4 text-primary" />
+                        Report Details
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-3 p-4 text-xs">
+                      <div>
+                        <div className="text-[11px] text-muted-foreground">Report Number</div>
+                        <div className="mt-0.5 font-mono text-xs font-bold text-foreground">
+                          {result.report.reportNumber}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                          <Award className="h-3.5 w-3.5" />
+                          Report Type
+                        </span>
+                        <span className="text-right font-medium text-foreground">
+                          {result.report.reportType}
+                        </span>
+                      </div>
+                      {result.report.semesterNo !== null && (
+                        <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                            <Layers className="h-3.5 w-3.5" />
+                            Semester
+                          </span>
+                          <span className="font-mono font-medium text-foreground">
+                            Semester {result.report.semesterNo} (v{result.report.reportVersion})
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                          <Calendar className="h-3.5 w-3.5" />
+                          Academic Year
+                        </span>
+                        <span className="font-medium text-foreground">
+                          {result.report.academicYear}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        <span className="text-muted-foreground">Issued On</span>
+                        <span className="font-mono text-[11px] text-foreground">
+                          {formatDateTime12h(result.report.issuedAt, result.report.issuedAt)}
+                        </span>
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  {/* Card 3: Verification & Mentor Approval */}
+                  <Card className="border-border/80 shadow-xs">
+                    <CardHeader className="border-b border-border/60 bg-muted/25 px-4 py-3">
+                      <CardTitle className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-foreground">
+                        <BadgeCheck className="h-4 w-4 text-emerald-600" />
+                        Verification &amp; Approval
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-3 p-4 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">Mentor ID</span>
+                        <Badge variant="outline" className="font-mono text-[11px] font-bold">
+                          {result.approval.mentorId ?? "—"}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        <span className="text-muted-foreground">Mentor Approved</span>
+                        <span className="text-right font-mono text-[11px] text-foreground">
+                          {result.approval.approvedAt
+                            ? formatDateTime12h(
+                                result.approval.approvedAt,
+                                result.approval.approvedAt
+                              )
+                            : "Pending"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        <span className="text-muted-foreground">Seal ID</span>
+                        <span className="font-mono font-semibold text-foreground">
+                          {result.approval.sealId ?? "—"}
+                        </span>
+                      </div>
+                      {resolvedVerificationId && (
+                        <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                          <span className="text-muted-foreground">Verification ID</span>
+                          <span className="font-mono text-[11px] text-foreground">
+                            {resolvedVerificationId.slice(0, 8)}…{resolvedVerificationId.slice(-6)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        <span className="text-muted-foreground">CAO Signature</span>
+                        <Badge variant="outline" className="text-[10.5px] font-medium">
+                          {caoIsOptional
+                            ? "Optional (Not Mandatory)"
+                            : result.approval.caoStatus}
+                        </Badge>
+                      </div>
+                    </CardContent>
+                  </Card>
+                </div>
+              )}
+
+              {/* User-Uploaded Printed PDF Preview ONLY (Generated PDF download remains disabled) */}
+              {uploadedPdfUrl && (
+                <Card className="sgi-animate-fade-up overflow-hidden border-border/80 shadow-sm print:hidden">
+                  <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b border-border/70 bg-muted/25 px-4 py-3 sm:px-5">
+                    <div className="flex items-center gap-2.5">
+                      <FileText className="h-4 w-4 text-primary" />
+                      <div>
+                        <CardTitle className="text-sm font-bold">
+                          Uploaded Printed PDF Preview
+                        </CardTitle>
+                        <p className="text-[11px] text-muted-foreground">
+                          {checkedFileName ?? "Printed SGI Report"} · Previewing your uploaded file only
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setFullscreenPreviewOpen(true)}
+                        className="h-8 gap-1.5 text-xs"
+                      >
+                        <Maximize2 className="h-3.5 w-3.5" />
+                        Full Screen
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          window.open(uploadedPdfUrl, "_blank", "noopener,noreferrer")
+                        }
+                        className="h-8 gap-1.5 text-xs"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        New Tab
+                      </Button>
+                      <a
+                        href={uploadedPdfUrl}
+                        download={checkedFileName || "SGI_Printed_Report.pdf"}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-background px-3 text-xs font-medium transition-colors hover:bg-accent"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Save Copy
+                      </a>
+                    </div>
                   </CardHeader>
-                  <CardContent className="space-y-3 p-4 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-muted-foreground">Mentor ID</span>
-                      <Badge variant="outline" className="font-mono text-[11px] font-bold">
-                        {result.approval.mentorId ?? "—"}
-                      </Badge>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                      <span className="text-muted-foreground">Seal ID</span>
-                      <span className="font-mono font-semibold text-foreground">
-                        {result.approval.sealId ?? "—"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                      <span className="text-muted-foreground">Approved At</span>
-                      <span className="text-right font-mono text-[11px] text-foreground">
-                        {result.approval.approvedAt
-                          ? formatDateTime12h(result.approval.approvedAt, result.approval.approvedAt)
-                          : "Pending"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                      <span className="text-muted-foreground">CAO Signature</span>
-                      <Badge variant="outline" className="text-[10.5px] font-medium">
-                        {result.approval.caoStatus === "Not Required"
-                          ? "Optional (Not Required)"
-                          : result.approval.caoStatus}
-                      </Badge>
-                    </div>
+
+                  <CardContent className="relative p-3 sm:p-4">
+                    {!previewFrameLoaded && (
+                      <div className="absolute inset-4 z-10 flex flex-col gap-3 rounded-xl bg-background/95 p-4">
+                        <Skeleton className="h-6 w-48" />
+                        <Skeleton className="h-full w-full rounded-xl" />
+                      </div>
+                    )}
+                    <iframe
+                      src={uploadedPdfUrl}
+                      title="Uploaded Printed SGI PDF Preview"
+                      onLoad={() => setPreviewFrameLoaded(true)}
+                      className="h-[460px] w-full rounded-xl border border-border bg-white"
+                    />
                   </CardContent>
                 </Card>
-              </div>
-            )}
-          </>
-        )}
+              )}
+            </>
+          )}
+        </div>
 
-        {/* Institutional Registry Footer Note */}
-        <footer className="border-t border-border/70 pt-4 text-center text-[11px] leading-relaxed text-muted-foreground">
-          <p>{REPORT_VALIDITY_NOTE}</p>
-          <p className="mt-1">
-            &copy; {new Date().getFullYear()} Student Growth Index (SGI) · TH GROUPS
+        {/* Minimal Institutional Footer */}
+        <footer className="border-t border-border/80 pt-6 pb-4 text-xs text-muted-foreground">
+          <div className="flex flex-col items-center justify-between gap-4 sm:flex-row sm:items-start">
+            <div className="flex items-center gap-3 text-center sm:text-left">
+              <img
+                src="/assets/branding/sgi_icon.png"
+                alt="SGI Crest"
+                className="h-8 w-8 rounded-lg border border-border bg-white p-0.5 object-contain print:hidden"
+              />
+              <div>
+                <div className="font-bold text-foreground">Student Growth Index</div>
+                <div className="text-[11px] text-muted-foreground">
+                  Official Document Verification Portal
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[11px] print:hidden">
+              <Link to="/login" className="font-medium text-primary hover:underline">
+                Main SGI Portal
+              </Link>
+              <a
+                href="mailto:support.tgsgi@gmail.com"
+                className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary hover:underline"
+              >
+                <Mail className="h-3.5 w-3.5" />
+                support.tgsgi@gmail.com
+              </a>
+            </div>
+          </div>
+          <p className="mt-4 text-center text-[11px] leading-relaxed text-muted-foreground sm:text-left">
+            {REPORT_VALIDITY_NOTE}
+          </p>
+          <p className="mt-1.5 text-center text-[11px] text-muted-foreground sm:text-left">
+            Copyright &copy; 2026 Student Growth Index (SGI).
           </p>
         </footer>
       </main>
+
+      {/* Fullscreen Modal for Uploaded Printed PDF Preview */}
+      {uploadedPdfUrl && (
+        <Dialog
+          open={fullscreenPreviewOpen}
+          onOpenChange={setFullscreenPreviewOpen}
+          title={checkedFileName ?? "Uploaded Printed PDF Preview"}
+          maxWidthClass="max-w-5xl"
+          footer={
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  window.open(uploadedPdfUrl, "_blank", "noopener,noreferrer")
+                }
+                className="gap-1.5 text-xs"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Open in New Tab
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setFullscreenPreviewOpen(false)}
+                className="text-xs"
+              >
+                Close
+              </Button>
+            </div>
+          }
+        >
+          <iframe
+            src={uploadedPdfUrl}
+            title="Full Screen Uploaded Printed PDF Preview"
+            className="h-[75vh] w-full rounded-xl border border-border bg-white"
+          />
+        </Dialog>
+      )}
     </div>
   );
 }

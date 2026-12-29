@@ -81,6 +81,7 @@ function buildSanitizedPublicPayload(params: {
       batchNo: String(meta.batchNo ?? "—"),
     },
     report: {
+      verificationId: String(row.verification_id),
       reportNumber: String(row.report_number),
       reportType: String(meta.reportTitle ?? row.report_type),
       reportTypeCode: String(row.report_type_code),
