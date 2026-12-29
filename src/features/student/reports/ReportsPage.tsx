@@ -101,7 +101,7 @@ function formatCell(cell: MarkCellValue, normalizeTo100 = false): string {
 function SectionHeading({ children }: { children: React.ReactNode }) {
   return (
     <div
-      className="sgi-print-keep-next mt-5 mb-2.5 border-l-4 border-[#e94560] pl-2.5 text-[13px] font-bold uppercase tracking-[1px] text-[#e94560]"
+      className="sgi-print-keep-next mt-5 mb-2.5 border-l-4 border-[#e94560] pl-2.5 text-[13px] font-bold uppercase tracking-[1px] text-[#e94560] print:mt-3.5 print:mb-1.5"
     >
       {children}
     </div>
@@ -1492,7 +1492,7 @@ export function ReportsPage() {
           className="sgi-print-sheet mx-auto w-full min-w-0 max-w-[900px] overflow-x-hidden border border-[#ddd] bg-white p-3 text-[12px] text-[#333] shadow-sm sm:p-[30px] sm:text-[13px] print:overflow-visible print:border-0 print:p-0 print:text-[12px] print:shadow-none"
         >
           {/* REPORT HEADER (matches print_report / print_dashboard / print_subjects) */}
-          <div className="sgi-print-avoid-break mb-5 flex flex-wrap items-start justify-between gap-4 border-b-[3px] border-[#1a1a2e] pb-4 sm:flex-nowrap print:flex-nowrap">
+          <div className="sgi-print-avoid-break mb-5 flex flex-wrap items-start justify-between gap-4 border-b-[3px] border-[#1a1a2e] pb-4 sm:flex-nowrap print:mb-3.5 print:flex-nowrap print:pb-3">
             <div className="flex min-w-0 items-start gap-3 sm:gap-5 print:gap-4">
               <div className="flex h-[132px] w-[98px] shrink-0 items-center justify-center overflow-hidden rounded-[6px] border-2 border-[#1a1a2e] bg-[#f8f9fa] sm:h-[165px] sm:w-[124px] print:h-[150px] print:w-[112px]">
                 {resolvedProfile.photoUrl ? (
@@ -1711,7 +1711,7 @@ export function ReportsPage() {
 
               {/* CAT Summary Cards (3 equal 2px #1a1a2e bordered boxes) */}
               {semesterCatTotals.cat1Max > 0 && (
-                <div className="sgi-print-avoid-break my-5 grid grid-cols-1 gap-3 sm:grid-cols-3 print:my-4 print:grid-cols-3">
+                <div className="sgi-print-avoid-break my-5 grid grid-cols-1 gap-3 sm:grid-cols-3 print:my-2.5 print:grid-cols-3">
                   {[
                     {
                       label: "CAT 1 Total",
@@ -1733,15 +1733,15 @@ export function ReportsPage() {
                     return (
                       <div
                         key={c.label}
-                        className="rounded-[10px] border-2 border-[#1a1a2e] p-3.5 text-center"
+                        className="rounded-[10px] border-2 border-[#1a1a2e] p-3.5 text-center print:p-2.5"
                       >
-                        <span className="mb-1.5 block text-[11px] uppercase tracking-[0.5px] text-[#888]">
+                        <span className="mb-1.5 block text-[11px] uppercase tracking-[0.5px] text-[#888] print:mb-1">
                           {c.label}
                         </span>
-                        <span className="mb-1 block text-[18px] font-bold text-[#1a1a2e]">
+                        <span className="mb-1 block text-[18px] font-bold text-[#1a1a2e] print:mb-0.5 print:text-[17px]">
                           {formatCatOutOf100Total(c.t, c.m)} / 100
                         </span>
-                        <span className="block text-[14px] font-semibold text-[#e94560]">
+                        <span className="block text-[14px] font-semibold text-[#e94560] print:text-[13px]">
                           {pct}%
                         </span>
                       </div>
@@ -1752,7 +1752,11 @@ export function ReportsPage() {
 
               {/* CAT Performance Line Chart */}
               {semesterCatChartData.length > 0 && (
-                <div className="sgi-print-avoid-break mt-6 w-full min-w-0 overflow-hidden print:mt-8 print:overflow-visible">
+                <div
+                  className={`sgi-print-avoid-break mt-6 w-full min-w-0 overflow-hidden print:overflow-visible ${
+                    semesterSubjects.length >= 10 ? "print:mt-2.5" : "print:mt-6"
+                  }`}
+                >
                   <SectionHeading>CAT Performance Chart</SectionHeading>
                   <ReportChartLegend
                     items={[
@@ -1763,7 +1767,7 @@ export function ReportsPage() {
                   />
                   <PrintableReportChart
                     height={275}
-                    printHeight={275}
+                    printHeight={semesterSubjects.length >= 10 ? 270 : 285}
                     renderLineChart={(dimensions) => (
                       <LineChart
                         width={dimensions?.width}
@@ -1825,7 +1829,11 @@ export function ReportsPage() {
               )}
 
               {/* Academic Summary */}
-              <div className="sgi-print-avoid-break">
+              <div
+                className={`sgi-print-avoid-break ${
+                  semesterCatChartData.length > 0 ? "print:break-before-page" : ""
+                }`}
+              >
                 <SectionHeading>Academic Summary</SectionHeading>
                 <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4 print:grid-cols-4">
                   <div className="rounded-[8px] border-2 border-[#1a1a2e] p-3 text-center">

@@ -469,19 +469,19 @@
   }
 
   .sgi-print-sheet table.sgi-sem-marks-table {
-    font-size: 10.25px !important;
+    font-size: 10px !important;
     border-collapse: collapse !important;
   }
 
   .sgi-print-sheet table.sgi-sem-marks-table th {
-    padding: 6.5px 4.5px !important;
-    font-size: 9.5px !important;
-    line-height: 1.25 !important;
+    padding: 5.5px 4.5px !important;
+    font-size: 9.25px !important;
+    line-height: 1.2 !important;
   }
 
   .sgi-print-sheet table.sgi-sem-marks-table td {
-    padding: 6.5px 4.5px !important;
-    line-height: 1.3 !important;
+    padding: 5px 4.5px !important;
+    line-height: 1.25 !important;
   }
 
   .sgi-print-sheet thead {
