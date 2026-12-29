@@ -764,3 +764,661 @@ export function compactPdfMatchToken(raw: string): string {
     .trim()
     .toLowerCase();
 }
+
+const SUBJECT_GRADE_POINTS: Record<string, number | null> = {
+  S: 10,
+  "A+": 9,
+  A: 8,
+  "B+": 7,
+  B: 6.5,
+  "C+": 6,
+  C: 5,
+  U: 0,
+  SC: 0,
+  AB: null,
+  WH: null,
+  WC: null,
+};
+
+function round2Mark(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  const rounded = Math.round((n + Math.sign(n) * 1e-12) * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function getGradePointValue(grade: unknown): number | null {
+  if (!grade) return null;
+  const clean = String(grade).trim().toUpperCase();
+  return Object.prototype.hasOwnProperty.call(SUBJECT_GRADE_POINTS, clean)
+    ? SUBJECT_GRADE_POINTS[clean]
+    : null;
+}
+
+function sortSubjectRecordsDefaultOrder<T extends Record<string, any>>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => {
+    const aInt = a.is_internal !== false ? 1 : 0;
+    const bInt = b.is_internal !== false ? 1 : 0;
+    if (aInt !== bInt) return bInt - aInt;
+
+    const aCr = Number.isFinite(Number(a.credits)) ? Number(a.credits) : 0;
+    const bCr = Number.isFinite(Number(b.credits)) ? Number(b.credits) : 0;
+    if (aCr !== bCr) return bCr - aCr;
+
+    const aCode = String(a.code ?? "").trim().toUpperCase();
+    const bCode = String(b.code ?? "").trim().toUpperCase();
+    const codeCmp = aCode.localeCompare(bCode);
+    if (codeCmp !== 0) return codeCmp;
+
+    const aName = String(a.full_name ?? a.name ?? "").trim();
+    const bName = String(b.full_name ?? b.name ?? "").trim();
+    return aName.localeCompare(bName);
+  });
+}
+
+function formatCatDisplayAndRaw(
+  stateRaw: unknown,
+  marksRaw: unknown,
+  maxMarks: number
+): { displayToken: string; rawVal: number | null; normScore: number | null } {
+  const state = String(stateRaw ?? "NOT_PUBLISHED").trim().toUpperCase();
+  if (state === "PUBLISHED" && marksRaw !== null && marksRaw !== undefined && marksRaw !== "") {
+    const num = Number(marksRaw);
+    if (Number.isFinite(num) && num >= 0) {
+      const safeMax = Number.isFinite(maxMarks) && maxMarks > 0 ? maxMarks : 100;
+      const norm = round2Mark((num / safeMax) * 100);
+      return { displayToken: String(norm).toLowerCase(), rawVal: num, normScore: norm };
+    }
+  }
+  if (state === "ABSENT" || state === "AB") {
+    return { displayToken: "ab", rawVal: 0, normScore: 0 };
+  }
+  if (state === "NIL") {
+    return { displayToken: "nil", rawVal: null, normScore: null };
+  }
+  return { displayToken: "-", rawVal: null, normScore: null };
+}
+
+function tokensMatchInRowWindow(windowCompact: string, tokens: string[]): boolean {
+  const expectedAll = tokens.join("");
+  if (windowCompact.startsWith(expectedAll)) return true;
+
+  const nonDashTokens = tokens.filter((t) => t !== "-" && t.length > 0);
+  if (nonDashTokens.length === 0) return true;
+
+  const windowNoDash = windowCompact.replace(/-/g, "");
+  const expectedNoDash = nonDashTokens.join("");
+  if (windowNoDash.startsWith(expectedNoDash)) return true;
+
+  // Fallback for multi-page / wrapped headers inside a row slice: match all non-dash tokens sequentially
+  let cursor = 0;
+  for (const tok of nonDashTokens) {
+    const idx = windowNoDash.indexOf(tok, cursor);
+    if (idx < 0) return false;
+    cursor = idx + tok.length;
+  }
+  return true;
+}
+
+export interface SubjectMarkVerifyResult {
+  ok: boolean;
+  reason?: string;
+}
+
+/**
+ * Verifies printed semester subject marks, CAT/CA totals, grades, grade points, SGPA/CGPA,
+ * and verified semester KPIs in extracted PDF compact text against live database records.
+ */
+export function verifySemesterMarksInPdfText(params: {
+  compactText: string;
+  reportType: string;
+  semesterNo: number | null;
+  subjectRows: Array<Record<string, any>>;
+  academicsRows: Array<Record<string, any>>;
+  workflowRows: Array<Record<string, any>>;
+  defaultMax?: { cat1Max?: number; cat2Max?: number; cat3Max?: number; caMax?: number };
+}): SubjectMarkVerifyResult {
+  const {
+    compactText,
+    reportType,
+    semesterNo,
+    subjectRows,
+    academicsRows,
+    workflowRows,
+    defaultMax,
+  } = params;
+
+  const wfBySem = new Map<number, Record<string, any>>();
+  for (const wf of workflowRows) {
+    const sem = Number(wf.semester_no ?? 0);
+    if (sem > 0) wfBySem.set(sem, wf);
+  }
+
+  const getSemMaxConfig = (sem: number) => {
+    const wf = wfBySem.get(sem);
+    const resolveMax = (val: unknown, fallback: number) => {
+      const n = Number(val);
+      return Number.isFinite(n) && n > 0 ? n : fallback;
+    };
+    return {
+      cat1Max: resolveMax(wf?.cat1_max_marks, resolveMax(defaultMax?.cat1Max, 50)),
+      cat2Max: resolveMax(wf?.cat2_max_marks, resolveMax(defaultMax?.cat2Max, 50)),
+      cat3Max: resolveMax(wf?.cat3_max_marks, resolveMax(defaultMax?.cat3Max, 100)),
+      caMax: resolveMax(wf?.ca_max_marks, resolveMax(defaultMax?.caMax, 100)),
+    };
+  };
+
+  const validSubjects = subjectRows.filter(
+    (s) =>
+      typeof s.code === "string" &&
+      s.code.trim().length > 0 &&
+      String(s.credit_status ?? "").toUpperCase() !== "REMOVED"
+  );
+
+  if (reportType === "semester_academic" && semesterNo !== null) {
+    const activeAcad = academicsRows.find(
+      (a) => Number(a.semester_no) === semesterNo && a.is_current !== false && !a.invalidated_at
+    );
+    if (activeAcad) {
+      const kpiTokens: Array<{ label: string; value: string }> = [];
+      if (activeAcad.attendance_pct !== null && activeAcad.attendance_pct !== undefined) {
+        kpiTokens.push({
+          label: "Attendance %",
+          value: `${Number(activeAcad.attendance_pct).toFixed(1)}%`,
+        });
+      }
+      const pillarCols = [
+        "academic_score",
+        "skills_score",
+        "projects_score",
+        "activities_score",
+        "discipline_score",
+      ];
+      for (const col of pillarCols) {
+        if (activeAcad[col] !== null && activeAcad[col] !== undefined) {
+          kpiTokens.push({
+            label: "SGI Component Scores",
+            value: Number(activeAcad[col]).toFixed(2),
+          });
+        }
+      }
+      for (const kpi of kpiTokens) {
+        if (!compactText.includes(compactPdfMatchToken(kpi.value))) {
+          return {
+            ok: false,
+            reason: `${kpi.label} inside the uploaded PDF do not match the official approved database record.`,
+          };
+        }
+      }
+    }
+
+    const semWf = wfBySem.get(semesterNo);
+    const semSubjectsAll = sortSubjectRecordsDefaultOrder(
+      validSubjects.filter((s) => {
+        if (Number(s.semester_no) !== semesterNo) return false;
+        if (semWf?.id && s.workflow_id && String(s.workflow_id) !== String(semWf.id)) {
+          return false;
+        }
+        return true;
+      })
+    );
+
+    if (semSubjectsAll.length > 0) {
+      const maxCfg = getSemMaxConfig(semesterNo);
+      const codePositions: Array<{ sub: Record<string, any>; idx: number; codeTok: string }> = [];
+      const tableAnchor = compactText.indexOf("subjectmarks");
+      let cursor = tableAnchor >= 0 ? tableAnchor : 0;
+
+      for (const sub of semSubjectsAll) {
+        const codeTok = compactPdfMatchToken(String(sub.code));
+        const pos = compactText.indexOf(codeTok, cursor);
+        if (pos < 0) {
+          return {
+            ok: false,
+            reason: `Semester subject marks table is missing or altered for subject ${String(sub.code).toUpperCase()}.`,
+          };
+        }
+        codePositions.push({ sub, idx: pos, codeTok });
+        cursor = pos + codeTok.length;
+      }
+
+      let cat1Total = 0;
+      let cat1MaxSum = 0;
+      let cat2Total = 0;
+      let cat2MaxSum = 0;
+      let cat3Total = 0;
+      let cat3MaxSum = 0;
+      let totalCredits = 0;
+      let gradedCredits = 0;
+      let totalCreditPoints = 0;
+
+      for (let i = 0; i < codePositions.length; i++) {
+        const { sub, idx, codeTok } = codePositions[i];
+        const nextIdx =
+          i + 1 < codePositions.length
+            ? codePositions[i + 1].idx
+            : Math.min(compactText.length, idx + 260);
+        const rowWindow = compactText.slice(idx, nextIdx);
+
+        const credits = Number.isFinite(Number(sub.credits)) ? Number(sub.credits) : 0;
+        totalCredits += credits;
+        const isInternal = sub.is_internal !== false;
+        const tokens: string[] = [codeTok, String(credits)];
+
+        if (isInternal) {
+          const c1 = formatCatDisplayAndRaw(sub.cat1_state, sub.cat1_marks, maxCfg.cat1Max);
+          const c2 = formatCatDisplayAndRaw(sub.cat2_state, sub.cat2_marks, maxCfg.cat2Max);
+          const c3 = formatCatDisplayAndRaw(sub.cat3_state, sub.cat3_marks, maxCfg.cat3Max);
+          tokens.push(c1.displayToken, c2.displayToken, c3.displayToken);
+
+          let subRawTotal = 0;
+          let subMaxSum = 0;
+          let conducted = 0;
+          if (c1.rawVal !== null) {
+            conducted += 1;
+            subRawTotal += c1.rawVal;
+            subMaxSum += maxCfg.cat1Max;
+            if (credits > 0) {
+              cat1Total += c1.rawVal;
+              cat1MaxSum += maxCfg.cat1Max;
+            }
+          }
+          if (c2.rawVal !== null) {
+            conducted += 1;
+            subRawTotal += c2.rawVal;
+            subMaxSum += maxCfg.cat2Max;
+            if (credits > 0) {
+              cat2Total += c2.rawVal;
+              cat2MaxSum += maxCfg.cat2Max;
+            }
+          }
+          if (c3.rawVal !== null) {
+            conducted += 1;
+            subRawTotal += c3.rawVal;
+            subMaxSum += maxCfg.cat3Max;
+            if (credits > 0) {
+              cat3Total += c3.rawVal;
+              cat3MaxSum += maxCfg.cat3Max;
+            }
+          }
+
+          if (conducted > 0 && subMaxSum > 0) {
+            const subTotalRounded = round2Mark(subRawTotal);
+            const subPct = round2Mark((subRawTotal / subMaxSum) * 100);
+            tokens.push(String(subTotalRounded).toLowerCase(), `${subPct}%`);
+          } else {
+            tokens.push("-", "-");
+          }
+        } else {
+          tokens.push("nointernal");
+        }
+
+        if (sub.final_ca_marks !== null && sub.final_ca_marks !== undefined && sub.final_ca_marks !== "") {
+          const caScored = Number.parseFloat(String(sub.final_ca_marks));
+          const caMaxRaw =
+            sub.final_ca_max_marks !== null && sub.final_ca_max_marks !== undefined
+              ? Number.parseFloat(String(sub.final_ca_max_marks))
+              : NaN;
+          const subCaMax = Number.isFinite(caMaxRaw) && caMaxRaw > 0 ? caMaxRaw : maxCfg.caMax;
+          if (Number.isFinite(caScored)) {
+            tokens.push(`${caScored}/${subCaMax}`.toLowerCase());
+            if (subCaMax > 0 && caScored >= 0 && caScored <= subCaMax) {
+              tokens.push(`${round2Mark((caScored / subCaMax) * 100)}%`);
+            } else {
+              tokens.push("-");
+            }
+          } else {
+            tokens.push("-", "-");
+          }
+        } else {
+          tokens.push("-", "-");
+        }
+
+        if (sub.grade && String(sub.grade).trim()) {
+          const gStr = String(sub.grade).trim().toUpperCase();
+          const gp = getGradePointValue(gStr);
+          const crGp = gp !== null ? round2Mark(credits * gp) : null;
+          if (gp !== null) {
+            gradedCredits += credits;
+            totalCreditPoints += credits * gp;
+          }
+          tokens.push(
+            compactPdfMatchToken(gStr),
+            gp !== null ? String(gp) : "-",
+            crGp !== null ? String(crGp) : "-"
+          );
+        } else {
+          tokens.push("-", "-", "-");
+        }
+
+        if (!tokensMatchInRowWindow(rowWindow, tokens)) {
+          return {
+            ok: false,
+            reason: `Semester marks for ${String(sub.code).toUpperCase()} inside the uploaded PDF do not match the official approved record.`,
+          };
+        }
+      }
+
+      const roundedGradedCredits = round2Mark(gradedCredits);
+      const roundedTotalCrPts = round2Mark(totalCreditPoints);
+      if (roundedGradedCredits > 0) {
+        const sgpaVal = round2Mark(roundedTotalCrPts / roundedGradedCredits);
+        const sgpaToken = compactPdfMatchToken(
+          `SGPA (${roundedTotalCrPts} / ${roundedGradedCredits}) = ${sgpaVal.toFixed(2)}`
+        );
+        if (!compactText.includes(sgpaToken)) {
+          return {
+            ok: false,
+            reason: "Semester SGPA or total credit points inside the uploaded PDF do not match official records.",
+          };
+        }
+      }
+
+      if (cat1MaxSum > 0) {
+        const c1Pct = round2Mark((round2Mark(cat1Total) / cat1MaxSum) * 100);
+        if (!compactText.includes(compactPdfMatchToken(`CAT 1 Total ${c1Pct} / 100`))) {
+          return {
+            ok: false,
+            reason: "CAT 1 overall total inside the uploaded PDF does not match official records.",
+          };
+        }
+      }
+      if (cat2MaxSum > 0) {
+        const c2Pct = round2Mark((round2Mark(cat2Total) / cat2MaxSum) * 100);
+        if (!compactText.includes(compactPdfMatchToken(`CAT 2 Total ${c2Pct} / 100`))) {
+          return {
+            ok: false,
+            reason: "CAT 2 overall total inside the uploaded PDF does not match official records.",
+          };
+        }
+      }
+      if (cat3MaxSum > 0) {
+        const c3Pct = round2Mark((round2Mark(cat3Total) / cat3MaxSum) * 100);
+        if (!compactText.includes(compactPdfMatchToken(`CAT 3 Total ${c3Pct} / 100`))) {
+          return {
+            ok: false,
+            reason: "CAT 3 overall total inside the uploaded PDF does not match official records.",
+          };
+        }
+      }
+      void totalCredits;
+    }
+  } else if (reportType === "cat_performance" && semesterNo !== null) {
+    const semWf = wfBySem.get(semesterNo);
+    const semSubjectsAll = sortSubjectRecordsDefaultOrder(
+      validSubjects.filter((s) => {
+        if (Number(s.semester_no) !== semesterNo) return false;
+        if (semWf?.id && s.workflow_id && String(s.workflow_id) !== String(semWf.id)) {
+          return false;
+        }
+        return true;
+      })
+    );
+
+    if (semSubjectsAll.length > 0) {
+      const maxCfg = getSemMaxConfig(semesterNo);
+      const codePositions: Array<{ sub: Record<string, any>; idx: number; codeTok: string }> = [];
+      const tableAnchor = compactText.indexOf("subjectmarks");
+      let cursor = tableAnchor >= 0 ? tableAnchor : 0;
+
+      for (const sub of semSubjectsAll) {
+        const codeTok = compactPdfMatchToken(String(sub.code));
+        const pos = compactText.indexOf(codeTok, cursor);
+        if (pos < 0) {
+          return {
+            ok: false,
+            reason: `CAT report table in the uploaded PDF is missing subject ${String(sub.code).toUpperCase()}.`,
+          };
+        }
+        codePositions.push({ sub, idx: pos, codeTok });
+        cursor = pos + codeTok.length;
+      }
+
+      for (let i = 0; i < codePositions.length; i++) {
+        const { sub, idx } = codePositions[i];
+        const nextIdx =
+          i + 1 < codePositions.length
+            ? codePositions[i + 1].idx
+            : Math.min(compactText.length, idx + 220);
+        const rowWindow = compactText.slice(idx, nextIdx);
+        const expectedParts: string[] = [];
+
+        if (sub.is_internal !== false) {
+          const c1 = formatCatDisplayAndRaw(sub.cat1_state, sub.cat1_marks, maxCfg.cat1Max);
+          const c2 = formatCatDisplayAndRaw(sub.cat2_state, sub.cat2_marks, maxCfg.cat2Max);
+          const c3 = formatCatDisplayAndRaw(sub.cat3_state, sub.cat3_marks, maxCfg.cat3Max);
+          expectedParts.push(c1.displayToken, c2.displayToken, c3.displayToken);
+
+          let subRawTotal = 0;
+          let subMaxSum = 0;
+          let conducted = 0;
+          if (c1.rawVal !== null) {
+            conducted += 1;
+            subRawTotal += c1.rawVal;
+            subMaxSum += maxCfg.cat1Max;
+          }
+          if (c2.rawVal !== null) {
+            conducted += 1;
+            subRawTotal += c2.rawVal;
+            subMaxSum += maxCfg.cat2Max;
+          }
+          if (c3.rawVal !== null) {
+            conducted += 1;
+            subRawTotal += c3.rawVal;
+            subMaxSum += maxCfg.cat3Max;
+          }
+          expectedParts.push(
+            conducted > 0 && subMaxSum > 0
+              ? `${round2Mark((subRawTotal / subMaxSum) * 100)}%`
+              : "nc"
+          );
+        } else {
+          expectedParts.push("nointernal");
+        }
+
+        if (sub.final_ca_marks !== null && sub.final_ca_marks !== undefined && sub.final_ca_marks !== "") {
+          const caScored = Number.parseFloat(String(sub.final_ca_marks));
+          const caMaxRaw =
+            sub.final_ca_max_marks !== null && sub.final_ca_max_marks !== undefined
+              ? Number.parseFloat(String(sub.final_ca_max_marks))
+              : NaN;
+          const subCaMax = Number.isFinite(caMaxRaw) && caMaxRaw > 0 ? caMaxRaw : maxCfg.caMax;
+          if (Number.isFinite(caScored) && subCaMax > 0 && caScored >= 0 && caScored <= subCaMax) {
+            expectedParts.push(`${round2Mark((caScored / subCaMax) * 100)}%`);
+          }
+        }
+
+        let rCursor = 0;
+        for (const tok of expectedParts.filter((t) => t !== "-")) {
+          const foundAt = rowWindow.indexOf(tok, rCursor);
+          if (foundAt < 0) {
+            return {
+              ok: false,
+              reason: `CAT marks for ${String(sub.code).toUpperCase()} inside the uploaded PDF do not match official records.`,
+            };
+          }
+          rCursor = foundAt + tok.length;
+        }
+      }
+    }
+  } else if (reportType === "subject_performance") {
+    const verifiedSemSet = new Set<number>(
+      academicsRows
+        .filter(
+          (a) =>
+            a.is_current !== false &&
+            !a.invalidated_at &&
+            String(a.approval_status ?? "").toUpperCase() === "VERIFIED" &&
+            a.final_sgi !== null &&
+            a.final_sgi !== undefined
+        )
+        .map((a) => Number(a.semester_no))
+    );
+    const reportSubjects = Array.from(verifiedSemSet)
+      .sort((a, b) => a - b)
+      .flatMap((semNo) => {
+        const semWf = wfBySem.get(semNo);
+        return sortSubjectRecordsDefaultOrder(
+          validSubjects.filter(
+            (s) =>
+              Number(s.semester_no) === semNo &&
+              (!semWf?.id || !s.workflow_id || String(s.workflow_id) === String(semWf.id))
+          )
+        );
+      });
+
+    if (reportSubjects.length > 0) {
+      const summaryAnchor = compactText.indexOf("allsubjectssummary");
+      let tableCursor = summaryAnchor >= 0 ? summaryAnchor : 0;
+      let totalCredits = 0;
+      let gradedCredits = 0;
+      let totalCreditPoints = 0;
+
+      for (const sub of reportSubjects) {
+        const semNo = Number(sub.semester_no);
+        const maxCfg = getSemMaxConfig(semNo);
+        const credits = Number.isFinite(Number(sub.credits)) ? Number(sub.credits) : 0;
+        totalCredits += credits;
+
+        const semMarker = `sem${semNo}`;
+        const semPos = compactText.indexOf(semMarker, tableCursor);
+        if (semPos < 0) {
+          return {
+            ok: false,
+            reason: `All Subject Performance table in the uploaded PDF is missing Semester ${semNo} subject marks.`,
+          };
+        }
+
+        const rowWindow = compactText.slice(semPos, Math.min(compactText.length, semPos + 140));
+
+        const rowTokens: string[] = [semMarker];
+        if (sub.is_internal !== false) {
+          const c1 = formatCatDisplayAndRaw(sub.cat1_state, sub.cat1_marks, maxCfg.cat1Max);
+          const c2 = formatCatDisplayAndRaw(sub.cat2_state, sub.cat2_marks, maxCfg.cat2Max);
+          const c3 = formatCatDisplayAndRaw(sub.cat3_state, sub.cat3_marks, maxCfg.cat3Max);
+          let rawTot = 0;
+          let maxTot = 0;
+          let conducted = 0;
+          for (const [cell, mx] of [
+            [c1, maxCfg.cat1Max],
+            [c2, maxCfg.cat2Max],
+            [c3, maxCfg.cat3Max],
+          ] as const) {
+            if (cell.rawVal !== null) {
+              conducted += 1;
+              rawTot += cell.rawVal;
+              maxTot += mx;
+            }
+          }
+          rowTokens.push(
+            conducted > 0 && maxTot > 0 ? String(round2Mark((rawTot / maxTot) * 100)) : "nc"
+          );
+        } else {
+          rowTokens.push("nc");
+        }
+
+        if (sub.final_ca_marks !== null && sub.final_ca_marks !== undefined && sub.final_ca_marks !== "") {
+          const caScored = Number.parseFloat(String(sub.final_ca_marks));
+          const caMaxRaw =
+            sub.final_ca_max_marks !== null && sub.final_ca_max_marks !== undefined
+              ? Number.parseFloat(String(sub.final_ca_max_marks))
+              : NaN;
+          const subCaMax = Number.isFinite(caMaxRaw) && caMaxRaw > 0 ? caMaxRaw : maxCfg.caMax;
+          if (Number.isFinite(caScored)) {
+            rowTokens.push(`${caScored}/${subCaMax}`.toLowerCase());
+            rowTokens.push(
+              subCaMax > 0 && caScored >= 0 && caScored <= subCaMax
+                ? `${round2Mark((caScored / subCaMax) * 100)}%`
+                : "-"
+            );
+          } else {
+            rowTokens.push("-", "-");
+          }
+        } else {
+          rowTokens.push("-", "-");
+        }
+
+        if (sub.grade && String(sub.grade).trim()) {
+          const gStr = String(sub.grade).trim().toUpperCase();
+          const gp = getGradePointValue(gStr);
+          const crGp = gp !== null ? round2Mark(credits * gp) : null;
+          if (gp !== null) {
+            gradedCredits += credits;
+            totalCreditPoints += credits * gp;
+          }
+          rowTokens.push(
+            compactPdfMatchToken(gStr),
+            String(credits),
+            gp !== null ? String(gp) : "-",
+            crGp !== null ? String(crGp) : "-"
+          );
+        } else {
+          rowTokens.push("-", String(credits), "-", "-");
+        }
+
+        if (!tokensMatchInRowWindow(rowWindow, rowTokens)) {
+          return {
+            ok: false,
+            reason: `Subject marks for Semester ${semNo} inside the uploaded PDF do not match official records.`,
+          };
+        }
+        tableCursor =
+          semPos +
+          Math.max(
+            semMarker.length,
+            rowTokens.filter((t) => t !== "-").join("").length
+          );
+      }
+
+      const roundedCrPts = round2Mark(totalCreditPoints);
+      const roundedGradedCr = round2Mark(gradedCredits);
+      if (roundedGradedCr > 0) {
+        const computedCgpa = round2Mark(roundedCrPts / roundedGradedCr);
+        if (!compactText.includes(compactPdfMatchToken(`CGPA: ${computedCgpa.toFixed(2)}`))) {
+          return {
+            ok: false,
+            reason: "Cumulative CGPA inside the uploaded PDF does not match official subject grade points.",
+          };
+        }
+      }
+      void totalCredits;
+    }
+  } else if (reportType === "overall_sgi" || reportType === "gpa_history") {
+    const verifiedAcads = academicsRows
+      .filter(
+        (a) =>
+          a.is_current !== false &&
+          !a.invalidated_at &&
+          String(a.approval_status ?? "").toUpperCase() === "VERIFIED" &&
+          a.final_sgi !== null &&
+          a.final_sgi !== undefined
+      )
+      .sort((a, b) => Number(a.semester_no ?? 0) - Number(b.semester_no ?? 0));
+
+    for (const acad of verifiedAcads) {
+      const checks: string[] = [Number(acad.final_sgi).toFixed(2)];
+      if (acad.gpa !== null && acad.gpa !== undefined && Number(acad.gpa) > 0) {
+        checks.push(Number(acad.gpa).toFixed(2));
+      }
+      if (acad.cgpa !== null && acad.cgpa !== undefined && Number(acad.cgpa) > 0) {
+        checks.push(Number(acad.cgpa).toFixed(2));
+      }
+      if (
+        reportType === "overall_sgi" &&
+        acad.attendance_pct !== null &&
+        acad.attendance_pct !== undefined
+      ) {
+        checks.push(`${Number(acad.attendance_pct).toFixed(1)}%`);
+      }
+      for (const tok of checks) {
+        if (!compactText.includes(compactPdfMatchToken(tok))) {
+          return {
+            ok: false,
+            reason: `Semester ${acad.semester_no} academic summary inside the uploaded PDF does not match official records.`,
+          };
+        }
+      }
+    }
+  }
+
+  return { ok: true };
+}

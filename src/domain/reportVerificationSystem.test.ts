@@ -54,6 +54,7 @@ const WF_SEM3_ID = "44444444-4444-4444-8444-444444444444";
 function createInMemoryVerificationBackend(options?: {
   sem3Approved?: boolean;
   workflowReopened?: boolean;
+  sem3SubjectRecords?: Array<Record<string, any>>;
 }) {
   let seqCounter = 85;
   const reports: Array<Record<string, any>> = [];
@@ -185,6 +186,16 @@ function createInMemoryVerificationBackend(options?: {
   ];
 
   const sapSubmissions: Array<Record<string, any>> = [];
+  const subjectRecords: Array<Record<string, any>> = options?.sem3SubjectRecords ?? [];
+  const ruleVersions = [
+    {
+      cat1_max_marks: 100,
+      cat2_max_marks: 100,
+      cat3_max_marks: 100,
+      ca_max_marks: 100,
+      is_active: true,
+    },
+  ];
   const semesterConfigs = [
     {
       id: "55555555-5555-4555-8555-555555555501",
@@ -217,7 +228,11 @@ function createInMemoryVerificationBackend(options?: {
             ? sapSubmissions
             : table === "semesters"
               ? semesterConfigs
-              : academics;
+              : table === "student_subject_records"
+                ? subjectRecords
+                : table === "sgi_rule_versions"
+                  ? ruleVersions
+                  : academics;
 
   const makeTableQuery = (table: string) => {
     const filters: Array<(row: Record<string, any>) => boolean> = [];
@@ -1059,5 +1074,160 @@ describe("SGI 2.0 Universal Report Number & QR Document Verification System", ()
     ).json()) as any;
     expect(noTextRes.status).toBe("INTEGRITY_FAILED");
     expect(noTextRes.explanation).toContain("Save as PDF");
+  });
+
+  it("checks full Semester-Wise subject marks, CAT/CA totals, grades, grade points, and SGPA in uploaded printed PDFs", async () => {
+    const sem3Subjects = [
+      {
+        id: "sub-1",
+        workflow_id: WF_SEM3_ID,
+        student_id: STUDENT_UID,
+        semester_no: 3,
+        code: "24CSC31",
+        full_name: "JAVA PROGRAMMING",
+        credits: 4,
+        is_internal: true,
+        credit_status: "ACTIVE",
+        cat1_state: "PUBLISHED",
+        cat1_marks: 90,
+        cat2_state: "PUBLISHED",
+        cat2_marks: 96,
+        cat3_state: "PUBLISHED",
+        cat3_marks: 82,
+        final_ca_marks: 48,
+        final_ca_max_marks: 50,
+        grade: "A",
+      },
+      {
+        id: "sub-2",
+        workflow_id: WF_SEM3_ID,
+        student_id: STUDENT_UID,
+        semester_no: 3,
+        code: "24CSL31",
+        full_name: "DATA STRUCTURE LAB",
+        credits: 1,
+        is_internal: false,
+        credit_status: "ACTIVE",
+        cat1_state: "NOT_APPLICABLE",
+        cat1_marks: null,
+        cat2_state: "NOT_APPLICABLE",
+        cat2_marks: null,
+        cat3_state: "NOT_APPLICABLE",
+        cat3_marks: null,
+        final_ca_marks: 56,
+        final_ca_max_marks: 100,
+        grade: "C+",
+      },
+    ];
+
+    const { adminClient } = createInMemoryVerificationBackend({
+      sem3Approved: true,
+      sem3SubjectRecords: sem3Subjects,
+    });
+    const allowedOrigins = "https://tgsgi.vercel.app";
+
+    const printRes = (await (
+      await handleIssueSgiReport(
+        new Request("https://edge.local/issue-sgi-report", {
+          method: "POST",
+          headers: {
+            Origin: "https://tgsgi.vercel.app",
+            Authorization: "Bearer stu-jwt",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            action: "reserve",
+            mode: "print",
+            reportType: "semester_academic",
+            semesterNo: 3,
+            academicYear: "2026 - 2027",
+          }),
+        }),
+        { adminClient, allowedOrigins, verificationBaseUrl: "https://tgsgi.vercel.app" }
+      )
+    ).json()) as any;
+
+    const buildPlainPdf = (textContent: string): Uint8Array => {
+      const escaped = textContent.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+      const stream = `BT /F1 10 Tf 40 720 Td (${escaped}) Tj ET`;
+      return new TextEncoder().encode(
+        `%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n4 0 obj << /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj\nxref\n0 5\ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n`
+      );
+    };
+
+    const uploadPdfForCheck = async (pdfBytes: Uint8Array, name: string) => {
+      const copy = new Uint8Array(pdfBytes.byteLength);
+      copy.set(pdfBytes);
+      const fd = new FormData();
+      fd.set("verificationId", printRes.report.verification_id);
+      fd.set("pdf", new Blob([copy], { type: "application/pdf" }), name);
+      return (await (
+        await handleVerifySgiReport(
+          new Request("https://edge.local/verify-sgi-report", {
+            method: "POST",
+            headers: { Origin: "https://tgsgi.vercel.app" },
+            body: fd,
+          }),
+          { adminClient, allowedOrigins }
+        )
+      ).json()) as any;
+    };
+
+    // Exact Semester 3 marks: CAT1=90/50->90? Default cat1_max_marks=50 in rule, Wait: workflows in backend don't set cat1_max_marks -> defaultMax in ruleVersions is 100!
+    // Check values: 24CSC31 4 90 96 82 268 89.33% 48/50 96% A 8 32; 24CSL31 1 No Internal 56/100 56% C+ 6 6; Total 5 SGPA (38 / 5) = 7.60; CAT1=90/100 CAT2=96/100 CAT3=82/100
+    const validSemPdf = buildPlainPdf(
+      `Student Growth Index Tharun S M 25CSR326 ${printRes.report.report_number} Subject Marks Semester 3 ` +
+        `JAVA PROGRAMMING 24CSC31 4 90 96 82 268 89.33% 48/50 96% A 8 32 ` +
+        `DATA STRUCTURE LAB 24CSL31 1 No Internal 56/100 56% C+ 6 6 ` +
+        `Total 5 SGPA (38 / 5) = 7.60 ` +
+        `CAT 1 Total 90 / 100 CAT 2 Total 96 / 100 CAT 3 Total 82 / 100 ` +
+        `SGI 6.06 VERIFIED Mentor ID: MTG094 Seal ID: A1B2C3D4E5F6`
+    );
+    const validRes = await uploadPdfForCheck(validSemPdf, "valid_sem3_marks.pdf");
+    expect(validRes.status).toBe("VERIFIED");
+
+    // 1. Tampered CAT 1 mark (90 -> 99) -> INTEGRITY_FAILED
+    const tamperedCatPdf = buildPlainPdf(
+      `Student Growth Index Tharun S M 25CSR326 ${printRes.report.report_number} Subject Marks Semester 3 ` +
+        `JAVA PROGRAMMING 24CSC31 4 99 96 82 268 89.33% 48/50 96% A 8 32 ` +
+        `DATA STRUCTURE LAB 24CSL31 1 No Internal 56/100 56% C+ 6 6 ` +
+        `Total 5 SGPA (38 / 5) = 7.60 ` +
+        `CAT 1 Total 90 / 100 CAT 2 Total 96 / 100 CAT 3 Total 82 / 100 ` +
+        `SGI 6.06 VERIFIED Mentor ID: MTG094 Seal ID: A1B2C3D4E5F6`
+    );
+    const tamperedCatRes = await uploadPdfForCheck(tamperedCatPdf, "tampered_cat.pdf");
+    expect(tamperedCatRes.status).toBe("INTEGRITY_FAILED");
+    expect(tamperedCatRes.explanation).toContain("24CSC31");
+
+    // 2. Tampered Final CA mark (48/50 -> 50/50) -> INTEGRITY_FAILED
+    const tamperedCaPdf = buildPlainPdf(
+      `Student Growth Index Tharun S M 25CSR326 ${printRes.report.report_number} Subject Marks Semester 3 ` +
+        `JAVA PROGRAMMING 24CSC31 4 90 96 82 268 89.33% 50/50 96% A 8 32 ` +
+        `DATA STRUCTURE LAB 24CSL31 1 No Internal 56/100 56% C+ 6 6 ` +
+        `Total 5 SGPA (38 / 5) = 7.60 ` +
+        `CAT 1 Total 90 / 100 CAT 2 Total 96 / 100 CAT 3 Total 82 / 100 ` +
+        `SGI 6.06 VERIFIED Mentor ID: MTG094 Seal ID: A1B2C3D4E5F6`
+    );
+    const tamperedCaRes = await uploadPdfForCheck(tamperedCaPdf, "tampered_ca.pdf");
+    expect(tamperedCaRes.status).toBe("INTEGRITY_FAILED");
+
+    // 3. Tampered Grade (A -> S) -> INTEGRITY_FAILED
+    const tamperedGradePdf = buildPlainPdf(
+      `Student Growth Index Tharun S M 25CSR326 ${printRes.report.report_number} Subject Marks Semester 3 ` +
+        `JAVA PROGRAMMING 24CSC31 4 90 96 82 268 89.33% 48/50 96% S 8 32 ` +
+        `DATA STRUCTURE LAB 24CSL31 1 No Internal 56/100 56% C+ 6 6 ` +
+        `Total 5 SGPA (38 / 5) = 7.60 ` +
+        `CAT 1 Total 90 / 100 CAT 2 Total 96 / 100 CAT 3 Total 82 / 100 ` +
+        `SGI 6.06 VERIFIED Mentor ID: MTG094 Seal ID: A1B2C3D4E5F6`
+    );
+    const tamperedGradeRes = await uploadPdfForCheck(tamperedGradePdf, "tampered_grade.pdf");
+    expect(tamperedGradeRes.status).toBe("INTEGRITY_FAILED");
+
+    // 4. PDF missing subject marks table altogether -> INTEGRITY_FAILED
+    const missingMarksPdf = buildPlainPdf(
+      `Student Growth Index Tharun S M 25CSR326 ${printRes.report.report_number} SGI 6.06 VERIFIED Mentor ID: MTG094 Seal ID: A1B2C3D4E5F6`
+    );
+    const missingMarksRes = await uploadPdfForCheck(missingMarksPdf, "missing_marks.pdf");
+    expect(missingMarksRes.status).toBe("INTEGRITY_FAILED");
   });
 });

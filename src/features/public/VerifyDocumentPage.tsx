@@ -19,9 +19,9 @@ import {
   FileUp,
   Fingerprint,
   GraduationCap,
-  Info,
   Layers,
   Loader2,
+  Lock,
   Mail,
   Maximize2,
   Moon,
@@ -33,7 +33,6 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
-  UploadCloud,
   UserCheck,
   XCircle,
 } from "lucide-react";
@@ -46,7 +45,6 @@ import { useOptionalTheme } from "@/context/ThemeContext";
 import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { QrCameraScannerPanel } from "@/features/public/QrCameraScannerPanel";
 import {
-  extractVerificationIdentifiersFromPdf,
   verifyPublicSgiReport,
   type PublicReportVerificationResult,
 } from "@/services/reportVerificationService";
@@ -253,17 +251,15 @@ export function VerifyDocumentPage() {
   }, [normalizedRouteVid, replaceUploadedPdfUrl, runVerification]);
 
   const verifySelectedPdfFile = async (file: File) => {
+    if (!normalizedRouteVid || !result || !step1Valid) return;
     setScannerOpen(false);
     setCheckedFileName(file.name);
     replaceUploadedPdfUrl(file);
     setErrorMsg("");
     setCheckingPdf(true);
 
-    const extracted = normalizedRouteVid
-      ? {}
-      : await extractVerificationIdentifiersFromPdf(file);
     const resolved = resolvePdfVerificationParams({
-      extracted,
+      extracted: {},
       routeVerificationId: normalizedRouteVid,
     });
 
@@ -273,14 +269,14 @@ export function VerifyDocumentPage() {
   const handlePdfIntegrityCheck = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file) return;
+    if (!file || !normalizedRouteVid || !result || !step1Valid) return;
     await verifySelectedPdfFile(file);
   };
 
   const handlePdfDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragOver(false);
-    if (checkingPdf || loading) return;
+    if (checkingPdf || loading || !normalizedRouteVid || !result || !step1Valid) return;
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
     await verifySelectedPdfFile(file);
@@ -401,7 +397,10 @@ export function VerifyDocumentPage() {
 
   const StatusIcon = statusMeta.icon;
   const step1Valid = Boolean(
-    result && (result.status === "VERIFIED" || (result.status === "INTEGRITY_FAILED" && result.report))
+    normalizedRouteVid &&
+      result &&
+      (result.status === "VERIFIED" ||
+        (result.status === "INTEGRITY_FAILED" && Boolean(result.report)))
   );
   const mentorApprovalText =
     result?.approval?.approvalStatus === "APPROVED"
@@ -469,14 +468,16 @@ export function VerifyDocumentPage() {
       </header>
 
       <main className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
-        {/* Hidden File Picker */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="application/pdf,.pdf"
-          onChange={(ev) => void handlePdfIntegrityCheck(ev)}
-          className="hidden"
-        />
+        {/* Hidden File Picker — mounted only after Step 1 QR verification succeeds */}
+        {step1Valid && (
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            onChange={(ev) => void handlePdfIntegrityCheck(ev)}
+            className="hidden"
+          />
+        )}
 
         {/* Hero Section */}
         <section className="sgi-animate-fade-up relative overflow-hidden rounded-3xl border border-border/60 bg-gradient-to-br from-[#141026] via-[#281B3F] to-[#5C1F48] p-6 text-white shadow-lg sm:p-8 print:hidden">
@@ -502,7 +503,7 @@ export function VerifyDocumentPage() {
                 Verify the authenticity of academic performance reports issued through Student Growth Index.
               </p>
 
-              {/* Action Controls: Scan QR + Upload Printed PDF */}
+              {/* Action Controls: Step 1 Scan QR first; Upload Printed PDF unlocks only after QR passes */}
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Button
                   type="button"
@@ -514,24 +515,28 @@ export function VerifyDocumentPage() {
                   <Camera className="h-4 w-4" />
                   {scannerOpen ? "Close QR Scanner" : "Scan QR"}
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={loading || checkingPdf}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="h-10 gap-2 rounded-xl border-white/30 bg-white/12 px-5 text-xs font-semibold text-white backdrop-blur-xs transition-transform hover:scale-[1.01] hover:bg-white/20 hover:text-white"
-                >
-                  {checkingPdf ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <FileUp className="h-4 w-4" />
-                  )}
-                  {checkingPdf ? "Verifying PDF..." : "Upload Printed PDF"}
-                </Button>
+                {step1Valid && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={loading || checkingPdf}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="h-10 gap-2 rounded-xl border-white/30 bg-white/12 px-5 text-xs font-semibold text-white backdrop-blur-xs transition-transform hover:scale-[1.01] hover:bg-white/20 hover:text-white"
+                  >
+                    {checkingPdf ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <FileUp className="h-4 w-4" />
+                    )}
+                    {checkingPdf ? "Verifying PDF..." : "Upload Printed PDF"}
+                  </Button>
+                )}
               </div>
               <p className="text-[11px] text-white/75">
-                Verification runs exclusively via QR code scan or printed PDF upload (no manual Report Number lookup).
+                {step1Valid
+                  ? "Step 1 QR verified. Step 2 unlocked: upload your printed PDF below to verify semester marks and seal correctness."
+                  : "Step 1: Verify the report QR code first via mobile scan or camera. PDF upload & semester marks checking unlock once QR authenticity passes."}
               </p>
             </div>
 
@@ -595,7 +600,9 @@ export function VerifyDocumentPage() {
                 ? "border-emerald-500/40 bg-emerald-500/8"
                 : pdfChecked && result?.status === "INTEGRITY_FAILED"
                   ? "border-destructive/40 bg-destructive/8"
-                  : "border-border bg-card"
+                  : step1Valid
+                    ? "border-primary/35 bg-primary/5"
+                    : "border-border bg-muted/35 opacity-80"
             }`}
           >
             <div
@@ -604,11 +611,15 @@ export function VerifyDocumentPage() {
                   ? "bg-emerald-600 text-white"
                   : pdfChecked && result?.status === "INTEGRITY_FAILED"
                     ? "bg-destructive text-white"
-                    : "bg-secondary text-secondary-foreground"
+                    : step1Valid
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary text-muted-foreground"
               }`}
             >
               {pdfChecked && result?.status === "VERIFIED" ? (
                 <Check className="h-4 w-4" />
+              ) : !step1Valid ? (
+                <Lock className="h-4 w-4" />
               ) : (
                 "02"
               )}
@@ -616,14 +627,16 @@ export function VerifyDocumentPage() {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
                 <FileCheck2 className="h-3.5 w-3.5 text-primary" />
-                Step 2 · PDF Correctness Check
+                Step 2 · PDF Correctness &amp; Marks Check
               </div>
               <p className="truncate text-[11px] text-muted-foreground">
                 {pdfChecked && result?.status === "VERIFIED"
-                  ? "Printed PDF matches official grades, SGI & seal"
+                  ? "Printed PDF matches official semester marks, SGI & seal"
                   : pdfChecked && result?.status === "INTEGRITY_FAILED"
-                    ? "Mismatch detected — printed PDF failed verification"
-                    : "Upload printed PDF to verify content correctness"}
+                    ? "Mismatch detected — semester marks or PDF failed verification"
+                    : step1Valid
+                      ? "Unlocked — upload printed PDF to check semester marks & seal"
+                      : "Locked — complete Step 1 QR verification first"}
               </p>
             </div>
           </div>
@@ -709,61 +722,33 @@ export function VerifyDocumentPage() {
               </CardContent>
             </Card>
           ) : !result ? (
-            /* Empty Landing Dropzone */
+            /* Empty Landing Card — Step 1 QR Verification Required First */
             <Card className="sgi-animate-fade-up border-border/80 shadow-sm print:hidden">
               <CardContent className="p-6 sm:p-8">
-                <div
-                  onDragOver={(ev) => {
-                    ev.preventDefault();
-                    setDragOver(true);
-                  }}
-                  onDragLeave={() => setDragOver(false)}
-                  onDrop={(ev) => void handlePdfDrop(ev)}
-                  className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-all sm:p-10 ${
-                    dragOver
-                      ? "border-primary bg-primary/10"
-                      : "border-border bg-muted/25 hover:border-primary/50"
-                  }`}
-                >
+                <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border bg-muted/25 p-8 text-center sm:p-10">
                   <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/12 text-primary">
-                    {checkingPdf ? (
-                      <Loader2 className="h-7 w-7 animate-spin" />
-                    ) : (
-                      <UploadCloud className="h-7 w-7" />
-                    )}
+                    <QrCode className="h-7 w-7" />
                   </div>
                   <h2 className="text-base font-bold text-foreground sm:text-lg">
-                    Drop Your Printed SGI Report PDF to Verify Correctness
+                    Step 1: Scan Your SGI Report QR Code First
                   </h2>
-                  <p className="mt-1.5 max-w-md text-xs leading-relaxed text-muted-foreground">
-                    Upload the PDF saved via your browser&apos;s <strong className="text-foreground">Print → Save as PDF</strong> option—or click <strong className="text-foreground">Scan QR</strong> above to verify report validity with your camera.
+                  <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-muted-foreground">
+                    To verify any SGI academic report, start by scanning the official QR code on the bottom-right corner of the document using your phone camera or clicking <strong className="text-foreground">Scan QR with Camera</strong> below.
                   </p>
                   <div className="mt-5 flex flex-wrap justify-center gap-2.5">
                     <Button
                       type="button"
                       size="sm"
-                      disabled={checkingPdf}
                       onClick={() => setScannerOpen(true)}
-                      variant="outline"
-                      className="h-10 gap-2 rounded-xl px-4 text-xs font-semibold"
-                    >
-                      <Camera className="h-4 w-4 text-primary" />
-                      Scan QR with Camera
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={checkingPdf}
-                      onClick={() => fileInputRef.current?.click()}
                       className="h-10 gap-2 rounded-xl px-5 text-xs font-semibold"
                     >
-                      <FileUp className="h-4 w-4" />
-                      {checkingPdf ? "Checking Printed PDF..." : "Select Printed PDF"}
+                      <Camera className="h-4 w-4" />
+                      Scan QR with Camera
                     </Button>
                   </div>
-                  <div className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-[11px] text-muted-foreground">
-                    <Info className="h-3.5 w-3.5 text-primary" />
-                    Avoid Microsoft Print to PDF / image-only drivers so text layer verification succeeds.
+                  <div className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-[11px] text-muted-foreground">
+                    <Lock className="h-3.5 w-3.5 text-primary" />
+                    Step 2 (Printed PDF upload &amp; semester marks check) unlocks only after Step 1 QR verification succeeds.
                   </div>
                 </div>
               </CardContent>
@@ -915,7 +900,7 @@ export function VerifyDocumentPage() {
                     </span>
                   </div>
 
-                  {!result.report && (
+                  {!step1Valid && (
                     <div className="flex flex-wrap gap-2 pt-1 print:hidden">
                       <Button
                         type="button"
@@ -927,22 +912,13 @@ export function VerifyDocumentPage() {
                         <Camera className="h-3.5 w-3.5" />
                         Scan QR Again
                       </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="gap-1.5 text-xs"
-                      >
-                        <FileUp className="h-3.5 w-3.5" />
-                        Upload Printed PDF
-                      </Button>
                     </div>
                   )}
                 </CardContent>
               </Card>
 
-              {/* Step 2 Correctness Dropzone (Visible on verified / mismatch / pending records) */}
-              {result.report && (
+              {/* Step 2 Correctness & Semester Marks Check Dropzone (Unlocks ONLY after Step 1 QR verification passes) */}
+              {result.report && step1Valid && (
                 <Card className="sgi-animate-fade-up border-border/80 shadow-xs print:hidden">
                   <CardContent className="p-4 sm:p-5">
                     <div
@@ -968,10 +944,10 @@ export function VerifyDocumentPage() {
                         </div>
                         <div className="min-w-0 space-y-1">
                           <div className="text-sm font-bold text-foreground">
-                            Check Printed PDF Correctness
+                            Step 2 · Check Printed PDF &amp; Semester Marks Correctness
                           </div>
                           <p className="text-xs text-muted-foreground">
-                            Upload the printed PDF copy of this report to verify marks, SGI score, Report Number, and mentor seal correctness.
+                            Upload the printed PDF copy of this verified report to verify semester subject marks, CAT/CA totals, grades, SGPA/CGPA, SGI score, Report Number, and mentor seal.
                           </p>
                           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 font-mono text-[10.5px] text-muted-foreground">
                             <span>

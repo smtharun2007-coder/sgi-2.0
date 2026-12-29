@@ -8,6 +8,7 @@ import {
   compactPdfMatchToken,
   hasIssuedPdfMagicBytes,
   inspectPdfBytesServer,
+  verifySemesterMarksInPdfText,
   type PdfInspectionResult,
 } from "../_shared/pdfPrintVerifier.ts";
 
@@ -408,26 +409,70 @@ export async function handleVerifySgiReport(
         if (
           !uploadFailedPrintCheck &&
           String(row.approval_status) === "APPROVED" &&
-          row.student_id &&
-          row.semester_no !== null &&
-          row.semester_no !== undefined
+          row.student_id
         ) {
           const repType = String(row.report_type || "");
           if (
             repType === "semester_academic" ||
             repType === "overall_sgi" ||
             repType === "gpa_history" ||
-            repType === "attendance"
+            repType === "attendance" ||
+            repType === "cat_performance" ||
+            repType === "subject_performance"
           ) {
-            const { data: acadRows } = await deps.adminClient
-              .from("student_academics")
-              .select("gpa, cgpa, attendance_pct, final_sgi, is_current, invalidated_at")
-              .eq("student_id", row.student_id)
-              .eq("semester_no", Number(row.semester_no));
+            const targetSem =
+              row.semester_no !== null && row.semester_no !== undefined
+                ? Number(row.semester_no)
+                : null;
+
+            const needsSubjectRecords =
+              repType === "semester_academic" ||
+              repType === "cat_performance" ||
+              repType === "subject_performance";
+
+            const [acadAllRes, subjAllRes, wfAllRes, ruleRes] = await Promise.all([
+              deps.adminClient
+                .from("student_academics")
+                .select(
+                  "semester_no, gpa, cgpa, attendance_pct, academic_score, skills_score, projects_score, activities_score, discipline_score, final_sgi, approval_status, is_current, invalidated_at"
+                )
+                .eq("student_id", row.student_id),
+              needsSubjectRecords
+                ? deps.adminClient
+                    .from("student_subject_records")
+                    .select(
+                      "id, workflow_id, semester_no, code, full_name, credits, is_internal, credit_status, cat1_state, cat1_marks, cat2_state, cat2_marks, cat3_state, cat3_marks, final_ca_marks, final_ca_max_marks, grade"
+                    )
+                    .eq("student_id", row.student_id)
+                : Promise.resolve({ data: [], error: null }),
+              needsSubjectRecords
+                ? deps.adminClient
+                    .from("student_semester_workflows")
+                    .select(
+                      "id, semester_no, cat1_max_marks, cat2_max_marks, cat3_max_marks, ca_max_marks"
+                    )
+                    .eq("student_id", row.student_id)
+                : Promise.resolve({ data: [], error: null }),
+              needsSubjectRecords
+                ? deps.adminClient
+                    .from("sgi_rule_versions")
+                    .select("cat1_max_marks, cat2_max_marks, cat3_max_marks, ca_max_marks")
+                    .eq("is_active", true)
+                    .maybeSingle()
+                : Promise.resolve({ data: null, error: null }),
+            ]);
+
+            const allAcadRows = (acadAllRes?.data ?? []) as Array<Record<string, any>>;
             const activeAcad =
-              ((acadRows ?? []) as Array<Record<string, any>>).find(
-                (a) => a.is_current !== false && !a.invalidated_at
-              ) ?? (acadRows ?? [])[0];
+              targetSem !== null
+                ? allAcadRows.find(
+                    (a) =>
+                      Number(a.semester_no) === targetSem &&
+                      a.is_current !== false &&
+                      !a.invalidated_at
+                  ) ??
+                  allAcadRows.find((a) => Number(a.semester_no) === targetSem)
+                : undefined;
 
             if (activeAcad) {
               const requiredScores: string[] = [];
@@ -472,7 +517,38 @@ export async function handleVerifySgiReport(
                 }
               }
             }
-          } else if (repType === "sap_report") {
+
+            if (
+              !uploadFailedPrintCheck &&
+              (repType === "semester_academic" ||
+                repType === "cat_performance" ||
+                repType === "subject_performance" ||
+                repType === "overall_sgi" ||
+                repType === "gpa_history")
+            ) {
+              const ruleObj = (ruleRes?.data ?? {}) as Record<string, any>;
+              const marksCheck = verifySemesterMarksInPdfText({
+                compactText: compact,
+                reportType: repType,
+                semesterNo: targetSem,
+                subjectRows: (subjAllRes?.data ?? []) as Array<Record<string, any>>,
+                academicsRows: allAcadRows,
+                workflowRows: (wfAllRes?.data ?? []) as Array<Record<string, any>>,
+                defaultMax: {
+                  cat1Max: Number(ruleObj.cat1_max_marks ?? 50),
+                  cat2Max: Number(ruleObj.cat2_max_marks ?? 50),
+                  cat3Max: Number(ruleObj.cat3_max_marks ?? 100),
+                  caMax: Number(ruleObj.ca_max_marks ?? 100),
+                },
+              });
+              if (!marksCheck.ok) {
+                uploadFailedPrintCheck = true;
+                printFailureDetail =
+                  marksCheck.reason ||
+                  "Semester subject marks inside the uploaded PDF do not match the official approved database values.";
+              }
+            }
+          } else if (repType === "sap_report" && row.semester_no !== null && row.semester_no !== undefined) {
             const semTok = compactPdfMatchToken(`Semester ${row.semester_no}`);
             if (!compact.includes("studentactivitypoints") || !compact.includes(semTok)) {
               uploadFailedPrintCheck = true;

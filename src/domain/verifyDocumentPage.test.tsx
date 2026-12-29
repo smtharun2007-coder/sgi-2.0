@@ -8,7 +8,7 @@ import {
 } from "@/features/public/VerifyDocumentPage";
 
 describe("VerifyDocumentPage complete redesign (QR validity + camera scan + PDF upload)", () => {
-  it("renders hero, Scan QR CTA, PDF dropzone, and footer without any manual Report Number search input", () => {
+  it("renders hero, Scan QR CTA, locked Step 2 notice, and footer without PDF upload or manual input before QR verification", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/verify"]}>
         <Routes>
@@ -22,11 +22,14 @@ describe("VerifyDocumentPage complete redesign (QR validity + camera scan + PDF 
       "Verify the authenticity of academic performance reports issued through Student Growth Index."
     );
     expect(html).toContain("Scan QR");
-    expect(html).toContain("Upload Printed PDF");
+    expect(html).toContain("Scan QR with Camera");
     expect(html).toContain("Step 1 · QR Validity Check");
-    expect(html).toContain("Step 2 · PDF Correctness Check");
+    expect(html).toContain("Step 2 · PDF Correctness &amp; Marks Check");
+    expect(html).toContain("Locked — complete Step 1 QR verification first");
     expect(html).toContain("support.tgsgi@gmail.com");
     expect(html).toContain("Copyright © 2026 Student Growth Index (SGI).");
+    expect(html).not.toContain("Upload Printed PDF");
+    expect(html).not.toContain("Select Printed PDF");
     expect(html).not.toContain("Enter Report Number");
     expect(html).not.toContain("Verify Document");
   });
