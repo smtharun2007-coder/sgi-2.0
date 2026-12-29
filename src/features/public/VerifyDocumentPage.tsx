@@ -1,10 +1,11 @@
 import * as React from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Ban,
   CheckCircle2,
   Clock,
   FileUp,
+  Loader2,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -22,12 +23,75 @@ import {
   type PublicReportVerificationResult,
 } from "@/services/reportVerificationService";
 
+export function resolveManualLookupAction(params: {
+  rawInput: string;
+  routeVerificationId?: string;
+  queryReportNo?: string;
+}):
+  | { type: "noop" }
+  | { type: "navigate"; to: string }
+  | { type: "rerun"; vId?: string; rNo?: string } {
+  const cleaned = params.rawInput.trim();
+  if (!cleaned) return { type: "noop" };
+  if (/^[a-f0-9]{32}$/i.test(cleaned)) {
+    const nextVid = cleaned.toLowerCase();
+    if (params.routeVerificationId?.toLowerCase() === nextVid) {
+      return { type: "rerun", vId: nextVid };
+    }
+    return { type: "navigate", to: `/verify/${nextVid}` };
+  }
+  const nextRNo = cleaned.toUpperCase();
+  if (!params.routeVerificationId && (params.queryReportNo ?? "").trim().toUpperCase() === nextRNo) {
+    return { type: "rerun", rNo: nextRNo };
+  }
+  return { type: "navigate", to: `/verify?r=${encodeURIComponent(nextRNo)}` };
+}
+
+export function resolvePdfVerificationParams(params: {
+  extracted: { verificationId?: string; reportNumber?: string };
+  lookupInput: string;
+  routeVerificationId?: string;
+  currentResultReportNo?: string | null;
+}): { vId?: string; rNo?: string; nextLookupInput?: string } {
+  if (params.extracted.verificationId) {
+    return {
+      vId: params.extracted.verificationId,
+      nextLookupInput: params.extracted.verificationId,
+    };
+  }
+  if (params.extracted.reportNumber) {
+    return {
+      rNo: params.extracted.reportNumber,
+      nextLookupInput: params.extracted.reportNumber,
+    };
+  }
+  const cleaned = (
+    params.lookupInput.trim() ||
+    params.routeVerificationId ||
+    params.currentResultReportNo ||
+    ""
+  ).trim();
+  if (/^[a-f0-9]{32}$/i.test(cleaned)) {
+    return { vId: cleaned.toLowerCase() };
+  }
+  if (cleaned) {
+    return { rNo: cleaned.toUpperCase() };
+  }
+  return {};
+}
+
 export function VerifyDocumentPage() {
   const { verificationId } = useParams<{ verificationId?: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const queryReportNo = searchParams.get("r")?.trim() ?? "";
 
-  const [lookupInput, setLookupInput] = React.useState(verificationId ?? "");
-  const [loading, setLoading] = React.useState<boolean>(Boolean(verificationId));
+  const [lookupInput, setLookupInput] = React.useState(
+    verificationId ?? queryReportNo.toUpperCase()
+  );
+  const [loading, setLoading] = React.useState<boolean>(
+    Boolean(verificationId || queryReportNo)
+  );
   const [checkingPdf, setCheckingPdf] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState("");
   const [result, setResult] = React.useState<PublicReportVerificationResult | null>(null);
@@ -62,25 +126,36 @@ export function VerifyDocumentPage() {
   );
 
   React.useEffect(() => {
-    setLookupInput(verificationId ?? "");
     setCheckedFileName(null);
     if (verificationId) {
+      setLookupInput(verificationId);
       void runVerification({ vId: verificationId });
+    } else if (queryReportNo) {
+      const normalized = queryReportNo.toUpperCase();
+      setLookupInput(normalized);
+      void runVerification({ rNo: normalized });
     } else {
+      setLookupInput("");
       setResult(null);
       setLoading(false);
     }
-  }, [verificationId, runVerification]);
+  }, [verificationId, queryReportNo, runVerification]);
 
   const handleManualLookup = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = lookupInput.trim();
-    if (!cleaned) return;
+    const action = resolveManualLookupAction({
+      rawInput: lookupInput,
+      routeVerificationId: verificationId,
+      queryReportNo,
+    });
+    if (action.type === "noop") return;
     setCheckedFileName(null);
-    if (/^[a-f0-9]{32}$/i.test(cleaned)) {
-      navigate(`/verify/${cleaned.toLowerCase()}`);
+    setResult(null);
+    setErrorMsg("");
+    if (action.type === "navigate") {
+      navigate(action.to);
     } else {
-      void runVerification({ rNo: cleaned.toUpperCase() });
+      void runVerification({ vId: action.vId, rNo: action.rNo });
     }
   };
 
@@ -89,30 +164,21 @@ export function VerifyDocumentPage() {
     e.target.value = "";
     if (!file) return;
     setCheckedFileName(file.name);
-    let targetVid: string | undefined;
-    let targetRNo: string | undefined;
-    const cleaned = (verificationId || lookupInput).trim();
-    if (/^[a-f0-9]{32}$/i.test(cleaned)) {
-      targetVid = cleaned.toLowerCase();
-    } else if (result?.report?.reportNumber) {
-      targetRNo = result.report.reportNumber;
-    } else if (cleaned) {
-      targetRNo = cleaned.toUpperCase();
+    setErrorMsg("");
+    setCheckingPdf(true);
+
+    const extracted = await extractVerificationIdentifiersFromPdf(file);
+    const resolved = resolvePdfVerificationParams({
+      extracted,
+      lookupInput,
+      routeVerificationId: verificationId,
+      currentResultReportNo: result?.report?.reportNumber,
+    });
+    if (resolved.nextLookupInput) {
+      setLookupInput(resolved.nextLookupInput);
     }
 
-    if (!targetVid && !targetRNo) {
-      setCheckingPdf(true);
-      const extracted = await extractVerificationIdentifiersFromPdf(file);
-      if (extracted.verificationId) {
-        targetVid = extracted.verificationId;
-        setLookupInput(extracted.verificationId);
-      } else if (extracted.reportNumber) {
-        targetRNo = extracted.reportNumber;
-        setLookupInput(extracted.reportNumber);
-      }
-    }
-
-    await runVerification({ vId: targetVid, rNo: targetRNo, file });
+    await runVerification({ vId: resolved.vId, rNo: resolved.rNo, file });
   };
 
   const statusMeta = (() => {
@@ -204,12 +270,38 @@ export function VerifyDocumentPage() {
                   className="h-9 pl-9 font-mono text-xs"
                 />
               </div>
-              <Button type="submit" size="sm" className="h-9 px-4 text-xs">
-                Verify Document
+              <Button
+                type="submit"
+                size="sm"
+                disabled={loading || checkingPdf}
+                className="h-9 gap-1.5 px-4 text-xs"
+              >
+                {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {loading ? "Verifying..." : "Verify Document"}
               </Button>
             </form>
           </CardContent>
         </Card>
+
+        {(loading || checkingPdf) && (
+          <Card className="border-primary/35 bg-primary/5" role="status" aria-live="polite">
+            <CardContent className="flex items-center gap-3 p-4">
+              <Loader2 className="h-5 w-5 shrink-0 animate-spin text-primary" />
+              <div>
+                <div className="text-sm font-semibold text-foreground">
+                  {checkingPdf
+                    ? "Verifying printed PDF report, please wait..."
+                    : "Verifying report, please wait..."}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {checkingPdf
+                    ? "Checking QR code, Report Number, approval seal, and institutional record..."
+                    : "Checking institutional registry and approval status..."}
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         {loading ? (
           <Card>
