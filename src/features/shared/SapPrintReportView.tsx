@@ -9,6 +9,7 @@ import {
   issueOfficialPrintSeal,
   type IssuedReportRecord,
 } from "@/services/reportVerificationService";
+import { REPORT_VALIDITY_NOTE } from "@/services/universalPdfGenerator";
 import {
   BE_BTECH_MSC_CONVERSION_TABLE,
   BSC_CONVERSION_TABLE,
@@ -614,7 +615,12 @@ export function SapPrintReportView({
           </div>
           {qrUrl && (
             <div className="sgi-print-avoid-break mt-6 flex flex-wrap items-end justify-between gap-4 border-t border-[#ddd] pt-3 text-[10.5px] text-[#666] sm:flex-nowrap print:flex-nowrap">
-              <span className="min-w-0">&copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.</span>
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-[9.5px] leading-snug text-[#555]">
+                  {REPORT_VALIDITY_NOTE}
+                </p>
+                <span>&copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.</span>
+              </div>
               <div className="ml-auto flex shrink-0 flex-col items-center">
                 <img src={qrUrl} alt="SAP Verification QR Code" className="h-[68px] w-[68px] object-contain" />
                 <span className="mt-0.5 text-[8px] font-bold uppercase tracking-[0.08em] text-[#555]">

@@ -9,6 +9,9 @@ import {
   type SgiReportTypeKey,
 } from "@/services/reportVerificationService";
 
+export const REPORT_VALIDITY_NOTE =
+  "Note: This report is considered valid upon digital verification by the assigned Faculty Mentor. The CAO's signature is optional and is not mandatory for the validity of this report.";
+
 export interface PdfKpiCard {
   label: string;
   value: string;
@@ -596,18 +599,26 @@ export async function buildUniversalSgiPdfBytes(
   doc.setLineWidth(0.25);
   doc.line(marginX, footerLineY, pageW - marginX, footerLineY);
 
+  const footerTextMaxW = pageW - marginX * 2 - qrSizeMm - 6;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.6);
+  doc.setTextColor(85, 85, 85);
+  const noteLines = doc.splitTextToSize(REPORT_VALIDITY_NOTE, footerTextMaxW) as string[];
+  doc.text(noteLines, marginX, footerLineY + 4.4);
+  const copyrightY = footerLineY + 4.4 + noteLines.length * 3.1 + 1.2;
+
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7.4);
   doc.setTextColor(136, 136, 136);
   doc.text(
     `© ${new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.`,
     marginX,
-    footerLineY + 6.5
+    copyrightY
   );
   doc.setFont("courier", "normal");
   doc.setFontSize(7);
   doc.setTextColor(102, 102, 102);
-  doc.text(`Downloaded on: ${payload.downloadedAtLabel}`, marginX, footerLineY + 10.5);
+  doc.text(`Downloaded on: ${payload.downloadedAtLabel}`, marginX, copyrightY + 3.8);
 
   // Embed real QR image on bottom-right of final page + "SCAN TO VERIFY" caption only
   doc.addImage(qrDataUrl, "PNG", qrX, qrY, qrSizeMm, qrSizeMm, undefined, "FAST");

@@ -48,7 +48,11 @@ import {
   issueOfficialPrintSeal,
   type IssuedReportRecord,
 } from "@/services/reportVerificationService";
-import type { PdfSection, UniversalReportPdfPayload } from "@/services/universalPdfGenerator";
+import {
+  REPORT_VALIDITY_NOTE,
+  type PdfSection,
+  type UniversalReportPdfPayload,
+} from "@/services/universalPdfGenerator";
 import {
   getResolvedStudentProfile,
   MOCK_ALL_SEMESTERS,
@@ -2550,13 +2554,18 @@ export function ReportsPage() {
           </div>
 
           <div className="sgi-print-avoid-break mt-8 flex flex-wrap items-end justify-between gap-4 border-t border-[#ddd] pt-4 text-[11px] text-[#888] sm:flex-nowrap print:flex-nowrap">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
-              <span>
-                &copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.
-              </span>
-              <span className="font-mono text-[10.5px] text-[#666]">
-                Downloaded on: {downloadedAtLabel}
-              </span>
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-[9.5px] leading-snug text-[#555]">
+                {REPORT_VALIDITY_NOTE}
+              </p>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span>
+                  &copy; {new Date().getFullYear()} Student Growth Index (SGI), All rights reserved by TG.
+                </span>
+                <span className="font-mono text-[10.5px] text-[#666]">
+                  Downloaded on: {downloadedAtLabel}
+                </span>
+              </div>
             </div>
             {activeQrUrl && (
               <div className="ml-auto flex shrink-0 flex-col items-center">
