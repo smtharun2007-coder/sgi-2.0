@@ -192,13 +192,6 @@ export function AppShell({
         ? "/admin/profile"
         : "/profile";
 
-  const verifyTarget =
-    activePortal === "mentor"
-      ? "/mentor/verify"
-      : activePortal === "admin"
-        ? "/admin/verify"
-        : "/verify-report";
-
   const renderNavLinks = (isCollapsed: boolean, onNavigate?: () => void) => (
     <nav className="flex flex-1 flex-col gap-1 px-2.5 py-3" aria-label={`${navSpec.label} navigation`}>
       {!isCollapsed && (
@@ -444,21 +437,6 @@ export function AppShell({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <NavLink
-              to={verifyTarget}
-              className={({ isActive }) =>
-                cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
-                  isActive
-                    ? "border-primary/40 bg-primary/12 text-primary"
-                    : "border-border bg-background text-foreground hover:bg-secondary"
-                )
-              }
-              title="Open Document Verification"
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-              <span className="hidden sm:inline">Verify</span>
-            </NavLink>
             <NotificationsMenu />
             <ThemeToggle />
           </div>

@@ -48,6 +48,18 @@ export function QuickActionsCard() {
             </Link>
           );
         })}
+        <Link
+          to="/verify-report"
+          className="group col-span-2 flex items-center justify-between gap-2.5 rounded-xl border border-primary/30 bg-primary/8 px-3 py-2.5 text-xs font-semibold text-primary transition-all hover:border-primary/50 hover:bg-primary hover:text-primary-foreground"
+        >
+          <span className="flex items-center gap-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground transition-colors group-hover:bg-background group-hover:text-primary">
+              <ShieldCheck className="h-3.5 w-3.5" />
+            </span>
+            <span>Verify SGI Report (QR &amp; Printed PDF)</span>
+          </span>
+          <span className="font-mono text-[10px] uppercase tracking-wider opacity-85">Verify</span>
+        </Link>
       </CardContent>
     </Card>
   );

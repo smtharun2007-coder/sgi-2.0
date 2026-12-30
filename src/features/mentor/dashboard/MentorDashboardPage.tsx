@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, Award, CheckSquare, ChevronLeft, Eye, Mail, Phone, Search, Users } from "lucide-react";
+import { ArrowRight, Award, CheckSquare, ChevronLeft, Eye, Mail, Phone, Search, ShieldCheck, Users } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -200,6 +200,12 @@ export function MentorDashboardPage() {
                 </Button>
                 <Button asChild variant="outline" size="sm" className="text-xs">
                   <Link to="/mentor/leap">LEAP Console ({pendingLeapCount})</Link>
+                </Button>
+                <Button asChild variant="outline" size="sm" className="gap-1.5 text-xs">
+                  <Link to="/mentor/verify">
+                    <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                    Verify Documents
+                  </Link>
                 </Button>
               </div>
             </CardContent>
@@ -446,6 +452,12 @@ export function MentorDashboardPage() {
               </Button>
               <Button asChild variant="outline" size="sm" className="text-xs">
                 <Link to="/mentor/leap">LEAP Console</Link>
+              </Button>
+              <Button asChild variant="outline" size="sm" className="gap-1.5 text-xs">
+                <Link to="/mentor/verify">
+                  <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                  Verify Documents
+                </Link>
               </Button>
             </div>
           </CardContent>

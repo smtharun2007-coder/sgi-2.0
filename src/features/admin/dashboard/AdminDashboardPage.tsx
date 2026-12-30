@@ -13,6 +13,7 @@ import {
   Layers,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   TrendingDown,
   TrendingUp,
   Users,
@@ -315,6 +316,12 @@ export function AdminDashboardPage() {
                       ? `${avgLiveSgi.toFixed(2)} (${verifiedSgis.length} verified)`
                       : "No verified academic records"}
                 </div>
+                <Link to="/admin/verify">
+                  <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
+                    <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                    Verify Reports
+                  </Button>
+                </Link>
               </div>
             </CardContent>
           </Card>
@@ -559,6 +566,12 @@ export function AdminDashboardPage() {
                 <Button size="sm" variant="default" className="h-8 gap-1.5 text-xs">
                   <Activity className="h-3.5 w-3.5" />
                   Institutional Reports
+                </Button>
+              </Link>
+              <Link to="/admin/verify">
+                <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
+                  <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                  Verify Reports
                 </Button>
               </Link>
             </div>
