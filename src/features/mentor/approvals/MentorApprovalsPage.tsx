@@ -1,5 +1,6 @@
 import * as React from "react";
-import { AlertCircle, CheckCircle2, Eye, RefreshCw, RotateCcw, XCircle } from "lucide-react";
+import { Link } from "react-router-dom";
+import { AlertCircle, CheckCircle2, Eye, RefreshCw, RotateCcw, ShieldCheck, XCircle } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -51,6 +52,7 @@ interface NormalizedApprovalViewItem {
   studentId?: string;
   studentLabel: string;
   semester: number;
+  batchSemesterStatus?: "OPEN" | "CLOSED" | "LOCKED" | null;
   type: string;
   status: "pending" | "approved" | "rejected" | "withdrawn";
   submittedAt: string;
@@ -156,6 +158,7 @@ export function MentorApprovalsPage() {
         studentId: row.studentId,
         studentLabel: `${row.studentName} (${row.rollNo})`,
         semester: row.semesterNo,
+        batchSemesterStatus: row.batchSemesterStatus ?? null,
         type: row.typeLabel,
         status: row.status,
         submittedAt: formatDateTime12h(row.submittedAt),
@@ -248,6 +251,12 @@ export function MentorApprovalsPage() {
       ? workflows.find((w) => w.workflowId === selected.workflowId) ?? null
       : null;
 
+  const selectedSemesterStatus =
+    selected?.batchSemesterStatus ?? selectedWorkflow?.batchSemesterStatus ?? null;
+  const isSelectedSemesterFrozen = Boolean(
+    isLiveSupabase && selectedSemesterStatus && selectedSemesterStatus !== "OPEN"
+  );
+
   const selectedPayload = asRecord(selected?.payload);
   const nestedSnapshot = asRecord(selectedPayload.snapshot);
   const selectedSnapshot =
@@ -329,6 +338,15 @@ export function MentorApprovalsPage() {
               </TabsTrigger>
             )}
           </TabsList>
+          <div className="mt-2 flex justify-end">
+            <Link
+              to="/mentor/verify"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+              Verify Documents
+            </Link>
+          </div>
 
           <TabsContent value="queue" className="mt-4">
             <Card>
@@ -513,7 +531,7 @@ export function MentorApprovalsPage() {
                   variant="destructive"
                   size="sm"
                   className="gap-1"
-                  disabled={deciding}
+                  disabled={deciding || isSelectedSemesterFrozen}
                   onClick={() => processDecision("rejected")}
                 >
                   <XCircle className="h-3.5 w-3.5" />
@@ -523,7 +541,7 @@ export function MentorApprovalsPage() {
                   type="button"
                   size="sm"
                   className="gap-1"
-                  disabled={deciding}
+                  disabled={deciding || isSelectedSemesterFrozen}
                   onClick={() => processDecision("approved")}
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
@@ -541,6 +559,7 @@ export function MentorApprovalsPage() {
                       variant="destructive"
                       size="sm"
                       className="gap-1"
+                      disabled={isSelectedSemesterFrozen}
                       onClick={() => {
                         setSelected(null);
                         setReopenTarget(selectedWorkflow);
@@ -559,6 +578,18 @@ export function MentorApprovalsPage() {
         >
           {selected && (
             <div className="space-y-4 text-xs">
+              {isSelectedSemesterFrozen && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-900 dark:text-amber-200"
+                >
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Semester {selected.semester} is marked{" "}
+                    <strong>{selectedSemesterStatus}</strong> by Admin. Approvals, rejections, and workflow step reopens are frozen until Admin sets this semester back to <strong>OPEN</strong>.
+                  </span>
+                </div>
+              )}
               {actionError && (
                 <div
                   role="alert"

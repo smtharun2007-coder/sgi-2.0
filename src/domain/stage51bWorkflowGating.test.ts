@@ -1122,4 +1122,49 @@ describe("Stage 5.1B — Sequential Semester Workflow & Mentor Approval Gating",
       vi.resetModules();
     }
   });
+
+  it("freezes student workflow edits and includes Migration 0050 DB trigger guards when Admin marks a semester CLOSED or LOCKED", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const { evaluateSemesterWorkflowStage } = await import("@/domain/sgiRules");
+
+    for (const lockedStatus of ["CLOSED", "LOCKED"] as const) {
+      const stage = evaluateSemesterWorkflowStage({
+        semesterStatus: "In Progress",
+        adminSemesterStatus: lockedStatus,
+        subjects: [
+          { isInternal: true, cat1State: "published", cat2State: "not_published", cat3State: "not_published" },
+        ],
+        cat1Saved: false,
+        cat2Saved: false,
+        cat3Saved: false,
+        creditsDone: false,
+        verified: false,
+        caDone: false,
+        sgiDone: false,
+      });
+
+      expect(stage.isReadOnly).toBe(true);
+      expect(stage.cat1Locked).toBe(true);
+      expect(stage.cat2Locked).toBe(true);
+      expect(stage.cat3Locked).toBe(true);
+      expect(stage.canEditSubjects).toBe(false);
+      expect(stage.canSubmitCat1).toBe(false);
+      expect(stage.canSubmitCredits).toBe(false);
+      expect(stage.canSubmitVerify).toBe(false);
+      expect(stage.canSubmitFinalCa).toBe(false);
+      expect(stage.canSubmitCalculateSgi).toBe(false);
+    }
+
+    const sql0050 = fs.readFileSync(
+      path.resolve("supabase/migrations/202612060050_freeze_closed_locked_semester_workflows.sql"),
+      "utf8"
+    );
+    expect(sql0050).toContain("CREATE OR REPLACE FUNCTION public.assert_sgi_semester_open_for_workflow");
+    expect(sql0050).toContain("CREATE OR REPLACE FUNCTION public.lock_own_student_workflow");
+    expect(sql0050).toContain("ON public.student_semester_workflows");
+    expect(sql0050).toContain("ON public.academic_approval_requests");
+    expect(sql0050).toContain("ON public.student_subject_records");
+    expect(sql0050).toContain("ON public.student_semester_documents");
+  });
 });

@@ -288,6 +288,7 @@ export interface LiveManageableWorkflowItem {
   yearLabel: string;
   section: string;
   semesterNo: number;
+  batchSemesterStatus?: "OPEN" | "CLOSED" | "LOCKED" | null;
   academicYearLabel: string;
   assignedMentorId: string;
   assignedMentorCode: string;
@@ -396,6 +397,7 @@ export interface WorkflowApprovalRequestRecord {
   workflowId: string;
   studentId: string;
   semesterNo: number;
+  batchSemesterStatus?: "OPEN" | "CLOSED" | "LOCKED" | null;
   approvalType: AcademicApprovalStepType;
   status: "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN";
   submissionVersion: number;
@@ -1636,6 +1638,7 @@ export interface LiveApprovalQueueItem {
   department: string;
   batchNo: string;
   semesterNo: number;
+  batchSemesterStatus?: "OPEN" | "CLOSED" | "LOCKED" | null;
   approvalType: AcademicApprovalStepType;
   typeLabel: string;
   status: "pending" | "approved" | "rejected" | "withdrawn";
@@ -2266,6 +2269,36 @@ export function validateReopenWorkflowInput(params: {
 /**
  * Direct Supabase RPC workflow client when backend authentication is active.
  */
+function resolveMatchedSemesterRow(
+  semRows: Array<Record<string, any>>,
+  batchNo: string,
+  department: string,
+  semesterNo: number
+): Record<string, any> | null {
+  const normBatch = batchNo.trim().toUpperCase();
+  const normDept = department.trim().toUpperCase();
+  if (!normBatch || normBatch === "ALL") return null;
+  const matching = semRows
+    .filter(
+      (s) =>
+        Number(s.semester_no ?? 0) === semesterNo &&
+        String(s.batch_no ?? "").trim().toUpperCase() === normBatch &&
+        (!normDept || ["ALL", normDept].includes(String(s.department ?? "").trim().toUpperCase()))
+    )
+    .sort((a, b) => {
+      const aExact = String(a.department ?? "").trim().toUpperCase() === normDept ? 1 : 0;
+      const bExact = String(b.department ?? "").trim().toUpperCase() === normDept ? 1 : 0;
+      if (aExact !== bExact) return bExact - aExact;
+      return String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? ""));
+    });
+  return matching[0] ?? null;
+}
+
+function normalizeSemesterStatusValue(raw: unknown): "OPEN" | "CLOSED" | "LOCKED" | null {
+  const up = String(raw ?? "").trim().toUpperCase();
+  return up === "OPEN" || up === "CLOSED" || up === "LOCKED" ? up : null;
+}
+
 export const supabaseSemesterWorkflowApi = {
   async fetchStudentSemesterState(
     studentId: string,
@@ -2305,18 +2338,14 @@ export const supabaseSemesterWorkflowApi = {
           .eq("semester_no", semesterNo)
           .order("updated_at", { ascending: false });
         if (!semErr && Array.isArray(semRows)) {
-          const matching = (semRows as Array<Record<string, any>>).filter(
-            (s) =>
-              String(s.batch_no ?? "").trim().toUpperCase() === batchNo.toUpperCase() &&
-              (!dept ||
-                ["ALL", dept.toUpperCase()].includes(String(s.department ?? "").trim().toUpperCase()))
+          const picked = resolveMatchedSemesterRow(
+            semRows as Array<Record<string, any>>,
+            batchNo,
+            dept,
+            semesterNo
           );
-          const picked =
-            matching.find((s) => s.status === "OPEN") ?? matching[0] ?? null;
           if (picked) {
-            const rawSt = String(picked.status ?? "").toUpperCase();
-            batchSemesterStatus =
-              rawSt === "OPEN" || rawSt === "CLOSED" || rawSt === "LOCKED" ? rawSt : null;
+            batchSemesterStatus = normalizeSemesterStatusValue(picked.status);
             batchAcademicYearLabel = picked.academic_year_label
               ? String(picked.academic_year_label)
               : null;
@@ -2618,7 +2647,7 @@ export const supabaseSemesterWorkflowApi = {
     const profileMap = new Map<string, Record<string, any>>();
     const subjectRecordMap = new Map<string, Record<string, any>>();
 
-    const [profRes, subjRes] = await Promise.all([
+    const [profRes, subjRes, semRes] = await Promise.all([
       studentIds.length > 0
         ? client
             .from("profiles")
@@ -2631,6 +2660,11 @@ export const supabaseSemesterWorkflowApi = {
             .select("id, workflow_id, code, full_name, short_name, final_ca_max_marks")
             .in("workflow_id", finalCaWorkflowIds)
         : Promise.resolve({ data: [], error: null }),
+      Promise.resolve(
+        client
+          .from("semesters")
+          .select("semester_no, batch_no, department, status, updated_at")
+      ).catch(() => ({ data: [], error: null })),
     ]);
 
     if (profRes.error) throw new Error(profRes.error.message);
@@ -2642,8 +2676,24 @@ export const supabaseSemesterWorkflowApi = {
         subjectRecordMap.set(String(s.id), s);
       }
     }
+    const semRowsList =
+      !semRes?.error && Array.isArray(semRes?.data)
+        ? (semRes.data as Array<Record<string, any>>)
+        : [];
 
     return reqList.map((row) => {
+      const prof = profileMap.get(String(row.student_id));
+      const matchedSem =
+        prof && semRowsList.length > 0
+          ? resolveMatchedSemesterRow(
+              semRowsList,
+              String(prof.batch_no ?? ""),
+              String(prof.department ?? ""),
+              Number(row.semester_no)
+            )
+          : null;
+      const batchSemesterStatus = matchedSem ? normalizeSemesterStatusValue(matchedSem.status) : null;
+
       if (String(row.approval_type) === "FINAL_CA_GRADES" && subjectRecordMap.size > 0) {
         const rawPayload = (row.payload ?? {}) as Record<string, any>;
         const rawEntries = Array.isArray(rawPayload.entries) ? rawPayload.entries : [];
@@ -2658,12 +2708,18 @@ export const supabaseSemesterWorkflowApi = {
               entry.final_ca_max_marks ?? rec.final_ca_max_marks ?? rawPayload.ca_max_marks ?? 100,
           };
         });
-        return mapLiveApprovalQueueRow(
-          { ...row, payload: { ...rawPayload, entries: enrichedEntries } },
-          profileMap
-        );
+        return {
+          ...mapLiveApprovalQueueRow(
+            { ...row, payload: { ...rawPayload, entries: enrichedEntries } },
+            profileMap
+          ),
+          batchSemesterStatus,
+        };
       }
-      return mapLiveApprovalQueueRow(row, profileMap);
+      return {
+        ...mapLiveApprovalQueueRow(row, profileMap),
+        batchSemesterStatus,
+      };
     });
   },
 
@@ -2693,7 +2749,7 @@ export const supabaseSemesterWorkflowApi = {
     const studentIds = Array.from(new Set(workflows.map((w) => String(w.student_id)).filter(Boolean)));
     const workflowIds = workflows.map((w) => String(w.id));
 
-    const [profRes, reqRes, acadRes, docRes] = await Promise.all([
+    const [profRes, reqRes, acadRes, docRes, semRes] = await Promise.all([
       client
         .from("profiles")
         .select("id, identifier, reg_no, name, department, batch_no, assigned_mentor_id, assigned_mentor_code")
@@ -2718,12 +2774,22 @@ export const supabaseSemesterWorkflowApi = {
         )
         .in("workflow_id", workflowIds)
         .order("created_at", { ascending: false }),
+      Promise.resolve(
+        client
+          .from("semesters")
+          .select("semester_no, batch_no, department, status, updated_at")
+      ).catch(() => ({ data: [], error: null })),
     ]);
 
     if (profRes.error) throw new Error(profRes.error.message);
     if (reqRes.error) throw new Error(reqRes.error.message);
     if (acadRes.error) throw new Error(acadRes.error.message);
     if (docRes.error) throw new Error(docRes.error.message);
+
+    const semRowsList =
+      !semRes?.error && Array.isArray(semRes?.data)
+        ? (semRes.data as Array<Record<string, any>>)
+        : [];
 
     const profileMap = new Map<string, Record<string, any>>();
     for (const p of (profRes.data ?? []) as Array<Record<string, any>>) {
@@ -2751,15 +2817,28 @@ export const supabaseSemesterWorkflowApi = {
       acadByKey.set(`${String(a.student_id)}:${Number(a.semester_no)}`, a);
     }
 
-    return workflows.map((wfRow) =>
-      mapManageableWorkflowRow({
-        wfRow,
-        profile: profileMap.get(String(wfRow.student_id)),
-        requestRows: requestsByWf.get(String(wfRow.id)) ?? [],
-        academicRow: acadByKey.get(`${String(wfRow.student_id)}:${Number(wfRow.semester_no)}`) ?? null,
-        documentRows: docsByWf.get(String(wfRow.id)) ?? [],
-      })
-    );
+    return workflows.map((wfRow) => {
+      const prof = profileMap.get(String(wfRow.student_id));
+      const matchedSem =
+        semRowsList.length > 0
+          ? resolveMatchedSemesterRow(
+              semRowsList,
+              String(prof?.batch_no ?? wfRow.batch_no ?? ""),
+              String(prof?.department ?? wfRow.department ?? ""),
+              Number(wfRow.semester_no ?? 0)
+            )
+          : null;
+      return {
+        ...mapManageableWorkflowRow({
+          wfRow,
+          profile: prof,
+          requestRows: requestsByWf.get(String(wfRow.id)) ?? [],
+          academicRow: acadByKey.get(`${String(wfRow.student_id)}:${Number(wfRow.semester_no)}`) ?? null,
+          documentRows: docsByWf.get(String(wfRow.id)) ?? [],
+        }),
+        batchSemesterStatus: matchedSem ? normalizeSemesterStatusValue(matchedSem.status) : null,
+      };
+    });
   },
 
   async fetchStudentInspectionBundle(studentId: string) {

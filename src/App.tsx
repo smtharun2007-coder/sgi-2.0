@@ -29,6 +29,11 @@ const VerifyDocumentPage = React.lazy(() =>
     default: m.VerifyDocumentPage,
   }))
 );
+const PortalVerifyPage = React.lazy(() =>
+  import("@/features/shared/PortalVerifyPage").then((m) => ({
+    default: m.PortalVerifyPage,
+  }))
+);
 import { runCumulativeAttendanceThresholdSweep } from "@/services/attendanceMonitorStore";
 import { subscribeAttendanceStore } from "@/services/attendanceStore";
 
@@ -456,6 +461,11 @@ export function App() {
                 element={<StudentRoute element={<NotificationsPage defaultTab="announcements" />} />}
               />
               <Route path="/reports" element={<StudentRoute element={<ReportsPage />} />} />
+              <Route path="/verify-report" element={<StudentRoute element={<PortalVerifyPage />} />} />
+              <Route
+                path="/verify-report/:verificationId"
+                element={<StudentRoute element={<PortalVerifyPage />} />}
+              />
               <Route path="/about" element={<StudentRoute element={<AboutContactPage />} />} />
               <Route path="/contact" element={<StudentRoute element={<AboutContactPage />} />} />
               <Route path="/profile" element={<StudentRoute element={<MyProfilePage />} />} />
@@ -465,6 +475,11 @@ export function App() {
               <Route path="/mentor/dashboard" element={<MentorRoute element={<MentorDashboardPage />} />} />
               <Route path="/mentor/students" element={<MentorRoute element={<MentorDashboardPage />} />} />
               <Route path="/mentor/approvals" element={<MentorRoute element={<MentorApprovalsPage />} />} />
+              <Route path="/mentor/verify" element={<MentorRoute element={<PortalVerifyPage />} />} />
+              <Route
+                path="/mentor/verify/:verificationId"
+                element={<MentorRoute element={<PortalVerifyPage />} />}
+              />
               <Route path="/mentor/attendance" element={<MentorRoute element={<MentorAttendancePage />} />} />
               <Route path="/mentor/coding-profiles" element={<MentorRoute element={<MentorCodingProfilesPage />} />} />
               <Route path="/mentor/sap" element={<MentorRoute element={<MentorSapPage />} />} />
@@ -485,6 +500,11 @@ export function App() {
               <Route path="/admin/leap" element={<AdminRoute element={<AdminLeapPage />} />} />
               <Route path="/admin/announcements" element={<AdminRoute element={<AdminAnnouncementsPage />} />} />
               <Route path="/admin/reports" element={<AdminRoute element={<AdminReportsPage />} />} />
+              <Route path="/admin/verify" element={<AdminRoute element={<PortalVerifyPage />} />} />
+              <Route
+                path="/admin/verify/:verificationId"
+                element={<AdminRoute element={<PortalVerifyPage />} />}
+              />
               <Route path="/admin/audit-logs" element={<AdminRoute element={<AdminAuditLogsPage />} />} />
               <Route path="/admin/settings" element={<AdminRoute element={<AdminSettingsPage />} />} />
               <Route path="/admin/profile" element={<AdminRoute element={<AdminProfilePage />} />} />

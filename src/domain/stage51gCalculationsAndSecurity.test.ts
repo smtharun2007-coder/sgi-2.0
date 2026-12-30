@@ -397,6 +397,7 @@ describe("Stage 5.1G — CRITICAL-1 Trusted Server-Side Academic Document Valida
     finalCaApproved?: boolean;
     pendingApprovalExists?: boolean;
     rpcError?: string;
+    semesterStatus?: "OPEN" | "CLOSED" | "LOCKED";
   }) {
     const uploads: Array<{ bucket: string; path: string; bytesLen: number; upsert: boolean }> = [];
     const removals: string[][] = [];
@@ -423,8 +424,44 @@ describe("Stage 5.1G — CRITICAL-1 Trusted Server-Side Academic Document Valida
                     role: callerRole,
                     identifier: "22CSE048",
                     name: "Student",
+                    batch_no: "86TCS25",
+                    department: "CSE",
                     account_status: "Active",
                   },
+                  error: null,
+                }),
+                maybeSingle: async () => ({
+                  data: {
+                    id: callerId,
+                    role: callerRole,
+                    identifier: "22CSE048",
+                    name: "Student",
+                    batch_no: "86TCS25",
+                    department: "CSE",
+                    account_status: "Active",
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === "semesters") {
+          return {
+            select: () => ({
+              eq: () => ({
+                order: async () => ({
+                  data: opts?.semesterStatus
+                    ? [
+                        {
+                          semester_no: 5,
+                          batch_no: "86TCS25",
+                          department: "CSE",
+                          status: opts.semesterStatus,
+                          updated_at: "2026-12-30T00:00:00Z",
+                        },
+                      ]
+                    : [],
                   error: null,
                 }),
               }),
@@ -668,6 +705,20 @@ describe("Stage 5.1G — CRITICAL-1 Trusted Server-Side Academic Document Valida
         })
       ).status
     ).toBe(403);
+
+    // 8. Admin CLOSED or LOCKED semester rejects upload with 409 before touching Storage
+    for (const semStatus of ["CLOSED", "LOCKED"] as const) {
+      const closedSemMock = buildEdgeMock({ semesterStatus: semStatus });
+      const closedReq = await makeUploadRequest({
+        file: new File([makeMinimalPdfBytes()], "ca.pdf", { type: "application/pdf" }),
+      });
+      const closedRes = await handleUploadAcademicDocument(closedReq, {
+        adminClient: closedSemMock.adminClient,
+        allowedOrigins: ORIGIN,
+      });
+      expect(closedRes.status).toBe(409);
+      expect(closedSemMock.uploads).toHaveLength(0);
+    }
   });
 
   it("cleans up orphaned Storage objects if metadata RPC fails and enforces direct RPC revocation in Migration 0018", async () => {

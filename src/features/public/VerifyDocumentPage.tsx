@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
+  ArrowLeft,
   ArrowRight,
   Award,
   BadgeCheck,
@@ -12,7 +13,6 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  Download,
   ExternalLink,
   FileCheck2,
   FileText,
@@ -25,7 +25,6 @@ import {
   Mail,
   Maximize2,
   Moon,
-  Printer,
   QrCode,
   RefreshCw,
   Share2,
@@ -41,7 +40,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useOptionalMockAuth } from "@/context/MockAuthContext";
 import { useOptionalTheme } from "@/context/ThemeContext";
+import { getHomeRouteForRole, isActiveAuthenticatedSession } from "@/features/shared/RolePortalGuard";
 import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import { QrCameraScannerPanel } from "@/features/public/QrCameraScannerPanel";
 import {
@@ -49,6 +50,27 @@ import {
   type PublicReportVerificationResult,
 } from "@/services/reportVerificationService";
 import { REPORT_VALIDITY_NOTE } from "@/services/universalPdfGenerator";
+import type { MockUserSession } from "@/types/sgi";
+
+export function resolveVerifyNavigationContext(params: {
+  embeddedInPortal?: boolean;
+  portalBasePath?: string;
+  session?: Pick<MockUserSession, "role" | "authMode" | "accountStatus"> | null;
+  previewAuthEnabled?: boolean;
+}) {
+  const isLoggedIn = Boolean(
+    params.session && isActiveAuthenticatedSession(params.session, params.previewAuthEnabled)
+  );
+  const portalHomeRoute =
+    isLoggedIn && params.session ? getHomeRouteForRole(params.session.role) : null;
+  const baseVerifyPath =
+    params.embeddedInPortal && params.portalBasePath ? params.portalBasePath : "/verify";
+  return {
+    baseVerifyPath,
+    portalHomeRoute,
+    isLoggedIn,
+  };
+}
 
 /**
  * Resolves server parameters for PDF correctness checking.
@@ -140,10 +162,25 @@ function VerificationIllustration() {
   );
 }
 
-export function VerifyDocumentPage() {
+export interface VerifyDocumentPageProps {
+  embeddedInPortal?: boolean;
+  portalBasePath?: string;
+}
+
+export function VerifyDocumentPage({
+  embeddedInPortal = false,
+  portalBasePath,
+}: VerifyDocumentPageProps = {}) {
   const { verificationId } = useParams<{ verificationId?: string }>();
   const navigate = useNavigate();
   const themeCtx = useOptionalTheme();
+  const authCtx = useOptionalMockAuth();
+  const navCtx = resolveVerifyNavigationContext({
+    embeddedInPortal,
+    portalBasePath,
+    session: authCtx?.session,
+    previewAuthEnabled: authCtx?.previewAuthEnabled,
+  });
 
   const normalizedRouteVid =
     verificationId && /^[a-f0-9]{32}$/i.test(verificationId.trim())
@@ -324,12 +361,24 @@ export function VerifyDocumentPage() {
     setScannerOpen(false);
     replaceUploadedPdfUrl(null);
     if (normalizedRouteVid) {
-      navigate("/verify");
+      navigate(navCtx.baseVerifyPath);
     }
     if (typeof window !== "undefined") {
       const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
       window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
     }
+  };
+
+  const handlePublicHeaderBack = () => {
+    const canGoBackInApp =
+      typeof window !== "undefined" &&
+      typeof window.history?.state?.idx === "number" &&
+      window.history.state.idx > 0;
+    if (canGoBackInApp) {
+      navigate(-1);
+      return;
+    }
+    navigate(navCtx.portalHomeRoute ?? "/login");
   };
 
   const handleRetryVerification = () => {
@@ -412,62 +461,75 @@ export function VerifyDocumentPage() {
     !result?.approval?.caoStatus || result.approval.caoStatus === "Not Required";
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      {/* Sticky Minimal Portal Header */}
-      <header className="sticky top-0 z-30 border-b border-border/80 bg-card/90 backdrop-blur-md print:hidden">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <img
-              src="/assets/branding/sgi_icon.png"
-              alt="SGI Logo"
-              className="h-9 w-9 rounded-xl border border-border bg-white p-0.5 object-contain shadow-xs"
-            />
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-bold tracking-tight text-foreground sm:text-base">
-                  Student Growth Index
-                </span>
-                <Badge
-                  variant="outline"
-                  className="hidden border-primary/30 bg-primary/8 text-[10px] font-semibold text-primary sm:inline-flex"
-                >
-                  Official Verification Portal
-                </Badge>
+    <div className={embeddedInPortal ? "text-foreground" : "min-h-screen bg-background text-foreground"}>
+      {!embeddedInPortal && (
+        <header className="sticky top-0 z-30 border-b border-border/80 bg-card/90 backdrop-blur-md print:hidden">
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+            <div className="flex items-center gap-3">
+              <img
+                src="/assets/branding/sgi_icon.png"
+                alt="SGI Logo"
+                className="h-9 w-9 rounded-xl border border-border bg-white p-0.5 object-contain shadow-xs"
+              />
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold tracking-tight text-foreground sm:text-base">
+                    Student Growth Index
+                  </span>
+                  <Badge
+                    variant="outline"
+                    className="hidden border-primary/30 bg-primary/8 text-[10px] font-semibold text-primary sm:inline-flex"
+                  >
+                    Official Verification Portal
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Institutional QR &amp; Document Integrity Registry
+                </p>
               </div>
-              <p className="text-[11px] text-muted-foreground">
-                Institutional QR &amp; Document Integrity Registry
-              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {navCtx.isLoggedIn && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handlePublicHeaderBack}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Back
+                </Button>
+              )}
+              {themeCtx && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  aria-label={`Switch to ${themeCtx.theme === "dark" ? "light" : "dark"} mode`}
+                  onClick={themeCtx.toggleTheme}
+                  className="h-8 w-8 rounded-lg"
+                >
+                  {themeCtx.theme === "dark" ? (
+                    <Sun className="h-4 w-4 text-amber-400" />
+                  ) : (
+                    <Moon className="h-4 w-4 text-foreground" />
+                  )}
+                </Button>
+              )}
+              <Link to={navCtx.portalHomeRoute ?? "/login"}>
+                <Button type="button" variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
+                  {navCtx.isLoggedIn ? "Back to Portal" : "Open SGI Portal"}
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Button>
+              </Link>
             </div>
           </div>
+        </header>
+      )}
 
-          <div className="flex items-center gap-2">
-            {themeCtx && (
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                aria-label={`Switch to ${themeCtx.theme === "dark" ? "light" : "dark"} mode`}
-                onClick={themeCtx.toggleTheme}
-                className="h-8 w-8 rounded-lg"
-              >
-                {themeCtx.theme === "dark" ? (
-                  <Sun className="h-4 w-4 text-amber-400" />
-                ) : (
-                  <Moon className="h-4 w-4 text-foreground" />
-                )}
-              </Button>
-            )}
-            <Link to="/login">
-              <Button type="button" variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
-                Open SGI Portal
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
-            </Link>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+      <main className={embeddedInPortal ? "space-y-6" : "mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6 sm:py-8"}>
         {/* Hidden File Picker — mounted only after Step 1 QR verification succeeds */}
         {step1Valid && (
           <input
@@ -551,7 +613,7 @@ export function VerifyDocumentPage() {
           <QrCameraScannerPanel
             onDetectedVerificationId={(detectedVid) => {
               setScannerOpen(false);
-              navigate(`/verify/${detectedVid}`);
+              navigate(`${navCtx.baseVerifyPath}/${detectedVid}`);
             }}
             onClose={() => setScannerOpen(false)}
           />
@@ -853,16 +915,6 @@ export function VerifyDocumentPage() {
                           <Share2 className="h-3.5 w-3.5" />
                         )}
                         {copiedField === "share" ? "Link Copied" : "Share"}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => window.print()}
-                        className="h-8 gap-1.5 rounded-lg bg-card/90 text-xs"
-                      >
-                        <Printer className="h-3.5 w-3.5" />
-                        Print Summary
                       </Button>
                       <Button
                         type="button"
@@ -1189,14 +1241,6 @@ export function VerifyDocumentPage() {
                         <ExternalLink className="h-3.5 w-3.5" />
                         New Tab
                       </Button>
-                      <a
-                        href={uploadedPdfUrl}
-                        download={checkedFileName || "SGI_Printed_Report.pdf"}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-background px-3 text-xs font-medium transition-colors hover:bg-accent"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Save Copy
-                      </a>
                     </div>
                   </CardHeader>
 
@@ -1220,43 +1264,47 @@ export function VerifyDocumentPage() {
           )}
         </div>
 
-        {/* Minimal Institutional Footer */}
-        <footer className="border-t border-border/80 pt-6 pb-4 text-xs text-muted-foreground">
-          <div className="flex flex-col items-center justify-between gap-4 sm:flex-row sm:items-start">
-            <div className="flex items-center gap-3 text-center sm:text-left">
-              <img
-                src="/assets/branding/sgi_icon.png"
-                alt="SGI Crest"
-                className="h-8 w-8 rounded-lg border border-border bg-white p-0.5 object-contain print:hidden"
-              />
-              <div>
-                <div className="font-bold text-foreground">Student Growth Index</div>
-                <div className="text-[11px] text-muted-foreground">
-                  Official Document Verification Portal
+        {!embeddedInPortal && (
+          <footer className="border-t border-border/80 pt-6 pb-4 text-xs text-muted-foreground">
+            <div className="flex flex-col items-center justify-between gap-4 sm:flex-row sm:items-start">
+              <div className="flex items-center gap-3 text-center sm:text-left">
+                <img
+                  src="/assets/branding/sgi_icon.png"
+                  alt="SGI Crest"
+                  className="h-8 w-8 rounded-lg border border-border bg-white p-0.5 object-contain print:hidden"
+                />
+                <div>
+                  <div className="font-bold text-foreground">Student Growth Index</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Official Document Verification Portal
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[11px] print:hidden">
-              <Link to="/login" className="font-medium text-primary hover:underline">
-                Main SGI Portal
-              </Link>
-              <a
-                href="mailto:support.tgsgi@gmail.com"
-                className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary hover:underline"
-              >
-                <Mail className="h-3.5 w-3.5" />
-                support.tgsgi@gmail.com
-              </a>
+              <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[11px] print:hidden">
+                <Link
+                  to={navCtx.portalHomeRoute ?? "/login"}
+                  className="font-medium text-primary hover:underline"
+                >
+                  {navCtx.isLoggedIn ? "Back to Portal" : "Main SGI Portal"}
+                </Link>
+                <a
+                  href="mailto:support.tgsgi@gmail.com"
+                  className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary hover:underline"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  support.tgsgi@gmail.com
+                </a>
+              </div>
             </div>
-          </div>
-          <p className="mt-4 text-center text-[11px] leading-relaxed text-muted-foreground sm:text-left">
-            {REPORT_VALIDITY_NOTE}
-          </p>
-          <p className="mt-1.5 text-center text-[11px] text-muted-foreground sm:text-left">
-            Copyright &copy; 2026 Student Growth Index (SGI).
-          </p>
-        </footer>
+            <p className="mt-4 text-center text-[11px] leading-relaxed text-muted-foreground sm:text-left">
+              {REPORT_VALIDITY_NOTE}
+            </p>
+            <p className="mt-1.5 text-center text-[11px] text-muted-foreground sm:text-left">
+              Copyright &copy; 2026 Student Growth Index (SGI).
+            </p>
+          </footer>
+        )}
       </main>
 
       {/* Fullscreen Modal for Uploaded Printed PDF Preview */}

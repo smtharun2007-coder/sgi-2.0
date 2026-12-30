@@ -723,8 +723,15 @@ export function SemesterDetailPage() {
     );
   }
 
+  const isAdminSemesterFrozen = Boolean(
+    isLiveSupabase &&
+      liveBundle?.batchSemesterStatus &&
+      liveBundle.batchSemesterStatus !== "OPEN"
+  );
+
   const workflow = evaluateSemesterWorkflowStage({
     semesterStatus: semester.status,
+    adminSemesterStatus: isLiveSupabase ? (liveBundle?.batchSemesterStatus ?? null) : null,
     subjects: subjectsState.map((s) => ({
       isInternal: s.isInternal,
       cat1State: s.cat1.state,
@@ -1882,11 +1889,22 @@ export function SemesterDetailPage() {
               )}
 
             {isReadOnly && (
-              <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/35 px-4 py-2.5 text-xs text-muted-foreground">
-                <Lock className="h-3.5 w-3.5 text-primary" />
+              <div className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>
-                  This semester is <strong className="text-foreground">{semester.status}</strong>.
-                  Marks and final grades are locked for students.
+                  {isAdminSemesterFrozen ? (
+                    <>
+                      Semester {semester.semesterNumber} is marked{" "}
+                      <strong>{liveBundle?.batchSemesterStatus}</strong> by Admin. All SGI semester
+                      edits, submissions, withdrawals, and Mentor approvals/reopens are frozen until
+                      Admin sets this semester back to <strong>OPEN</strong>.
+                    </>
+                  ) : (
+                    <>
+                      This semester is <strong className="text-foreground">{semester.status}</strong>.
+                      Marks and final grades are locked for students.
+                    </>
+                  )}
                 </span>
               </div>
             )}
@@ -1923,7 +1941,7 @@ export function SemesterDetailPage() {
                         type="button"
                         variant="destructive"
                         size="sm"
-                        disabled={Boolean(submittingStep)}
+                        disabled={Boolean(submittingStep) || isAdminSemesterFrozen}
                         onClick={() => void handleWithdrawPendingRequest("SEMESTER_REGISTRATION")}
                         className="shrink-0 gap-1.5 text-xs"
                       >
@@ -2538,7 +2556,7 @@ export function SemesterDetailPage() {
                           size="sm"
                           variant="destructive"
                           className="h-7 gap-1 text-xs"
-                          disabled={Boolean(submittingStep)}
+                          disabled={Boolean(submittingStep) || isAdminSemesterFrozen}
                           onClick={() => void handleWithdrawPendingRequest("CREDIT_SUBJECTS")}
                         >
                           <Trash2 className="h-3 w-3" />
@@ -2788,7 +2806,7 @@ export function SemesterDetailPage() {
                           size="sm"
                           variant="destructive"
                           className="h-7 gap-1 text-xs"
-                          disabled={Boolean(submittingStep)}
+                          disabled={Boolean(submittingStep) || isAdminSemesterFrozen}
                           onClick={() => void handleWithdrawPendingRequest("VERIFICATION")}
                         >
                           <Trash2 className="h-3 w-3" />
@@ -3278,7 +3296,7 @@ export function SemesterDetailPage() {
                           size="sm"
                           variant="destructive"
                           className="h-7 gap-1 text-xs"
-                          disabled={Boolean(submittingStep)}
+                          disabled={Boolean(submittingStep) || isAdminSemesterFrozen}
                           onClick={() => void handleWithdrawPendingRequest("FINAL_CA_GRADES")}
                         >
                           <Trash2 className="h-3 w-3" />
@@ -3637,7 +3655,7 @@ export function SemesterDetailPage() {
                             size="sm"
                             variant="destructive"
                             className="h-7 gap-1 text-xs"
-                            disabled={Boolean(submittingStep)}
+                            disabled={Boolean(submittingStep) || isAdminSemesterFrozen}
                             onClick={() => void handleWithdrawPendingRequest("SGI_CALCULATION")}
                           >
                             <Trash2 className="h-3 w-3" />

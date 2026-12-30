@@ -1263,3 +1263,7 @@ export function useMockAuth() {
   if (!ctx) throw new Error("useMockAuth must be used inside MockAuthProvider");
   return ctx;
 }
+
+export function useOptionalMockAuth(): MockAuthContextValue | null {
+  return React.useContext(MockAuthContext) ?? null;
+}

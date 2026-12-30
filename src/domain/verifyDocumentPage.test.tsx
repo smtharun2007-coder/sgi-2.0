@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest";
 import { parseQrVerificationPayload } from "@/features/public/QrCameraScannerPanel";
 import {
   resolvePdfVerificationParams,
+  resolveVerifyNavigationContext,
   VerifyDocumentPage,
 } from "@/features/public/VerifyDocumentPage";
+import { getPortalVerifyBasePath } from "@/features/shared/PortalVerifyPage";
 
 describe("VerifyDocumentPage complete redesign (QR validity + camera scan + PDF upload)", () => {
   it("renders hero, Scan QR CTA, locked Step 2 notice, and footer without PDF upload or manual input before QR verification", () => {
@@ -30,8 +32,53 @@ describe("VerifyDocumentPage complete redesign (QR validity + camera scan + PDF 
     expect(html).toContain("Copyright © 2026 Student Growth Index (SGI).");
     expect(html).not.toContain("Upload Printed PDF");
     expect(html).not.toContain("Select Printed PDF");
+    expect(html).not.toContain("Print Summary");
+    expect(html).not.toContain("Save Copy");
     expect(html).not.toContain("Enter Report Number");
     expect(html).not.toContain("Verify Document");
+  });
+
+  it("resolves logged-in vs public Back/Portal routes and portal verification base paths cleanly", () => {
+    expect(getPortalVerifyBasePath("student")).toBe("/verify-report");
+    expect(getPortalVerifyBasePath("mentor")).toBe("/mentor/verify");
+    expect(getPortalVerifyBasePath("admin")).toBe("/admin/verify");
+
+    expect(
+      resolveVerifyNavigationContext({
+        embeddedInPortal: false,
+        session: null,
+        previewAuthEnabled: false,
+      })
+    ).toEqual({
+      baseVerifyPath: "/verify",
+      portalHomeRoute: null,
+      isLoggedIn: false,
+    });
+
+    expect(
+      resolveVerifyNavigationContext({
+        embeddedInPortal: false,
+        session: { role: "mentor", authMode: "supabase", accountStatus: "Active" },
+        previewAuthEnabled: false,
+      })
+    ).toEqual({
+      baseVerifyPath: "/verify",
+      portalHomeRoute: "/mentor/dashboard",
+      isLoggedIn: true,
+    });
+
+    expect(
+      resolveVerifyNavigationContext({
+        embeddedInPortal: true,
+        portalBasePath: "/admin/verify",
+        session: { role: "admin", authMode: "supabase", accountStatus: "Active" },
+        previewAuthEnabled: false,
+      })
+    ).toEqual({
+      baseVerifyPath: "/admin/verify",
+      portalHomeRoute: "/admin/dashboard",
+      isLoggedIn: true,
+    });
   });
 
   it("shows 'Verifying report, please wait...' when opened from a scanned QR verification URL", () => {

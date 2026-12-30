@@ -110,7 +110,11 @@ export function StudentWorkflowControlList({
         <div className="space-y-3">
           {filtered.map((wf) => {
             const state = getWorkflowDisplayState(wf);
-            const canReopen = wf.registrationApproved && !wf.hasPendingRequest;
+            const isAdminSemFrozen = Boolean(
+              wf.batchSemesterStatus && wf.batchSemesterStatus !== "OPEN"
+            );
+            const canReopen =
+              wf.registrationApproved && !wf.hasPendingRequest && !isAdminSemFrozen;
             const historyExpanded = expandedHistoryId === wf.workflowId;
             const milestones = [
               { label: "CAT1", done: wf.cat1Saved },
@@ -166,6 +170,14 @@ export function StudentWorkflowControlList({
                       <Badge variant={state.variant} className="text-[10px]">
                         {state.label}
                       </Badge>
+                      {isAdminSemFrozen && (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-800 dark:text-amber-300"
+                        >
+                          Admin {wf.batchSemesterStatus}
+                        </Badge>
+                      )}
                       {wf.academics?.verifiedFinalSgi !== null &&
                       wf.academics?.verifiedFinalSgi !== undefined ? (
                         <Badge variant="success" className="font-mono text-[10px]">
@@ -261,11 +273,13 @@ export function StudentWorkflowControlList({
                       size="sm"
                       disabled={!canReopen}
                       title={
-                        !wf.registrationApproved
-                          ? "Registration must be approved first"
-                          : wf.hasPendingRequest
-                            ? "Decide or withdraw pending request before reopening"
-                            : "Reopen a locked academic workflow step"
+                        isAdminSemFrozen
+                          ? `Semester ${wf.semesterNo} (${wf.batchNo}) is ${wf.batchSemesterStatus} by Admin. Reopen it in Admin -> Academics first.`
+                          : !wf.registrationApproved
+                            ? "Registration must be approved first"
+                            : wf.hasPendingRequest
+                              ? "Decide or withdraw pending request before reopening"
+                              : "Reopen a locked academic workflow step"
                       }
                       className="h-8 gap-1.5 text-xs"
                       onClick={() => onSelectReopen(wf)}

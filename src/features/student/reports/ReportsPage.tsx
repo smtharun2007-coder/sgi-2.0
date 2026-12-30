@@ -1,5 +1,6 @@
 import * as React from "react";
-import { CheckCircle2, Info, Lock, Printer } from "lucide-react";
+import { Link } from "react-router-dom";
+import { CheckCircle2, Info, Lock, Printer, ShieldCheck } from "lucide-react";
 import { formatDateTime12h } from "@/lib/dateTimeFormat";
 import {
   CartesianGrid,
@@ -1479,6 +1480,17 @@ export function ReportsPage() {
                     <Printer className="h-3.5 w-3.5" />
                     Print
                   </Button>
+                  <Link
+                    to={
+                      activeIssuedReport?.verification_id
+                        ? `/verify-report/${activeIssuedReport.verification_id}`
+                        : "/verify-report"
+                    }
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                    Verify
+                  </Link>
                 </div>
               </div>
             </div>

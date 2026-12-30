@@ -603,6 +603,7 @@ export interface WorkflowSubjectSnapshot {
 
 export interface SemesterWorkflowInput {
   semesterStatus: "Upcoming" | "In Progress" | "Completed" | "Finalized";
+  adminSemesterStatus?: "OPEN" | "CLOSED" | "LOCKED" | null;
   subjects: WorkflowSubjectSnapshot[];
   /** Explicit per-CAT submission locks. When omitted, falls back to legacy cell-fill behavior. */
   cat1Saved?: boolean;
@@ -671,7 +672,11 @@ export function evaluateSemesterWorkflowStage(
 ): SemesterWorkflowEvaluation {
   const isUpcoming = input.semesterStatus === "Upcoming";
   const isReadOnly =
-    input.semesterStatus === "Finalized" || input.semesterStatus === "Completed";
+    input.semesterStatus === "Finalized" ||
+    input.semesterStatus === "Completed" ||
+    (input.adminSemesterStatus !== undefined &&
+      input.adminSemesterStatus !== null &&
+      input.adminSemesterStatus !== "OPEN");
   const hasRegisteredSubjects = !isUpcoming && input.subjects.length > 0;
   const internalSubs = input.subjects.filter((s) => s.isInternal);
 

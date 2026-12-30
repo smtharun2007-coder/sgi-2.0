@@ -20,6 +20,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
+  ShieldCheck,
   TrendingUp,
   Trophy,
   UserCircle2,
@@ -70,6 +71,7 @@ const NAV_BY_ROLE: Record<UserRole, { label: string; homePath: string; items: Na
       },
       { label: "Calendar", to: "/calendar", icon: CalendarDays, keywords: "events holidays exams" },
       { label: "Reports & Print", to: "/reports", icon: FileBarChart2, keywords: "print pdf transcript" },
+      { label: "Verify Report", to: "/verify-report", icon: ShieldCheck, keywords: "verify qr pdf authenticity marks" },
       { label: "Notifications", to: "/notifications", icon: BellRing, keywords: "announcements alerts" },
       { label: "About & Support", to: "/about", icon: HelpCircle, keywords: "about contact sgi guide" },
       { label: "My Profile", to: "/profile", icon: UserCircle2, keywords: "password photo signature" },
@@ -81,6 +83,7 @@ const NAV_BY_ROLE: Record<UserRole, { label: string; homePath: string; items: Na
     items: [
       { label: "Mentor Dashboard", to: "/mentor/dashboard", icon: LayoutDashboard, keywords: "home overview students" },
       { label: "Approvals Queue", to: "/mentor/approvals", icon: CheckSquare, keywords: "verify cat ca sgi credits" },
+      { label: "Verify Documents", to: "/mentor/verify", icon: ShieldCheck, keywords: "verify qr pdf authenticity seal" },
       { label: "Assigned Students", to: "/mentor/students", icon: Users, keywords: "cohort semesters drilldown" },
       { label: "Attendance & OD", to: "/mentor/attendance", icon: CalendarCheck2, keywords: "batch timetable h1 h5 od" },
       { label: "Coding Profiles", to: "/mentor/coding-profiles", icon: Code2, keywords: "coding profiles leetcode hackerrank github" },
@@ -110,6 +113,7 @@ const NAV_BY_ROLE: Record<UserRole, { label: string; homePath: string; items: Na
       { label: "LEAP Governance", to: "/admin/leap", icon: Award, keywords: "pacc placement oversight" },
       { label: "Announcements", to: "/admin/announcements", icon: Megaphone, keywords: "institutional broadcast notices" },
       { label: "Institutional Reports", to: "/admin/reports", icon: FileBarChart2, keywords: "audit export batch" },
+      { label: "Document Verification", to: "/admin/verify", icon: ShieldCheck, keywords: "verify qr pdf revoke registry" },
       { label: "Audit Logs", to: "/admin/audit-logs", icon: ClipboardList, keywords: "activity history audit logs" },
       { label: "System Settings", to: "/admin/settings", icon: Settings, keywords: "security auth permissions" },
       { label: "Admin Profile", to: "/admin/profile", icon: UserCircle2, keywords: "account password profile" },
@@ -187,6 +191,13 @@ export function AppShell({
       : activePortal === "admin"
         ? "/admin/profile"
         : "/profile";
+
+  const verifyTarget =
+    activePortal === "mentor"
+      ? "/mentor/verify"
+      : activePortal === "admin"
+        ? "/admin/verify"
+        : "/verify-report";
 
   const renderNavLinks = (isCollapsed: boolean, onNavigate?: () => void) => (
     <nav className="flex flex-1 flex-col gap-1 px-2.5 py-3" aria-label={`${navSpec.label} navigation`}>
@@ -433,6 +444,21 @@ export function AppShell({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <NavLink
+              to={verifyTarget}
+              className={({ isActive }) =>
+                cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
+                  isActive
+                    ? "border-primary/40 bg-primary/12 text-primary"
+                    : "border-border bg-background text-foreground hover:bg-secondary"
+                )
+              }
+              title="Open Document Verification"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+              <span className="hidden sm:inline">Verify</span>
+            </NavLink>
             <NotificationsMenu />
             <ThemeToggle />
           </div>

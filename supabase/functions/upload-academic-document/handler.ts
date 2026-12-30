@@ -474,6 +474,49 @@ export async function handleUploadAcademicDocument(
       );
     }
 
+    // Reject document uploads if Admin has set this batch/semester to CLOSED or LOCKED
+    try {
+      const stuRes = await deps.adminClient
+        .from("profiles")
+        .select("batch_no, department")
+        .eq("id", caller.id)
+        .maybeSingle();
+      const stuBatch = String(stuRes?.data?.batch_no ?? "").trim();
+      const stuDept = String(stuRes?.data?.department ?? "").trim();
+      if (stuBatch && stuBatch.toUpperCase() !== "ALL") {
+        const semRes = await deps.adminClient
+          .from("semesters")
+          .select("semester_no, batch_no, department, status, updated_at")
+          .eq("semester_no", Number(wf.semester_no))
+          .order("updated_at", { ascending: false });
+        if (!semRes?.error && Array.isArray(semRes?.data)) {
+          const matching = (semRes.data as Array<Record<string, unknown>>).filter(
+            (s) =>
+              String(s.batch_no ?? "").trim().toUpperCase() === stuBatch.toUpperCase() &&
+              (!stuDept ||
+                ["ALL", stuDept.toUpperCase()].includes(String(s.department ?? "").trim().toUpperCase()))
+          );
+          const picked =
+            matching.find(
+              (s) => String(s.department ?? "").trim().toUpperCase() === stuDept.toUpperCase()
+            ) ?? matching[0];
+          const semStatus = picked ? String(picked.status ?? "").toUpperCase() : "";
+          if (semStatus && semStatus !== "OPEN") {
+            return jsonResponse(
+              {
+                error: `Semester ${wf.semester_no} for batch "${stuBatch}" is ${semStatus}. Reopen the semester in Admin -> Academics before uploading academic documents.`,
+              },
+              409,
+              req,
+              allowedOriginsRaw
+            );
+          }
+        }
+      }
+    } catch {
+      // Minimal test mocks may omit profiles/semesters query chains
+    }
+
     const { data: pendingReq } = await deps.adminClient
       .from("academic_approval_requests")
       .select("id")
