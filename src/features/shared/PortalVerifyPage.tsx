@@ -51,6 +51,8 @@ export function PortalVerifyPage() {
   const homeRoute = getHomeRouteForRole(role);
   const isLiveSupabase = session?.authMode === "supabase" || !isPreviewAuthEnabled();
 
+  const showIssuedReportsRegistry = isLiveSupabase && role !== "mentor";
+
   const {
     data: issuedReports,
     loading: listLoading,
@@ -58,10 +60,10 @@ export function PortalVerifyPage() {
     reload: reloadIssued,
   } = usePortalQuery<IssuedReportRecord[]>(
     async () => {
-      if (!isLiveSupabase || !session?.userId) return [];
+      if (!showIssuedReportsRegistry || !session?.userId) return [];
       return listIssuedSgiReports();
     },
-    [isLiveSupabase, session?.userId, role]
+    [showIssuedReportsRegistry, session?.userId, role]
   );
 
   const [revokeTarget, setRevokeTarget] = React.useState<IssuedReportRecord | null>(null);
@@ -151,8 +153,8 @@ export function PortalVerifyPage() {
 
         <VerifyDocumentPage embeddedInPortal portalBasePath={baseVerifyPath} />
 
-        {/* Role-Scoped Issued Reports Registry */}
-        {isLiveSupabase && (
+        {/* Issued Reports Registry (Student & Admin only; omitted from Mentor portal) */}
+        {showIssuedReportsRegistry && (
           <Card className="border-border/80 shadow-xs print:hidden">
             <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-muted/20 px-4 py-3 sm:px-5">
               <div className="flex items-center gap-2">
@@ -161,9 +163,7 @@ export function PortalVerifyPage() {
                   <CardTitle className="text-sm font-bold">
                     {role === "admin"
                       ? "Institutional Issued Reports Registry"
-                      : role === "mentor"
-                        ? "Assigned Students' Issued Reports"
-                        : "My Issued Reports"}
+                      : "My Issued Reports"}
                   </CardTitle>
                   <p className="text-[11px] text-muted-foreground">
                     Click Verify to run Step 1 QR check for any issued report, then upload its printed PDF for marks verification.
@@ -206,8 +206,7 @@ export function PortalVerifyPage() {
                   {reports.slice(0, 20).map((rep) => {
                     const meta = (rep.metadata_snapshot ?? {}) as Record<string, unknown>;
                     const isRevoked = rep.approval_status === "REVOKED";
-                    const canRevoke =
-                      (role === "admin" || role === "mentor") && !isRevoked;
+                    const canRevoke = role === "admin" && !isRevoked;
                     return (
                       <div
                         key={rep.id}
